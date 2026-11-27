@@ -37,7 +37,7 @@ export function Dialog({
   if (!mounted || !open) return null;
 
   return createPortal(
-    <div className="fixed inset-0 z-50 grid place-items-center p-4">
+    <div className="fixed inset-0 z-[120] grid place-items-center p-4">
       <div
         className="absolute inset-0 bg-ink/35 backdrop-blur-[1px]"
         onClick={onClose}
@@ -48,7 +48,7 @@ export function Dialog({
         aria-modal="true"
         aria-labelledby={labelledBy}
         className={cn(
-          'relative z-10 w-full max-w-[420px] rounded-lg border border-line bg-white p-5 shadow-[var(--shadow-lg)]',
+          'relative z-10 w-full max-w-[420px] rounded-lg border border-line bg-surface p-5 shadow-[var(--shadow-lg)]',
           'animate-[fade-up_.16s_ease-out]',
           className,
         )}

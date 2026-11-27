@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from 'next';
 import './globals.css';
 import { AuthProvider } from '@/lib/auth-context';
 import { DocsProvider } from '@/lib/docs-store';
+import { ThemeProvider } from '@/lib/theme-context';
 import { AuthDialog } from '@/components/auth-dialog';
 import { APP_NAME, APP_TAGLINE, BUSINESS } from '@/lib/site';
 
@@ -38,18 +39,26 @@ export const viewport: Viewport = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="vi">
+    <html lang="vi" suppressHydrationWarning>
       <head>
         {/* Served from /public so the urls stay relative and work under any basePath. */}
         <link rel="stylesheet" href={`${base}/fonts.css`} />
+        <script
+          dangerouslySetInnerHTML={{
+            __html:
+              "try{var t=localStorage.getItem('sdt.theme');if(t==='paper'||t==='dark'||t==='light'){document.documentElement.dataset.theme=t;if(t==='dark')document.documentElement.classList.add('dark');}}catch(e){}",
+          }}
+        />
       </head>
-      <body className="flex min-h-dvh flex-col bg-white text-ink antialiased">
-        <AuthProvider>
-          <DocsProvider>
-            {children}
-            <AuthDialog />
-          </DocsProvider>
-        </AuthProvider>
+      <body className="flex min-h-dvh flex-col bg-surface text-ink antialiased">
+        <ThemeProvider>
+          <AuthProvider>
+            <DocsProvider>
+              {children}
+              <AuthDialog />
+            </DocsProvider>
+          </AuthProvider>
+        </ThemeProvider>
       </body>
     </html>
   );

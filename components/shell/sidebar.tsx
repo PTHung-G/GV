@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/lib/auth-context';
 import { useDocs } from '@/lib/docs-store';
+import { ThemeSwitcher } from '@/lib/theme-context';
 import { APP_NAME } from '@/lib/site';
 import { cn, relativeTime } from '@/lib/utils';
 import { Dropdown } from '@/components/ui/dropdown';
@@ -42,8 +43,8 @@ const PRIMARY: NavItem[] = [
   { href: '/hub', label: 'Sảnh tính năng', Icon: LayoutGrid },
   { href: '/my-exams', label: 'Đề thi của tôi', Icon: FileText, also: ['/doc'] },
   { href: '/question-bank', label: 'Kho câu hỏi', Icon: BookOpen },
-  { href: '/grading', label: 'Chấm bài thi', Icon: ClipboardCheck },
   { href: '/exam-releases', label: 'Bộ mã đề', Icon: Layers },
+  { href: '/grading', label: 'Chấm bài thi', Icon: ClipboardCheck },
   { href: '/classes', label: 'Quản lý lớp', Icon: Users },
 ];
 
@@ -111,8 +112,8 @@ export function Sidebar() {
 
   return (
     <div className="flex h-full flex-col">
-      {/* Workspace / account chip */}
-      <div className="flex h-14 shrink-0 items-center gap-2 px-2.5">
+      {/* Workspace / account chip — aligned h-12 with Jenni editor header */}
+      <div className="flex h-12 shrink-0 items-center gap-2 border-b border-line px-2.5">
         {user ? (
           <Dropdown
             align="start"
@@ -182,77 +183,78 @@ export function Sidebar() {
       </div>
 
       {/* Quick find */}
-      <div className="px-2.5 pb-2">
-        <div className="flex h-9 items-center gap-2 rounded-md border border-transparent bg-surface-3 px-2.5 transition-colors focus-within:border-line-strong focus-within:bg-white">
-          <Search className="size-4 shrink-0 text-ink-4" aria-hidden />
+      <div className="px-2.5 pt-2.5 pb-2">
+        <div className="flex h-8.5 items-center gap-2 rounded-md border border-line bg-surface px-2.5 transition-colors focus-within:border-accent">
+          <Search className="size-3.5 shrink-0 text-ink-4" aria-hidden />
           <input
             ref={searchRef}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder="Tìm đề của bạn"
             aria-label="Tìm đề của bạn"
-            className="min-w-0 flex-1 bg-transparent text-[13px] text-ink outline-none placeholder:text-ink-4"
+            className="min-w-0 flex-1 bg-transparent text-[12.5px] text-ink outline-none placeholder:text-ink-4"
           />
-          <kbd className="shrink-0 rounded-sm border border-line bg-white px-1 py-0.5 text-[10px] font-medium text-ink-4">
+          <kbd className="shrink-0 rounded-sm border border-line bg-surface-2 px-1 py-0.5 text-[10px] font-medium text-ink-4">
             ⌘K
           </kbd>
         </div>
       </div>
 
-      <nav aria-label="Điều hướng chính" className="px-2">
-        <button
-          type="button"
-          onClick={() => (user ? openNew() : openDialog('Đăng nhập để soạn đề mới'))}
-          className="mb-1 flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-[13.5px] font-medium text-ink-2 transition-colors hover:bg-surface-3 hover:text-ink"
-        >
-          <FilePlus2 className="size-4 shrink-0 text-ink-3" aria-hidden />
-          Soạn đề mới
-        </button>
+      <div className="min-h-0 flex-1 overflow-y-auto pb-2">
+        <nav aria-label="Điều hướng chính" className="px-2">
+          <button
+            type="button"
+            onClick={() => (user ? openNew() : openDialog('Đăng nhập để soạn đề mới'))}
+            className="mb-1.5 flex h-8.5 w-full items-center gap-2 rounded-md px-2.5 text-[13px] font-semibold text-accent transition-colors hover:bg-accent-soft"
+          >
+            <FilePlus2 className="size-4 shrink-0" aria-hidden />
+            Tạo đề mới
+          </button>
 
-        {PRIMARY.map((item) => {
-          const active = isActive(item);
-          return (
-            <Link
-              key={item.href}
-              href={item.href}
-              aria-current={active ? 'page' : undefined}
-              className={cn(
-                'flex items-center gap-2.5 rounded-md px-2.5 py-2 text-[13.5px] transition-colors',
-                active
-                  ? 'bg-white font-medium text-ink shadow-[var(--shadow-xs)]'
-                  : 'font-medium text-ink-2 hover:bg-surface-3 hover:text-ink',
-              )}
-            >
-              <item.Icon className={cn('size-4 shrink-0', active ? 'text-accent' : 'text-ink-3')} aria-hidden />
-              {item.label}
-            </Link>
-          );
-        })}
+          {PRIMARY.map((item) => {
+            const active = isActive(item);
+            return (
+              <Link
+                key={item.href}
+                href={item.href}
+                aria-current={active ? 'page' : undefined}
+                className={cn(
+                  'flex items-center gap-2.5 rounded-md px-2.5 py-2 text-[13.5px] transition-colors',
+                  active
+                    ? 'bg-surface font-medium text-ink shadow-[var(--shadow-xs)]'
+                    : 'font-medium text-ink-2 hover:bg-surface-3 hover:text-ink',
+                )}
+              >
+                <item.Icon className={cn('size-4 shrink-0', active ? 'text-accent' : 'text-ink-3')} aria-hidden />
+                {item.label}
+              </Link>
+            );
+          })}
 
-        <div className="my-2 h-px bg-line" />
+          <div className="my-2 h-px bg-line" />
 
-        {SECONDARY.map((item) => {
-          const active = isActive(item);
-          return (
-            <Link
-              key={item.href}
-              href={item.href}
-              aria-current={active ? 'page' : undefined}
-              className={cn(
-                'flex items-center gap-2.5 rounded-md px-2.5 py-2 text-[13.5px] transition-colors',
-                active
-                  ? 'bg-white font-medium text-ink shadow-[var(--shadow-xs)]'
-                  : 'font-medium text-ink-2 hover:bg-surface-3 hover:text-ink',
-              )}
-            >
-              <item.Icon className={cn('size-4 shrink-0', active ? 'text-accent' : 'text-ink-3')} aria-hidden />
-              {item.label}
-            </Link>
-          );
-        })}
-      </nav>
+          {SECONDARY.map((item) => {
+            const active = isActive(item);
+            return (
+              <Link
+                key={item.href}
+                href={item.href}
+                aria-current={active ? 'page' : undefined}
+                className={cn(
+                  'flex items-center gap-2.5 rounded-md px-2.5 py-2 text-[13.5px] transition-colors',
+                  active
+                    ? 'bg-surface font-medium text-ink shadow-[var(--shadow-xs)]'
+                    : 'font-medium text-ink-2 hover:bg-surface-3 hover:text-ink',
+                )}
+              >
+                <item.Icon className={cn('size-4 shrink-0', active ? 'text-accent' : 'text-ink-3')} aria-hidden />
+                {item.label}
+              </Link>
+            );
+          })}
+        </nav>
 
-      <div className="mt-4 min-h-0 flex-1 overflow-y-auto px-2 pb-2">
+        <div className="mt-4 px-2">
         <p className="px-2.5 pb-1.5 text-[10.5px] font-semibold tracking-[0.12em] text-ink-4 uppercase">
           {term ? 'Kết quả' : 'Gần đây'}
         </p>
@@ -270,7 +272,7 @@ export function Sidebar() {
                   className={cn(
                     'flex items-center gap-2 rounded-md px-2.5 py-1.5 text-[13px] transition-colors',
                     pathname === `/doc/${doc.id}`
-                      ? 'bg-white font-medium text-ink shadow-[var(--shadow-xs)]'
+                      ? 'bg-surface font-medium text-ink shadow-[var(--shadow-xs)]'
                       : 'text-ink-2 hover:bg-surface-3 hover:text-ink',
                   )}
                   title={`${doc.title} · sửa ${relativeTime(doc.updatedAt)}`}
@@ -282,9 +284,11 @@ export function Sidebar() {
             ))}
           </ul>
         )}
+        </div>
       </div>
 
-      <div className="shrink-0 border-t border-line p-2">
+      <div className="shrink-0 space-y-2 border-t border-line p-2">
+        <ThemeSwitcher className="w-full" />
         {user ? (
           <button
             type="button"

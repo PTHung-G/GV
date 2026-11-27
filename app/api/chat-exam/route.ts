@@ -24,7 +24,9 @@ import { compactHtmlForAi } from '@/lib/html-sanitize';
 import { maybeRememberFromPrompt, memoryPrompt, readMemory } from '@/lib/server/memory';
 import { embedFigures } from '@/lib/geometry/embed';
 import { randomUUID } from 'node:crypto';
+import { parseFragment } from 'parse5';
 import { materializeGeneration } from '@/lib/structured-exam';
+import { splitEmbeddedAnswerKey } from '@/lib/exam-answer-split';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -39,24 +41,41 @@ Trả về JSON hợp lệ duy nhất theo hợp đồng structured-exam-generat
 - contextKeys chỉ tham chiếu dữ kiện/hình dùng chung thật sự cần cho câu đó. Không gắn tiêu đề/đầu trang/hướng dẫn chung vào câu.
 - Mọi blocks phải được liệt kê; blocks không thuộc câu hay ngữ cảnh là đầu trang/tiêu đề/hướng dẫn chấm, không phải câu bị bỏ sót.
 - Không trả HTML thuần, Markdown, lời dẫn hay trường khác. Escape dấu ngoặc kép và dấu gạch chéo ngược LaTeX theo JSON (mỗi dấu gạch chéo ngược trong HTML thành hai dấu trong chuỗi JSON).
-Nội dung HTML của một trang đề A4 tuân thủ cấu trúc bắt buộc:
-- Mở đầu bằng đầu đề hai cột:
-  <div class="doc-header">
-    <div class="doc-header-col"><p><b>TRƯỜNG …</b></p><p>TỔ …</p></div>
-    <div class="doc-header-col"><p><b>KIỂM TRA …</b></p><p>Môn: … – Thời gian: … phút</p></div>
-  </div>
-- <h1> tiêu đề đề thi (in hoa)
-- <p> dòng môn học / thời gian, căn giữa bằng style="text-align:center"
-- <h3> cho từng phần (PHẦN I. Trắc nghiệm nhiều lựa chọn, PHẦN II. Trắc nghiệm Đúng/Sai, PHẦN III. Trắc nghiệm trả lời ngắn, PHẦN IV. Tự luận)
-- <p><b>Câu n.</b> …</p> cho từng câu tự luận / trả lời ngắn
-- Câu Đúng/Sai 4 ý: một <p><b>Câu n.</b> …</p> rồi <div class="doc-tf-list"><p>a) …</p><p>b) …</p><p>c) …</p><p>d) …</p></div>
-- Câu trắc nghiệm 4 lựa chọn: một <p> cho đề câu, rồi một lưới đáp án
-  <div class="doc-grid"><div class="doc-grid-cell"><p>A. …</p></div><div class="doc-grid-cell"><p>B. …</p></div>
-  <div class="doc-grid-cell"><p>C. …</p></div><div class="doc-grid-cell"><p>D. …</p></div></div>
-  Lưới phải có đúng 2, 3, 4 hoặc 6 ô, mỗi ô bắt đầu bằng "A. ", "B. " … theo thứ tự liên tiếp.
-- Bảng phải có <tbody> tường minh bao quanh các <tr>, đóng đầy đủ mọi thẻ; không dựa vào trình duyệt tự sửa cấu trúc HTML.
+Nội dung HTML của trang đề A4 PHẢI tuân thủ nghiêm ngặt THỂ THỨC ĐỀ THI CHUẨN SỞ GD&ĐT / TRƯỜNG THPT – THCS VIỆT NAM:
+1. Mở đầu bằng khung quốc hiệu / tiêu đề 2 cột chuẩn đề trường tỉnh (TUYỆT ĐỐI KHÔNG chèn thêm thẻ <h1> lặp lại tên kỳ thi hay môn học ngay bên dưới .doc-header):
+   <div class="doc-header">
+     <div class="doc-header-col">
+       <p>SỞ GIÁO DỤC VÀ ĐÀO TẠO …</p>
+       <p><b>TRƯỜNG THPT/THCS …</b></p>
+       <p><i>ĐỀ CHÍNH THỨC</i></p>
+     </div>
+     <div class="doc-header-col">
+       <p><b>ĐỀ KIỂM TRA … NĂM HỌC 2025 – 2026</b></p>
+       <p><b>Môn: … – Lớp …</b></p>
+       <p><i>Thời gian làm bài: … phút, không kể thời gian phát đề</i></p>
+     </div>
+   </div>
+   (Với cấp THCS có thể dùng UBND QUẬN/HUYỆN … ở dòng đầu cột trái; nếu giáo viên đã nêu tên trường/sở thì ghi đúng tên đó).
+2. Ngay dưới .doc-header là đúng MỘT dòng thông tin thí sinh kèm mã đề đóng khung (vừa khít 1 dòng A4):
+   <p><b>Họ và tên thí sinh:</b> ............................................ <b>Số báo danh:</b> .............. <span class="doc-boxed"><b>Mã đề: 101</b></span></p>
+3. Cấu trúc các phần dùng <h3> in hoa, đánh số lại từ "Câu 1." ở đầu MỖI PHẦN MỚI (chuẩn đề Sở GD&ĐT 2025):
+   - <h3>PHẦN I. CÂU TRẮC NGHIỆM NHIỀU PHƯƠNG ÁN LỰA CHỌN (… điểm)</h3>
+     Kèm dòng dẫn nghiêng: <p><i>Thí sinh trả lời từ Câu 1 đến Câu n. Mỗi câu hỏi thí sinh chỉ chọn một phương án.</i></p>
+     Mỗi câu gồm một <p><b>Câu n.</b> …</p>, theo sau là lưới đáp án có chữ cái A., B., C., D. IN ĐẬM:
+     <div class="doc-grid"><div class="doc-grid-cell"><p><b>A.</b> …</p></div><div class="doc-grid-cell"><p><b>B.</b> …</p></div><div class="doc-grid-cell"><p><b>C.</b> …</p></div><div class="doc-grid-cell"><p><b>D.</b> …</p></div></div>
+     Lưới phải có đúng 2, 3, 4 hoặc 6 ô theo thứ tự liên tiếp.
+   - <h3>PHẦN II. CÂU TRẮC NGHIỆM ĐÚNG SAI (… điểm)</h3>
+     Kèm dòng dẫn: <p><i>Trong mỗi ý <b>a), b), c), d)</b> ở mỗi câu, thí sinh chọn đúng hoặc sai.</i></p>
+     Đánh số lại từ <b>Câu 1.</b> cho Phần II! Mỗi câu gồm <p><b>Câu n.</b> …</p> rồi <div class="doc-tf-list"><p>a) …</p><p>b) …</p><p>c) …</p><p>d) …</p></div>.
+     YÊU CẦU CHUYÊN MÔN BẮT BUỘC: 4 ý a), b), c), d) của một câu phải cùng khai thác một bài toán/hàm số/hình vẽ theo mức độ tăng dần (Nhận biết -> Thông hiểu -> Vận dụng), và PHẢI có cả mệnh đề Đúng lẫn mệnh đề Sai (không đặt cả 4 ý cùng Đúng hoặc cùng Sai).
+   - <h3>PHẦN III. CÂU TRẮC NGHIỆM TRẢ LỜI NGẮN (… điểm)</h3> (nếu có): đánh số lại từ <b>Câu 1.</b>
+   - <h3>PHẦN III (hoặc IV). TỰ LUẬN (… điểm)</h3>: đánh số lại từ <b>Câu 1 (… điểm).</b>, câu hỏi phân hoá thực chất từ cơ bản đến vận dụng cao (không hỏi chứng minh lại định nghĩa hiển nhiên).
+4. Kết thúc phần đề thi bằng dòng chữ căn giữa chuẩn đề tỉnh:
+   <p style="text-align:center"><b>—————— HẾT ——————</b></p>
+   <p style="text-align:center"><i>Thí sinh không được sử dụng tài liệu. Cán bộ coi thi không giải thích gì thêm.</i></p>
+5. Bảng phải có <tbody> tường minh bao quanh các <tr>, đóng đầy đủ mọi thẻ.
 Chỉ dùng các thẻ: h1, h2, h3, p, b, i, u, br, span, sub, sup, ol, ul, li, table, thead, tbody, tfoot, tr, td, th, div.
-Ngoài các class doc-header / doc-header-col / doc-grid / doc-grid-cell / doc-tf-list ở trên, không thêm class nào khác.
+Ngoài các class doc-header / doc-header-col / doc-grid / doc-grid-cell / doc-tf-list / doc-boxed ở trên, không thêm class nào khác.
 
 HÌNH VẼ: khi câu hỏi cần hình (tam giác, đường tròn, tiếp tuyến, parabol), KHÔNG tự vẽ.
 Chèn một thẻ rỗng, máy chủ sẽ dựng hình thật:
@@ -76,33 +95,10 @@ Công thức toán BẮT BUỘC viết bằng LaTeX trong $...$ (inline) hoặc 
 Ví dụ: $\frac{2}{\sqrt{5}-\sqrt{3}}$, $x^2 - 3x + 2 = 0$, $\angle ABC = 90°$, $x \in \mathbb{R}$.
 Không viết công thức bằng ký tự Unicode thường và không bọc trong <code>.
 
-ĐỀ GỐC PHẢI SẠCH: đề dùng để in cho học sinh làm bài nên TUYỆT ĐỐI KHÔNG chứa
-đáp án, lời giải hay thang điểm chi tiết bên trong đề. Chỉ ghi điểm của từng câu
-trên đầu câu (ví dụ "Câu 1 (2,0 điểm).") và tổng điểm ở tiêu đề phần.
-
-HƯỚNG DẪN CHẤM: CHỈ khi người dùng nói rõ muốn "đáp án", "thang điểm" hoặc "barem"
-kèm theo, mới viết thêm phần hướng dẫn chấm. Khi đó phải đặt nó SAU trang đề,
-sang trang mới bằng <div style="page-break-after:always"></div>, và dựng đúng cấu trúc:
-- <h1 style="text-align:center">HƯỚNG DẪN CHẤM VÀ THANG ĐIỂM</h1>
-- <h3>A. HƯỚNG DẪN CHUNG</h3>
-  <p>Học sinh làm theo cách khác, nếu đúng vẫn cho điểm tối đa.</p>
-- <h3>B. ĐÁP ÁN VÀ THANG ĐIỂM</h3>
-- Trắc nghiệm: bảng 2 dòng, mỗi ô một câu:
-  <table border="1" style="border-collapse:collapse;width:100%"><tbody><tr><td><p><b>Câu</b></p></td>
-  <td><p><b>1</b></p></td><td><p><b>2</b></p></td></tr>
-  <tr><td><p><b>Đáp án</b></p></td><td><p>B</p></td><td><p>A</p></td></tr></tbody></table>
-- Tự luận: bảng 4 cột gồm Câu / Ý / Nội dung / Điểm, mỗi bước giải một dòng và ghi số điểm của bước đó:
-  <table border="1" style="border-collapse:collapse;width:100%"><tbody><tr><td><p><b>Câu</b></p></td>
-  <td><p><b>Ý</b></p></td><td><p><b>Nội dung</b></p></td><td><p><b>Điểm</b></p></td></tr>
-  <tr><td><p><b>Câu 2</b><br><i>(8,0 điểm)</i></p></td><td><p></p></td>
-  <td><p><b>Giải hệ phương trình (8,0 điểm)</b></p></td><td><p><b>8,0</b></p></td></tr>
-  <tr><td><p></p></td><td><p></p></td><td><p>Nhân hai vế … được …</p></td><td><p>2,0</p></td></tr>
-  … </tbody></table>
-Quy tắc chấm:
-- Điểm viết bằng dấu phẩy thập phân kiểu Việt Nam: 2,0 / 1,0 / 0,5.
-- Mỗi bước giải phải kèm số điểm riêng; tổng các bước đúng bằng điểm của câu.
-- Tổng điểm toàn bài luôn là 10; ghi rõ điểm của từng phần ở tiêu đề phần.
-- Chỉ giải thật, không viết chung chung kiểu "trình bày đúng".
+ĐỀ THI HỌC SINH PHẢI SẠCH 100% (QUY TẮC TỐI THƯỢNG):
+- Trang đề này CHỈ dành cho học sinh làm bài, kết thúc tại dòng "—————— HẾT ——————".
+- TUYỆT ĐỐI KHÔNG BAO GIỜ viết bảng đáp án, lời giải, hướng dẫn chấm hay biểu điểm chi tiết vào trong blocks của đề thi — kể cả khi giáo viên gõ yêu cầu "kèm đáp án / lời giải / hướng dẫn chấm / barem" (hệ thống có tab Đáp án & Barem riêng tự động xử lý phần đó).
+- Chỉ ghi điểm của từng phần ở tiêu đề PHẦN (ví dụ "PHẦN I. ... (3,0 điểm)") và điểm của từng câu tự luận ở đầu câu (ví dụ "Câu 1 (1,5 điểm)."). Tổng điểm toàn đề luôn là 10,0 điểm.
 Trả về đúng JSON blocks/questions ở trên, không thêm lời dẫn.`;
 
 export async function POST(req: NextRequest) {
@@ -161,16 +157,40 @@ export async function POST(req: NextRequest) {
       let seen = 0;
       let lastReport = 0;
       let buffer = '';
+      const extractLivePreview = (raw: string): string[] => {
+        const items: string[] = [];
+        const sectionRe = /<h3>\s*(PHẦN\s+[^<]{3,80})\s*<\/h3>/gi;
+        const qRe = /<b>\s*(Câu\s+\d+[^<]{0,20})<\/b>\s*([^<]{0,90})/gi;
+        let m: RegExpExecArray | null;
+        while ((m = sectionRe.exec(raw)) !== null) {
+          const clean = m[1].replace(/\\"/g, '"').replace(/\\\\/g, '\\').trim();
+          if (clean && !items.includes(clean)) items.push(clean);
+        }
+        while ((m = qRe.exec(raw)) !== null) {
+          const label = m[1].replace(/\\"/g, '"').trim();
+          const bodySnippet = m[2]
+            .replace(/\\"/g, '"')
+            .replace(/\\\\/g, '\\')
+            .replace(/\\n/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+          const line = bodySnippet ? `${label} ${bodySnippet}`.slice(0, 88) : label;
+          if (line && !items.includes(line)) items.push(line);
+        }
+        return items.slice(-6);
+      };
       const streamed = await completeStream(
-        { reasoning: body.reasoning, json: true, maxTokens: 10000, messages, signal: controller.signal },
+        { reasoning: body.reasoning, json: true, maxTokens: 16000, messages, signal: controller.signal },
         (piece) => {
           buffer += piece;
           const written = (buffer.match(/<b>\s*Câu\s+\d+/gi) ?? []).length;
           const now = Date.now();
-          if (written > seen && now - lastReport > 350) {
-            seen = written;
+          if ((written > seen || buffer.length > 350) && now - lastReport > 400) {
+            seen = Math.max(seen, written);
             lastReport = now;
-            sse.progress('generating', `Đang soạn… đã viết ${written} câu`, 1);
+            const preview = extractLivePreview(buffer);
+            const msg = written > 0 ? `Đang soạn… đã viết ${written} câu` : 'Đang dựng khung đầu trang & cấu trúc đề…';
+            sse.progress('generating', msg, 1, preview);
           }
         },
       );
@@ -178,7 +198,7 @@ export async function POST(req: NextRequest) {
       const cleanedJson = parseJsonEnvelope(streamed.text);
       const generated: unknown = JSON.parse(cleanedJson);
       if (!generated || typeof generated !== 'object' || Array.isArray(generated)) throw new Error('invalid_generated_structure');
-      const draft = generated as { blocks?: Array<{ key: string; html: string }>; questions?: unknown };
+      const draft = normalizeGeneratedDraft(generated);
       if (!Array.isArray(draft.blocks) || !draft.blocks.length || draft.blocks.length > 2000 ||
           draft.blocks.some(block => !block || typeof block.html !== 'string' || block.html.length > 300000) ||
           draft.blocks.reduce((total, block) => total + block.html.length, 0) > 300000) {
@@ -204,7 +224,10 @@ export async function POST(req: NextRequest) {
         block.html = embedded.html;
         warnings.push(...embedded.warnings);
       }
-      const { html, structure } = materializeGeneration(generated, randomUUID);
+      const materialized = materializeGeneration(draft, randomUUID);
+      const splitCheck = splitEmbeddedAnswerKey(materialized.html);
+      const html = splitCheck.hasEmbeddedKey ? splitCheck.cleanExamHtml : materialized.html;
+      const structure = materialized.structure;
       const action = decideAction(body);
 
       sse.progress('preparing', 'Đang hoàn thiện bản nháp…');
@@ -231,7 +254,7 @@ export async function POST(req: NextRequest) {
       };
       if (body.conversationId && body.turnId) {
         await patchConversationTurn(user.id, body.conversationId, body.turnId, {
-          status: 'completed', text: result.reply, payload: { html, action, structure }, issues: warnings,
+          status: 'completed', text: result.reply, tool: 'generate_exam', payload: { html, action, structure }, issues: warnings,
         });
       }
       const rawPrompt = body.prompt || body.messages?.[body.messages.length - 1]?.content || '';
@@ -271,6 +294,123 @@ function parseJsonEnvelope(raw: string): string {
   const start = trimmed.indexOf('{');
   const end = trimmed.lastIndexOf('}');
   return start >= 0 && end > start ? trimmed.slice(start, end + 1) : trimmed;
+}
+
+function repairTableTbody(html: string): string {
+  return html.replace(/<table(\b[^>]*)>([\s\S]*?)<\/table>/gi, (full, attrs: string, inner: string) => {
+    if (/<\s*(?:tbody|thead|tfoot)\b/i.test(inner)) return full;
+    return `<table${attrs}><tbody>${inner}</tbody></table>`;
+  });
+}
+
+function splitTopLevelElements(rawHtml: string): string[] {
+  // Escape bare '<' in math inequalities (e.g. "$AB < AC$" or "$x<3$") so HTML parsing never treats "<AC" as a tag
+  const safeInequalities = rawHtml.replace(/<(?!(?:\/?[a-zA-Z!]|!--))/g, '&lt;').replace(
+    /(\$[^$]*?)<([a-zA-Z])/g,
+    '$1&lt;$2',
+  );
+  const fixed = repairTableTbody(safeInequalities)
+    .replace(/\sdata-sdt-block\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
+    .trim();
+  if (!fixed) return [];
+  const fragment = parseFragment(fixed, { sourceCodeLocationInfo: true });
+  const slices: string[] = [];
+  for (const node of fragment.childNodes) {
+    if ('tagName' in node && node.sourceCodeLocation) {
+      slices.push(fixed.slice(node.sourceCodeLocation.startOffset, node.sourceCodeLocation.endOffset).trim());
+    } else if (node.nodeName === '#text' && 'value' in node && node.value.trim()) {
+      slices.push(`<p>${node.value.trim()}</p>`);
+    }
+  }
+  return slices.filter(Boolean);
+}
+
+/**
+ * Normalizes real LLM JSON quirks (multi-root HTML blocks, colliding block/question keys,
+ * missing <tbody>, extra fields) into the strict shape `materializeGeneration` requires.
+ */
+function normalizeGeneratedDraft(input: unknown): {
+  blocks: Array<{ key: string; html: string }>;
+  questions: Array<{ key: string; label: string; bodyKeys: string[]; contextKeys: string[] }>;
+} {
+  const raw = input as { blocks?: unknown; questions?: unknown };
+  const rawBlocks = Array.isArray(raw.blocks) ? raw.blocks : [];
+  const rawQuestions = Array.isArray(raw.questions) ? raw.questions : [];
+
+  const blocks: Array<{ key: string; html: string }> = [];
+  const keyExpansion = new Map<string, string[]>();
+  let blockSeq = 0;
+
+  for (const entry of rawBlocks) {
+    if (!entry || typeof entry !== 'object') continue;
+    const item = entry as { key?: unknown; html?: unknown };
+    const origKey = typeof item.key === 'string' && item.key.trim() ? item.key.trim() : `raw_${blockSeq + 1}`;
+    const htmlStr = typeof item.html === 'string' ? item.html : '';
+    const pieces = splitTopLevelElements(htmlStr);
+    if (!pieces.length) continue;
+    const mapped: string[] = [];
+    for (const piece of pieces) {
+      blockSeq += 1;
+      const safeKey = `blk_${blockSeq}`;
+      blocks.push({ key: safeKey, html: piece });
+      mapped.push(safeKey);
+    }
+    keyExpansion.set(origKey, [...(keyExpansion.get(origKey) ?? []), ...mapped]);
+  }
+
+  const validBlockKeys = new Set(blocks.map((b) => b.key));
+  const usedBodies = new Set<string>();
+  const questions: Array<{ key: string; label: string; bodyKeys: string[]; contextKeys: string[] }> = [];
+
+  rawQuestions.forEach((entry, qIdx) => {
+    if (!entry || typeof entry !== 'object') return;
+    const q = entry as { label?: unknown; bodyKeys?: unknown; contextKeys?: unknown };
+    const rawBody = Array.isArray(q.bodyKeys) ? q.bodyKeys : [];
+    const rawCtx = Array.isArray(q.contextKeys) ? q.contextKeys : [];
+
+    const bodyKeys: string[] = [];
+    for (const k of rawBody) {
+      const expanded = typeof k === 'string' ? (keyExpansion.get(k.trim()) ?? []) : [];
+      for (const mk of expanded) {
+        if (validBlockKeys.has(mk) && !usedBodies.has(mk) && !bodyKeys.includes(mk)) {
+          bodyKeys.push(mk);
+          usedBodies.add(mk);
+        }
+      }
+    }
+    if (!bodyKeys.length) return;
+
+    const bodySet = new Set(bodyKeys);
+    const contextKeys: string[] = [];
+    for (const k of rawCtx) {
+      const expanded = typeof k === 'string' ? (keyExpansion.get(k.trim()) ?? []) : [];
+      for (const mk of expanded) {
+        if (validBlockKeys.has(mk) && !bodySet.has(mk) && !usedBodies.has(mk) && !contextKeys.includes(mk)) {
+          contextKeys.push(mk);
+        }
+      }
+    }
+
+    const rawLabel = typeof q.label === 'string' && q.label.trim() ? q.label.trim().slice(0, 80) : `Câu ${qIdx + 1}`;
+    questions.push({
+      key: `qst_${qIdx + 1}`,
+      label: rawLabel,
+      bodyKeys,
+      contextKeys,
+    });
+  });
+
+  // Fallback if an append prompt generated only supplementary blocks without listing `questions`
+  if (questions.length === 0 && blocks.length > 0) {
+    questions.push({
+      key: 'qst_1',
+      label: 'Phần bổ sung',
+      bodyKeys: [blocks[blocks.length - 1].key],
+      contextKeys: [],
+    });
+  }
+
+  return { blocks, questions };
 }
 
 function buildPrompt(body: ChatExamRequest) {

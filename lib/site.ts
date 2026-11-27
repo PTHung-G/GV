@@ -89,5 +89,7 @@ export const SUBJECTS = [
 export const GRADES = Array.from({ length: 12 }, (_, i) => i + 1);
 
 export function subjectLabel(id: string) {
-  return SUBJECTS.find((s) => s.id === id)?.label ?? 'Môn khác';
+  const trimmed = (id ?? '').trim();
+  if (!trimmed) return '';
+  return SUBJECTS.find((s) => s.id === trimmed)?.label ?? trimmed;
 }

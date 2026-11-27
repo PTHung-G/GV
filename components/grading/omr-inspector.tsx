@@ -78,8 +78,8 @@ export function OmrInspector({ imageUrl, template, title, onClose }: Props) {
   );
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-3" role="dialog" aria-modal>
-      <div className="flex h-full max-h-[92vh] w-full max-w-[1180px] flex-col overflow-hidden rounded-md bg-white shadow-2xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/50 p-3" role="dialog" aria-modal>
+      <div className="flex h-full max-h-[92vh] w-full max-w-[1180px] flex-col overflow-hidden rounded-lg border border-line bg-surface shadow-2xl">
         <div className="flex items-center justify-between border-b border-line px-5 py-3">
           <div>
             <p className="text-[14px] font-semibold text-ink">Máy đọc được gì trên trang này</p>

@@ -137,8 +137,9 @@ test('editor capture saves current DOM content, exact ranges and not stale serve
   const surface = page.locator('#doc-surface');
   await expect(surface).toContainText('Nội dung server cũ');
   await surface.evaluate(el => { el.innerHTML = '<p>ĐOẠN HIỆN TẠI SYNTHETIC</p><p>Câu 1. a) Mới. b) Giữ nguyên.</p><figure><svg viewBox="0 0 2 2"><circle cx="1" cy="1" r="1"></circle></svg><figcaption>Hình hiện tại</figcaption></figure>'; el.dispatchEvent(new Event('input', { bubbles: true })); });
-  await page.getByRole('button', { name: 'Chốt và lưu câu hỏi', exact: true }).click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Lưu nguồn và tiếp tục' }).click();
+  await page.getByRole('button', { name: 'Tuỳ chọn tài liệu' }).click();
+  await page.getByRole('button', { name: 'Lưu vào kho câu', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Tiếp tục & lưu vào kho' }).click();
   await expect(page).toHaveURL(/question-bank\?source=source-captured/);
   const body = calls.find(c => c.path.endsWith('/sources'))!.body;
   expect(body.rawHtml).toContain('ĐOẠN HIỆN TẠI SYNTHETIC');

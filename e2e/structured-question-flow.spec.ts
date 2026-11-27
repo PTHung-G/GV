@@ -107,9 +107,10 @@ test('native bank capture freezes current live content and skips extraction, dam
   const surface = page.getByRole('textbox', { name: 'Nội dung đề' });
   await expect(surface.locator('[data-sdt-block]')).toHaveCount(1);
   await surface.locator('[data-sdt-block]').evaluate(el => { el.append(' Chỉnh trước khi chốt.'); el.dispatchEvent(new InputEvent('input', { bubbles: true })); });
-  await page.getByRole('button', { name: 'Chốt và lưu câu hỏi', exact: true }).click();
-  await expect(page.getByRole('dialog')).toContainText('không gọi AI tách lại');
-  await page.getByRole('dialog').getByRole('button', { name: 'Lưu nguồn và tiếp tục' }).click();
+  await page.getByRole('button', { name: 'Tuỳ chọn tài liệu' }).click();
+  await page.getByRole('button', { name: 'Lưu vào kho câu', exact: true }).click();
+  await expect(page.getByRole('dialog')).toContainText('Đã nhận diện sẵn');
+  await page.getByRole('dialog').getByRole('button', { name: 'Tiếp tục & lưu vào kho' }).click();
   await expect.poll(() => saved?.rawHtml).toContain('Chỉnh trước khi chốt.');
   expect(saved?.structure).toEqual(structure);
   expect(saved?.rawHtml).toContain('$2+3$');
@@ -119,9 +120,10 @@ test('native bank capture freezes current live content and skips extraction, dam
   await page.goto('/doc/structured-editor');
   await expect(surface.locator('[data-sdt-block]')).toHaveCount(1);
   await surface.evaluate(el => { el.insertAdjacentHTML('beforeend', '<p>Câu mới chưa có mốc.</p>'); el.dispatchEvent(new InputEvent('input', { bubbles: true })); });
-  await page.getByRole('button', { name: 'Chốt và lưu câu hỏi', exact: true }).click();
-  await expect(page.getByRole('dialog')).toContainText('Đề chưa có cấu trúc câu hỏi hợp lệ');
-  await page.getByRole('dialog').getByRole('button', { name: 'Lưu nguồn và tiếp tục' }).click();
+  await page.getByRole('button', { name: 'Tuỳ chọn tài liệu' }).click();
+  await page.getByRole('button', { name: 'Lưu vào kho câu', exact: true }).click();
+  await expect(page.getByRole('dialog')).toContainText('AI sẽ tự tách từng câu hỏi');
+  await page.getByRole('dialog').getByRole('button', { name: 'Tiếp tục & lưu vào kho' }).click();
   await expect.poll(() => saved?.rawHtml).toContain('Câu mới chưa có mốc.');
   expect(saved?.structure).toBeUndefined();
 });

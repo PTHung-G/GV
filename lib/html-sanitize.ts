@@ -44,7 +44,7 @@ const DROP_SUBTREE = new Set([
 ]);
 
 const ATTRS = new Set(
-  'class id viewbox xmlns d x y x1 y1 x2 y2 cx cy r rx ry points fill stroke stroke-width stroke-dasharray stroke-linecap stroke-linejoin transform text-anchor dominant-baseline markerwidth markerheight refx refy orient markerunits preserveaspectratio colspan rowspan width height alt display mathvariant encoding columnalign rowspacing columnspacing stretchy fence separator accent accentunder notation scriptlevel data-page-break data-columns style'.split(' '),
+  'class id viewbox xmlns d x y x1 y1 x2 y2 cx cy r rx ry points fill stroke stroke-width stroke-dasharray stroke-linecap stroke-linejoin transform text-anchor dominant-baseline markerwidth markerheight refx refy orient markerunits preserveaspectratio colspan rowspan width height alt display mathvariant encoding columnalign rowspacing columnspacing stretchy fence separator accent accentunder notation scriptlevel data-page-break data-columns data-bank-uid data-bank-subject data-bank-node style'.split(' '),
 );
 
 const SAFE_STYLES = new Set(
@@ -214,7 +214,7 @@ function walkClean(parent: ParentNode, origin?: string): void {
 }
 
 export function sanitizeExamHtml(content: string, options: { origin?: string; renderMath?: boolean } = {}): string {
-  const withMath = options.renderMath === false ? content : renderMathInHtml(content);
+  const withMath = options.renderMath === false ? content : renderMathInHtml(content, { output: 'mathml' });
   const fragment = parseFragment(withMath);
   walkClean(fragment, options.origin);
   return serialize(fragment);
@@ -228,11 +228,25 @@ export function compactHtmlForAi(html: string): string {
   if (!html) return '';
   return html
     .replace(
-      /<figure\b[^>]*?data-figure\s*=\s*(["'])([\s\S]*?)\1[^>]*>[\s\S]*?<\/figure>/gi,
-      (_match, quote: string, rawSpec: string) =>
-        `<figure data-figure-spec=${quote}${rawSpec}${quote}></figure>`,
+      /<figure\b[^>]*?data-figure(?:-spec)?\s*=\s*(["'])([\s\S]*?)\1[^>]*>([\s\S]*?)<\/figure>/gi,
+      (_match, quote: string, rawSpec: string, inner: string) => {
+        const capMatch = inner.match(/<figcaption\b[^>]*>([\s\S]*?)<\/figcaption>/i);
+        const cap = capMatch ? `<figcaption>${capMatch[1].trim()}</figcaption>` : '';
+        return `<figure data-figure-spec=${quote}${rawSpec}${quote} data-rendered="true">${cap}</figure>`;
+      },
     )
-    .replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, '<svg data-omitted="true"></svg>');
+    .replace(/<svg\b([^>]*)>([\s\S]*?)<\/svg>/gi, (_match, attrs: string, inner: string) => {
+      const aria = attrs.match(/aria-label\s*=\s*["']([^"']+)["']/i)?.[1]?.trim();
+      const labels = Array.from(inner.matchAll(/<text\b[^>]*>([^<]+)<\/text>/gi))
+        .map((m) => m[1].trim())
+        .filter(Boolean)
+        .slice(0, 12);
+      const details = [aria, labels.length ? `nhãn: ${labels.join(', ')}` : ''].filter(Boolean).join('; ');
+      const summary = details
+        ? `Hình vẽ SVG đã dựng đầy đủ (${details})`
+        : 'Hình vẽ SVG đã dựng đầy đủ trên trang';
+      return `<svg data-rendered="true" data-summary="${summary.replace(/"/g, '&quot;')}"></svg>`;
+    });
 }
 
-export const PRINT_SHARED_CSS = `@page{size:A4;margin:18mm 16mm}*{box-sizing:border-box}body{margin:0;background:#fff;color:#000;font:13pt/1.5 'Times New Roman',serif}h1{text-align:center;font-size:18pt}h2{font-size:15pt}h3{font-size:14pt}p{margin:.35em 0}img,svg{max-width:100%;max-height:240mm;object-fit:contain}table{border-collapse:collapse;width:100%;margin:.5em 0}td,th{border:1px solid #777;padding:4px 8px;vertical-align:top}tr,figure,.doc-grid{break-inside:avoid}ul,ol{padding-left:1.5em}.doc-boxed{border:1px solid #333;padding:8px 12px;margin:.5em 0}.page-break,[data-page-break],[style*='page-break-after:always'],[style*='break-after:page']{break-after:page;page-break-after:always;height:0}.doc-math-display{display:block;text-align:center;margin:.4em 0}.option-grid,.options-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}.doc-header{display:grid;grid-template-columns:var(--header-columns,1fr 1.4fr);align-items:start;padding-bottom:var(--header-space-after,6px)}.doc-header-col{min-width:0;line-height:var(--header-line-height,1.45)}.doc-header-col:first-child{padding-right:var(--header-column-gap,12px)}.doc-header-col p:not([style*='text-align']){text-align:center}.doc-grid{display:grid;column-gap:12px;break-inside:avoid}.doc-grid[data-columns='1']{grid-template-columns:minmax(0,1fr)}.doc-grid[data-columns='2']{grid-template-columns:repeat(2,minmax(0,1fr))}.doc-grid[data-columns='3']{grid-template-columns:repeat(3,minmax(0,1fr))}.doc-grid:not([data-columns]),.doc-grid[data-columns='4']{grid-template-columns:repeat(4,minmax(0,1fr))}.doc-grid-cell{min-width:0}.q-correct{color:inherit;font-weight:inherit}@media screen{body{max-width:210mm;padding:18mm 16mm;margin:auto}}`;
+export const PRINT_SHARED_CSS = `@page{size:A4;margin:18mm 16mm}*{box-sizing:border-box}body{margin:0;background:#fff;color:#000;font:12.5pt/1.45 'Times New Roman',Times,serif;text-align:justify}math,math *{font-family:'Cambria Math','STIX Two Math','Latin Modern Math',math}h1{text-align:center;font-size:14pt;text-transform:uppercase;margin:.4em 0 .25em}h2{font-size:13pt;text-align:left;margin:.55em 0 .2em}h3{font-size:12.5pt;text-align:left;margin:.65em 0 .2em}p{margin:0 0 .3em}img,svg{max-width:100%;max-height:240mm;object-fit:contain}table{border-collapse:collapse;width:100%;margin:.45em 0}td,th{border:1px solid #222;padding:4px 8px;vertical-align:top}th{text-align:center;font-weight:700}tr,figure,.doc-grid{break-inside:avoid}ul,ol{padding-left:1.5em}.doc-boxed{border:1.25px solid #000;padding:1px 8px;font-weight:700;display:inline-block}.page-break,[data-page-break],[style*='page-break-after:always'],[style*='break-after:page']{break-after:page;page-break-after:always;height:0}.doc-math-display{display:block;text-align:center;margin:.35em 0}.option-grid,.options-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}.doc-header{display:grid;grid-template-columns:var(--header-columns,42% 58%);align-items:start;padding-bottom:8px;margin-bottom:6px;text-align:center}.doc-header-col{min-width:0;font-size:12pt;line-height:1.35}.doc-header-col:first-child{padding-right:12px}.doc-header-col p{margin:0 0 2px}.doc-header-col p:not([style*='text-align']){text-align:center}.doc-header-col:first-child p:nth-child(2)::after{content:'';display:block;width:42%;border-bottom:1px solid #000;margin:3px auto}.doc-header-col:last-child p:last-child::after{content:'';display:block;width:34%;border-bottom:1px solid #000;margin:4px auto 0}.doc-grid{display:grid;column-gap:14px;row-gap:2px;margin:.1em 0 .36em;break-inside:avoid}.doc-grid[data-columns='1']{grid-template-columns:minmax(0,1fr)}.doc-grid[data-columns='2']{grid-template-columns:repeat(2,minmax(0,1fr))}.doc-grid[data-columns='3']{grid-template-columns:repeat(3,minmax(0,1fr))}.doc-grid:not([data-columns]),.doc-grid[data-columns='4']{grid-template-columns:repeat(4,minmax(0,1fr))}.doc-grid-cell{min-width:0}.doc-grid-cell p{margin:0;text-align:left}.doc-tf-list{margin:.1em 0 .36em;padding-left:.85em}.doc-tf-list p{margin:0 0 .18em}.q-correct{color:inherit;font-weight:inherit}@media screen{body{max-width:210mm;padding:18mm 16mm;margin:auto}}@media screen and (max-width:740px){body{padding:20px 24px;font-size:11.5pt}}`;

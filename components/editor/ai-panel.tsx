@@ -3,10 +3,234 @@
 import { useEffect, useRef, useState } from 'react';
 import { useAuth } from '@/lib/auth-context';
 import { basePath } from '@/lib/api-url';
-import { ArrowUp, ChevronsRight, Image as ImageIcon, Loader2, Paperclip, Plus, RotateCcw, Sparkles, X } from 'lucide-react';
+import {
+  ArrowUp,
+  Check,
+  ChevronDown,
+  ChevronsRight,
+  ClipboardCheck,
+  Copy,
+  FileEdit,
+  FileOutput,
+  Image as ImageIcon,
+  KeyRound,
+  Loader2,
+  MessageSquareText,
+  Paperclip,
+  Plus,
+  RotateCcw,
+  Sparkles,
+  Square,
+  Wrench,
+  X,
+} from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { renderMathInHtml } from '@/lib/math';
+import { sanitizeExamHtml } from '@/lib/html-sanitize';
 import { reconcileStructure, type StructuredExam } from '@/lib/structured-exam';
-import { generateExam, planExam, verifyExam, ApiError } from '@/lib/chat-exam-client';
+import { generateExam, patchExamQuestions, planExam, streamChatReply, verifyExam } from '@/lib/chat-exam-client';
+import type { AgentTool } from '@/lib/server/chat-exam-types';
+import { loadCustomPrompts, subscribeCustomPrompts } from '@/lib/custom-prompts';
+import { SLASH_PROMPTS, type SlashPromptItem } from './floating-ask-bar';
+
+function formatInlineMarkdown(escaped: string): string {
+  return escaped
+    .replace(/\*\*([^*\n]+)\*\*/g, '<strong class="font-semibold text-ink">$1</strong>')
+    .replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>')
+    .replace(
+      /`([^`\n]+)`/g,
+      '<code class="rounded-sm bg-surface-2 px-1 py-0.5 font-mono text-[11.5px] text-ink">$1</code>',
+    );
+}
+
+function formatAssistantMessageHtml(raw: string): string {
+  if (!raw) return '';
+  // Normalize \(...\) and \[...\] (including multi-line display math) into $...$ / $$...$$ so KaTeX renders all formulas.
+  const normalizedMath = raw
+    .replace(/\\\[([\s\S]*?)\\\]/g, (_m, inner: string) => `\n$$${inner.replace(/\s*\r?\n\s*/g, ' ').trim()}$$\n`)
+    .replace(/\\\(([\s\S]*?)\\\)/g, (_m, inner: string) => `$${inner.trim()}$`);
+
+  const escaped = normalizedMath
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+
+  const lines = escaped.split(/\r?\n/);
+  const out: string[] = [];
+  let inUl = false;
+  let inOl = false;
+
+  const closeLists = () => {
+    if (inUl) {
+      out.push('</ul>');
+      inUl = false;
+    }
+    if (inOl) {
+      out.push('</ol>');
+      inOl = false;
+    }
+  };
+
+  const splitPipeRow = (row: string) =>
+    row
+      .trim()
+      .replace(/^\|/, '')
+      .replace(/\|$/, '')
+      .split('|')
+      .map((cell) => cell.trim());
+
+  const isSeparatorRow = (row: string) =>
+    /^\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?$/.test(row.trim());
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) {
+      closeLists();
+      continue;
+    }
+
+    // GFM Markdown table
+    if (trimmed.includes('|') && i + 1 < lines.length && isSeparatorRow(lines[i + 1])) {
+      closeLists();
+      const headers = splitPipeRow(trimmed);
+      i += 1; // skip separator row
+      const bodyRows: string[][] = [];
+      while (i + 1 < lines.length && lines[i + 1].trim().includes('|') && !/^#{1,4}\s/.test(lines[i + 1].trim())) {
+        i += 1;
+        bodyRows.push(splitPipeRow(lines[i]));
+      }
+      out.push(
+        '<div class="my-2 overflow-x-auto rounded-md border border-line"><table class="w-full border-collapse text-[12px]"><thead><tr class="border-b border-line bg-surface-2">',
+        headers.map((h) => `<th class="px-2 py-1.5 text-left font-semibold text-ink">${formatInlineMarkdown(h)}</th>`).join(''),
+        '</tr></thead><tbody>',
+        bodyRows
+          .map(
+            (r) =>
+              `<tr class="border-b border-line/60 last:border-0">${r
+                .map((c) => `<td class="px-2 py-1.5 align-top text-ink-2">${formatInlineMarkdown(c)}</td>`)
+                .join('')}</tr>`,
+          )
+          .join(''),
+        '</tbody></table></div>',
+      );
+      continue;
+    }
+
+    if (/^-{3,}$/.test(trimmed)) {
+      closeLists();
+      out.push('<hr class="my-2.5 border-line" />');
+      continue;
+    }
+    const h4 = trimmed.match(/^####\s+(.+)$/);
+    if (h4) {
+      closeLists();
+      out.push(`<h5 class="mt-2.5 mb-1 text-[12.5px] font-semibold text-ink">${formatInlineMarkdown(h4[1])}</h5>`);
+      continue;
+    }
+    const h3 = trimmed.match(/^###\s+(.+)$/);
+    if (h3) {
+      closeLists();
+      out.push(`<h4 class="mt-3 mb-1 text-[13px] font-semibold text-ink">${formatInlineMarkdown(h3[1])}</h4>`);
+      continue;
+    }
+    const h2 = trimmed.match(/^##?\s+(.+)$/);
+    if (h2) {
+      closeLists();
+      out.push(`<h3 class="mt-3 mb-1.5 text-[13.5px] font-semibold text-ink">${formatInlineMarkdown(h2[1])}</h3>`);
+      continue;
+    }
+    const bq = trimmed.match(/^&gt;\s*(.+)$/);
+    if (bq) {
+      closeLists();
+      out.push(
+        `<blockquote class="my-1.5 border-l-2 border-accent/50 pl-2.5 text-[12.5px] text-ink-2">${formatInlineMarkdown(bq[1])}</blockquote>`,
+      );
+      continue;
+    }
+    const ul = trimmed.match(/^[-*•]\s+(.+)$/);
+    if (ul) {
+      if (inOl) {
+        out.push('</ol>');
+        inOl = false;
+      }
+      if (!inUl) {
+        out.push('<ul class="my-1.5 list-disc space-y-1 pl-4">');
+        inUl = true;
+      }
+      out.push(`<li>${formatInlineMarkdown(ul[1])}</li>`);
+      continue;
+    }
+    const ol = trimmed.match(/^(\d+)[.)]\s+(.+)$/);
+    if (ol) {
+      if (inUl) {
+        out.push('</ul>');
+        inUl = false;
+      }
+      if (!inOl) {
+        out.push(`<ol start="${Number(ol[1])}" class="my-1.5 list-decimal space-y-1 pl-4">`);
+        inOl = true;
+      }
+      out.push(`<li>${formatInlineMarkdown(ol[2])}</li>`);
+      continue;
+    }
+
+    closeLists();
+    out.push(`<p class="my-1.5 first:mt-0 last:mb-0">${formatInlineMarkdown(trimmed)}</p>`);
+  }
+  closeLists();
+  return renderMathInHtml(out.join(''));
+}
+
+function extractDraftUnits(rawHtml: string): Array<{ label: string; html: string; renderedHtml: string }> {
+  if (typeof window === 'undefined' || !rawHtml.trim()) return [];
+  const tpl = document.createElement('template');
+  tpl.innerHTML = sanitizeExamHtml(rawHtml, { renderMath: false });
+  const children = Array.from(tpl.content.children) as HTMLElement[];
+  const units: Array<{ label: string; blocks: HTMLElement[] }> = [];
+
+  for (const el of children) {
+    const txt = (el.textContent ?? '').replace(/\s+/g, ' ').trim();
+    if (!txt && !el.querySelector('img, svg, table')) continue;
+    const qMatch = txt.match(/^((?:Câu|Bài)\s+\d+)/i);
+    const isHeader = el.tagName === 'H1' || el.tagName === 'H2' || el.tagName === 'H3' || /^PHẦN\s+[IVXLC\d]+/i.test(txt);
+    if (isHeader) continue;
+    if (qMatch || el.classList.contains('doc-question') || units.length === 0) {
+      units.push({
+        label: qMatch ? qMatch[1] : txt.slice(0, 36),
+        blocks: [el],
+      });
+    } else {
+      units[units.length - 1].blocks.push(el);
+    }
+  }
+
+  return units.map((u) => {
+    const rawUnit = u.blocks
+      .map((b) => {
+        const clone = b.cloneNode(true) as HTMLElement;
+        clone.removeAttribute('data-sdt-block');
+        for (const sub of Array.from(clone.querySelectorAll('[data-sdt-block]'))) {
+          sub.removeAttribute('data-sdt-block');
+        }
+        return clone.outerHTML;
+      })
+      .join('\n');
+    return {
+      label: u.label,
+      html: rawUnit,
+      renderedHtml: renderMathInHtml(rawUnit),
+    };
+  });
+}
+
+const TOOL_META: Record<AgentTool, { label: string; activeLabel: string; icon: typeof Sparkles }> = {
+  chat: { label: 'Trò chuyện', activeLabel: 'Đang trả lời…', icon: MessageSquareText },
+  review_exam: { label: 'Đánh giá & Soát lỗi', activeLabel: 'Đang thẩm định đề thi…', icon: ClipboardCheck },
+  patch_questions: { label: 'Sửa câu chọn lọc', activeLabel: 'Đang sửa đúng câu được chọn…', icon: Wrench },
+  generate_exam: { label: 'Soạn / Sửa đề thi', activeLabel: 'Đang soạn đề thi…', icon: FileEdit },
+  generate_answer_key: { label: 'Tạo Đáp án & Barem', activeLabel: 'Đang tạo đáp án & barem…', icon: KeyRound },
+  open_release: { label: 'Xuất đề & Mã đề', activeLabel: 'Đang mở trung tâm xuất đề…', icon: FileOutput },
+};
 
 type Message = {
   id: string;
@@ -15,6 +239,9 @@ type Message = {
   streaming?: boolean;
   stage?: string;
   status?: string;
+  tool?: AgentTool;
+  /** Live drafted question/section previews while streaming exam generation. */
+  preview?: string[];
   /** Steps the assistant announced for this turn. */
   steps?: string[];
   startedAt?: number;
@@ -24,11 +251,10 @@ type Message = {
   payload?: { html: string; action: 'replace' | 'append'; structure?: StructuredExam };
 };
 
-/** Shown until the server suggests something better. */
 const SUGGESTIONS = [
-  'Tạo đề thi giữa kỳ Toán lớp 9 gồm 5 câu tự luận',
-  'Giải đề trong trang và viết đáp án, barem chi tiết',
-  'Soát lỗi chính tả và định dạng của đề này',
+  'Đánh giá lại toàn bộ đề đang mở xem có lỗi gì không',
+  'Tạo đề thi cuối kỳ Toán lớp 9 chuẩn 10 điểm (90 phút)',
+  'Tạo đáp án và barem chi tiết cho đề này',
 ];
 
 const LEVELS = ['Nhanh', 'Trung bình', 'Kỹ'] as const;
@@ -39,29 +265,64 @@ export function AiPanel({
   docId,
   examTitle,
   examContent,
+  aiInstructions,
   onClose,
   onApply,
+  onAutoGenerateAnswerKey,
+  onOpenRelease,
+  onInsertSingleUnit,
   onReplace,
   onOpenFigure,
   onOpenBank,
   bankNotes = [],
   onRemoveBankNote,
+  selectedSnippet,
+  onClearSelectedSnippet,
+  pendingPrompt,
+  onConsumedPendingPrompt,
+  ocrTrigger = 0,
 }: {
   docId: string;
   examTitle?: string;
   examContent?: string;
+  aiInstructions?: string;
   onClose: () => void;
   onApply: (html: string, structure?: StructuredExam) => void;
+  onAutoGenerateAnswerKey?: () => void;
+  onOpenRelease?: () => void;
+  onInsertSingleUnit?: (html: string) => void;
   onOpenFigure: () => void;
   onReplace: (html: string, structure?: StructuredExam) => void;
   onOpenBank?: () => void;
   bankNotes?: Array<{ id: string; label: string; content: string }>;
   onRemoveBankNote?: (id: string) => void;
+  selectedSnippet?: string | null;
+  onClearSelectedSnippet?: () => void;
+  pendingPrompt?: { id: string; text: string } | null;
+  onConsumedPendingPrompt?: () => void;
+  ocrTrigger?: number;
 }) {
   const { user, openDialog } = useAuth();
+  const [expandedDraftId, setExpandedDraftId] = useState<string | null>(null);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [customSlash, setCustomSlash] = useState<SlashPromptItem[]>([]);
+
+  useEffect(() => {
+    const sync = () =>
+      setCustomSlash(
+        loadCustomPrompts().map((cp) => ({
+          command: cp.command,
+          label: cp.label,
+          description: cp.prompt,
+          prompt: cp.prompt,
+        })),
+      );
+    sync();
+    return subscribeCustomPrompts(sync);
+  }, []);
+
   const [conversationId, setConversationId] = useState('');
   const [sessions, setSessions] = useState<Array<{ id: string; preview?: string; current?: boolean }>>([]);
-  const [applying, setApplying] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const identity = `${user?.id ?? 'guest'}:${docId}`;
@@ -80,8 +341,22 @@ export function AiPanel({
   const [ocrBusy, setOcrBusy] = useState(false);
   const [attachedOcr, setAttachedOcr] = useState<{ count: number; content: string } | null>(null);
   const ocrInputRef = useRef<HTMLInputElement>(null);
-  // Re-renders once a second while a turn runs, so the elapsed counter ticks
-  // instead of jumping only when a progress frame happens to arrive.
+  const [panelWidth, setPanelWidth] = useState(368);
+  const consumedPromptRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    try {
+      const saved = Number(window.localStorage.getItem('sdt.editor.aiWidth'));
+      if (Number.isFinite(saved) && saved >= 320 && saved <= 560) setPanelWidth(saved);
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  useEffect(() => {
+    if (ocrTrigger > 0) ocrInputRef.current?.click();
+  }, [ocrTrigger]);
+
   const [, setTick] = useState(0);
   useEffect(() => {
     if (!busy) return;
@@ -90,18 +365,24 @@ export function AiPanel({
   }, [busy]);
 
   const listRef = useRef<HTMLDivElement>(null);
+  const pinnedToBottomRef = useRef(true);
+  const lastRevisionRef = useRef<number | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+
+  const handleListScroll = () => {
+    const list = listRef.current;
+    if (!list) return;
+    pinnedToBottomRef.current = list.scrollHeight - list.scrollTop - list.clientHeight < 72;
+  };
 
   useEffect(() => {
     const list = listRef.current;
-    if (list) list.scrollTop = list.scrollHeight;
+    if (list && pinnedToBottomRef.current) {
+      list.scrollTop = list.scrollHeight;
+    }
   }, [messages]);
 
-
-
-  // Ask the server for suggestions on document open, title change, or completed AI turn —
-  // never on every keystroke while the teacher types in the editor.
-  const assistantDoneCount = messages.filter((m) => m.role === 'assistant' && m.status === 'done').length;
+  const assistantDoneCount = messages.filter((m) => m.role === 'assistant' && m.status === 'completed').length;
   useEffect(() => {
     const exam = contentRef.current ?? '';
     const controller = new AbortController();
@@ -128,8 +409,12 @@ export function AiPanel({
   }, [docId, user?.id, examTitle, assistantDoneCount]);
 
   async function api(path: string, method = 'GET', body?: unknown, signal?: AbortSignal) {
-    const response = await fetch(basePath(path), { method, headers: { 'content-type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body), signal });
+    const response = await fetch(basePath(path), {
+      method,
+      headers: { 'content-type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal,
+    });
     const json = await response.json();
     if (!response.ok) throw new Error(json.error || 'Không lưu được hội thoại.');
     return json;
@@ -138,35 +423,51 @@ export function AiPanel({
   const loadConversation = async (selected?: string, fresh = false) => {
     const owner = identity;
     const sequence = ++loadSequence.current;
-    setLoading(true); setLoadError('');
+    setLoading(true);
+    setLoadError('');
     try {
       const data = fresh
         ? await api('/api/conversations', 'POST', { docId })
-        : await api(`/api/conversations?docId=${encodeURIComponent(docId)}${selected ? `&conversationId=${selected}` : ''}`);
+        : await api(
+            `/api/conversations?docId=${encodeURIComponent(docId)}${selected ? `&conversationId=${selected}` : ''}`,
+          );
       if (identityRef.current !== owner || sequence !== loadSequence.current) return;
       selectedRef.current = data.conversation.id;
+      lastRevisionRef.current = typeof data.conversation.revision === 'number' ? data.conversation.revision : null;
+      pinnedToBottomRef.current = true;
       setConversationId(data.conversation.id);
       setMessages(data.conversation.messages);
       setSessions(data.conversations ?? []);
       setBusy(data.conversation.messages.some((m: Message) => m.status === 'running'));
-    } catch (error) { if (identityRef.current === owner) setLoadError((error as Error).message); }
-    finally { if (identityRef.current === owner) setLoading(false); }
+    } catch (error) {
+      if (identityRef.current === owner) setLoadError((error as Error).message);
+    } finally {
+      if (identityRef.current === owner) setLoading(false);
+    }
   };
+
   useEffect(() => {
     abortRef.current?.abort();
     activeRef.current = null;
     selectedRef.current = '';
-    setMessages([]); setInput(''); setConversationId(''); setBusy(false);
-    if (user) void loadConversation(); else setLoading(false);
+    setMessages([]);
+    setInput('');
+    setConversationId('');
+    setBusy(false);
+    if (user) void loadConversation();
+    else setLoading(false);
     return () => {
       abortRef.current?.abort();
       const active = activeRef.current;
-      if (active) void fetch(basePath(`/api/conversations/${active.conversation}/turns/${active.id}`), {
-        method: 'PATCH', headers: { 'content-type': 'application/json' }, keepalive: true,
-        body: JSON.stringify({ status: 'cancelled', text: 'Đã dừng khi rời tài liệu.' }),
-      }).catch(() => {});
+      if (active)
+        void fetch(basePath(`/api/conversations/${active.conversation}/turns/${active.id}`), {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json' },
+          keepalive: true,
+          body: JSON.stringify({ status: 'cancelled', text: 'Đã dừng khi rời tài liệu.' }),
+        }).catch(() => {});
     };
-  }, [identity]); // Account and document boundaries never share client state.
+  }, [identity]);
 
   useEffect(() => {
     if (!user || !conversationId) return;
@@ -174,17 +475,33 @@ export function AiPanel({
       if (activeRef.current || document.visibilityState === 'hidden') return;
       const owner = identity;
       try {
-        const data = await api(`/api/conversations?docId=${encodeURIComponent(docId)}&conversationId=${conversationId}`);
+        const data = await api(
+          `/api/conversations?docId=${encodeURIComponent(docId)}&conversationId=${conversationId}`,
+        );
         if (identityRef.current === owner && selectedRef.current === conversationId && !activeRef.current) {
-          setMessages(data.conversation.messages);
+          const rev = typeof data.conversation.revision === 'number' ? data.conversation.revision : null;
+          if (rev !== null && rev === lastRevisionRef.current) return;
+          lastRevisionRef.current = rev;
+          setMessages((prev) => {
+            const incoming = data.conversation.messages as Message[];
+            if (prev.length === incoming.length && JSON.stringify(prev) === JSON.stringify(incoming)) {
+              return prev;
+            }
+            return incoming;
+          });
           setSessions(data.conversations ?? []);
           setBusy(data.conversation.messages.some((m: Message) => m.status === 'running'));
         }
-      } catch { /* keep visible history on transient failures */ }
+      } catch {
+        /* keep visible history on transient failures */
+      }
     };
     const timer = setInterval(refresh, 3000);
     window.addEventListener('focus', refresh);
-    return () => { clearInterval(timer); window.removeEventListener('focus', refresh); };
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('focus', refresh);
+    };
   }, [identity, conversationId]);
 
   const processOcrFiles = async (files: File[]) => {
@@ -236,20 +553,34 @@ export function AiPanel({
     const active = activeRef.current;
     if (!active) {
       const pending = messages.find((m) => m.role === 'assistant' && m.status === 'running');
-      if (pending) await api(`/api/conversations/${conversationId}/turns/${pending.id}`, 'PATCH', { status: 'cancelled', text: 'Đã dừng yêu cầu.' });
+      if (pending)
+        await api(`/api/conversations/${conversationId}/turns/${pending.id}`, 'PATCH', {
+          status: 'cancelled',
+          text: 'Đã dừng yêu cầu.',
+        });
     } else {
       abortRef.current?.abort();
-      await api(`/api/conversations/${active.conversation}/turns/${active.id}`, 'PATCH', { status: 'cancelled', text: 'Đã dừng yêu cầu.' });
+      await api(`/api/conversations/${active.conversation}/turns/${active.id}`, 'PATCH', {
+        status: 'cancelled',
+        text: 'Đã dừng yêu cầu.',
+      });
       abortRef.current?.abort();
     }
-    setBusy(false); void loadConversation(conversationId);
+    setBusy(false);
+    void loadConversation(conversationId);
   };
 
   const send = async (text: string) => {
     const prompt = text.trim();
-    if (!user) { openDialog(); return; }
+    if (!user) {
+      openDialog();
+      return;
+    }
     if (!prompt || busy || loading || !conversationId || activeRef.current) return;
-    if (sessions.find(s => s.id === conversationId)?.current === false) { setLoadError('Hội thoại này đã lưu trữ. Hãy chọn hội thoại hiện tại hoặc bắt đầu hội thoại mới.'); return; }
+    if (sessions.find((s) => s.id === conversationId)?.current === false) {
+      setLoadError('Hội thoại này đã lưu trữ. Hãy chọn hội thoại hiện tại hoặc bắt đầu hội thoại mới.');
+      return;
+    }
     setInput('');
     setBusy(true);
     const owner = identity;
@@ -258,11 +589,12 @@ export function AiPanel({
     const session = conversationId;
     let finalMessage: Message | undefined;
     let started = false;
-    let generated = false;
+    let serverCommitted = false;
 
     const userMsg: Message = { id: crypto.randomUUID(), role: 'user', text: prompt };
     const botId = crypto.randomUUID();
     activeRef.current = { id: botId, conversation: session };
+    pinnedToBottomRef.current = true;
     setMessages((m) => [
       ...m,
       userMsg,
@@ -279,67 +611,203 @@ export function AiPanel({
       const saved = await api(`/api/conversations/${session}/turns`, 'POST', { turnId: botId, prompt });
       started = true;
       const history = saved.history ?? [];
-      // Step 1 — planner decides proceed / clarify / confirm / reject.
-      const planned = await planExam({
-        message: prompt,
-        conversationId: session,
-        turnId: botId,
-        plannerHistory: history,
-        exam: examContent ? { title: examTitle, content: examContent } : undefined,
-        reasoning: REASONING[level],
-      }, controller.signal);
+
+      // Step 1 — Agent Router decides the right tool for this message.
+      const planned = await planExam(
+        {
+          message: prompt,
+          conversationId: session,
+          turnId: botId,
+          plannerHistory: history,
+          exam: examContent ? { title: examTitle, content: examContent } : undefined,
+          reasoning: REASONING[level],
+        },
+        controller.signal,
+      );
 
       const planSteps = Array.isArray(planned.steps) ? planned.steps : [];
-      if (planSteps.length) {
-        patch((m) => ({ ...m, steps: planSteps }));
-      }
+      const selectedTool: AgentTool =
+        planned.tool ??
+        (planned.taskKind === 'direct_reply'
+          ? 'chat'
+          : planned.taskKind === 'ui_action'
+            ? 'generate_answer_key'
+            : 'generate_exam');
+
+      patch((m) => ({
+        ...m,
+        tool: selectedTool,
+        ...(planSteps.length ? { steps: planSteps } : {}),
+      }));
 
       if (planned.decision === 'reject') {
+        serverCommitted = true;
         patch((m) => ({
           ...m,
-          text: planned.reply || 'Tôi chỉ hỗ trợ các việc liên quan tới soạn và sửa đề thi.',
+          text: planned.reply || 'Tôi tập trung hỗ trợ các công việc liên quan đến giảng dạy, soạn và đánh giá đề thi.',
           streaming: false,
           stage: undefined,
+          status: undefined,
         }));
         return;
       }
-      if (planned.decision === 'clarify') {
+
+      if (planned.decision === 'clarify' && !planned.templatePrompt && selectedTool === 'generate_exam') {
         const q = (planned.clarifications[0] as { question?: string } | undefined)?.question ?? '';
         const opts = (planned.clarifications[0] as { options?: string[] } | undefined)?.options ?? [];
-
-        // Prefer making a reasonable attempt over interrogating the teacher.
-        // Only ask when the planner could not even sketch a prompt to work from.
-        if (!planned.templatePrompt) {
-          patch((m) => ({
-            ...m,
-            text: [planned.reply || q, opts.length ? `\nGợi ý: ${opts.join(' / ')}` : '']
-              .filter(Boolean)
-              .join('\n'),
-            streaming: false,
-            stage: undefined,
-          }));
-          return;
-        }
-
-        // The planner could sketch a prompt, so generate instead of asking —
-        // assumptions are stated by the model in its own reply.
+        serverCommitted = true;
         patch((m) => ({
           ...m,
-          text: '',
+          text: [planned.reply || q, opts.length ? `\nGợi ý: ${opts.join(' / ')}` : ''].filter(Boolean).join('\n'),
           streaming: false,
-          stage: 'generating',
+          stage: undefined,
+          status: undefined,
         }));
+        return;
       }
 
       const ocrSnapshot = attachedOcr;
+      const snippetSnapshot = selectedSnippet?.trim() ?? '';
       const contextNotes = [
+        ...(aiInstructions?.trim() ? [`Quy ước cố định của đề: ${aiInstructions.trim()}`] : []),
+        ...(snippetSnapshot ? [`Đoạn câu hỏi giáo viên đang chọn:\n${snippetSnapshot}`] : []),
         ...(ocrSnapshot ? [`Nội dung đề đọc từ ${ocrSnapshot.count} ảnh đính kèm:\n${ocrSnapshot.content}`] : []),
         ...bankNotes.map((n) => `Câu/ngữ liệu từ kho (${n.label}):\n${n.content}`),
       ];
       setAttachedOcr(null);
+      if (snippetSnapshot) onClearSelectedSnippet?.();
 
-      // Step 2 — generation streams SSE; deltas are appended as they arrive.
-      patch((m) => ({ ...m, stage: 'generating' }));
+      // Tool branch A: Direct conversational chat OR Exam Review/Audit (token-by-token streaming)
+      if (selectedTool === 'chat' || selectedTool === 'review_exam') {
+        patch((m) => ({
+          ...m,
+          stage: selectedTool === 'review_exam' ? 'reviewing' : 'thinking',
+          status:
+            selectedTool === 'review_exam'
+              ? 'Đang đọc toàn bộ đề và rà soát chuyên môn…'
+              : 'Đang trả lời…',
+        }));
+
+        const replyResult = await streamChatReply(
+          {
+            conversationId: session,
+            turnId: botId,
+            mode: selectedTool,
+            prompt,
+            examTitle,
+            currentExam: examContent ? { title: examTitle, content: examContent } : undefined,
+            ...(contextNotes.length ? { contextNotes } : {}),
+            reasoning: REASONING[level],
+          },
+          {
+            onProgress: (p) =>
+              patch((m) => ({
+                ...m,
+                stage: p.stage,
+                status: p.message,
+              })),
+            onDelta: (d) =>
+              patch((m) => ({
+                ...m,
+                text: m.text + d.text,
+              })),
+            onReset: () => patch((m) => ({ ...m, text: '' })),
+          },
+          controller.signal,
+        );
+
+        serverCommitted = true;
+        patch((m) => ({
+          ...m,
+          text: m.text || replyResult.reply,
+          streaming: false,
+          stage: undefined,
+          status: undefined,
+          preview: undefined,
+        }));
+        return;
+      }
+
+      // Tool branch B: Trigger Answer Key & Rubric generation directly on Tab 2
+      if (selectedTool === 'generate_answer_key') {
+        if (!examContent?.trim()) {
+          patch((m) => ({
+            ...m,
+            text: 'Trang đề hiện đang trống nên chưa thể tạo đáp án & barem. Thầy cô hãy soạn hoặc tải đề lên trước nhé.',
+            streaming: false,
+            stage: undefined,
+            status: undefined,
+          }));
+          return;
+        }
+        onAutoGenerateAnswerKey?.();
+        patch((m) => ({
+          ...m,
+          text: 'Đã kích hoạt công cụ **Tạo Đáp án & Barem** sang tab riêng cho thầy cô. Đề thi học sinh được giữ nguyên sạch sẽ; thầy cô theo dõi và chỉnh thang điểm ngay ở tab **Đáp án & Barem** phía trên nhé.',
+          streaming: false,
+          stage: undefined,
+          status: undefined,
+        }));
+        return;
+      }
+
+      // Tool branch C: Open Export & Shuffle Release Dialog
+      if (selectedTool === 'open_release') {
+        onOpenRelease?.();
+        patch((m) => ({
+          ...m,
+          text: 'Đã mở **Trung tâm Xuất đề & Bộ mã đề** để thầy cô trộn mã đề, tải PDF/Word hoặc in phiếu tô OMR.',
+          streaming: false,
+          stage: undefined,
+          status: undefined,
+        }));
+        return;
+      }
+
+      // Tool branch C2: Surgical Patch of specific question(s) without rewriting the whole exam
+      if (selectedTool === 'patch_questions' && examContent?.trim()) {
+        patch((m) => ({ ...m, stage: 'patching', status: 'Đang định vị câu hỏi cần sửa…', preview: [] }));
+        const patched = await patchExamQuestions(
+          {
+            conversationId: session,
+            turnId: botId,
+            prompt: planned.templatePrompt || prompt,
+            examTitle,
+            currentExam: { title: examTitle, content: examContent },
+            ...(contextNotes.length ? { contextNotes } : {}),
+            reasoning: REASONING[level],
+          },
+          {
+            onProgress: (p) =>
+              patch((m) => ({
+                ...m,
+                stage: p.stage,
+                status: p.message,
+                ...(p.preview ? { preview: p.preview } : {}),
+              })),
+            onDelta: (d) => patch((m) => ({ ...m, text: m.text + d.text })),
+            onReset: () => patch((m) => ({ ...m, text: '' })),
+          },
+          controller.signal,
+        );
+
+        serverCommitted = true;
+        controller.signal.throwIfAborted();
+        const mergedHtml = patched.exam?.content ?? '';
+        patch((m) => ({
+          ...m,
+          text: m.text || patched.reply || 'Đã sửa xong các câu được yêu cầu.',
+          streaming: false,
+          stage: undefined,
+          status: undefined,
+          preview: undefined,
+          payload: mergedHtml ? { html: mergedHtml, action: 'replace' } : undefined,
+        }));
+        return;
+      }
+
+      // Tool branch D: Structured Exam Generation / Editing (with live preview streaming)
+      patch((m) => ({ ...m, stage: 'generating', status: 'Đang soạn nội dung đề…', preview: [] }));
       const result = await generateExam(
         {
           messages: history,
@@ -361,6 +829,7 @@ export function AiPanel({
               ...m,
               stage: p.stage,
               status: p.message,
+              ...(p.preview ? { preview: p.preview } : {}),
             })),
           onDelta: (d) => patch((m) => ({ ...m, text: m.text + d.text })),
           onReset: () => patch((m) => ({ ...m, text: '' })),
@@ -368,12 +837,12 @@ export function AiPanel({
         controller.signal,
       );
 
-      generated = true;
+      serverCommitted = true;
       controller.signal.throwIfAborted();
       const html = result.exam?.content ?? result.content ?? '';
       const structure = reconcileStructure(html, result.exam?.structure ?? result.structure) ?? undefined;
 
-      // Step 3 — verify the generated markup before offering to apply it.
+      // Advisory verification before offering to apply
       patch((m) => ({ ...m, stage: 'verify', status: 'Đang kiểm tra cấu trúc đề…' }));
       let issues: string[] = [];
       try {
@@ -383,108 +852,238 @@ export function AiPanel({
         /* verification is advisory */
       }
 
-      // An empty document has nothing to protect, so write the draft straight
-      // in — otherwise the result sits behind a button the teacher cannot see
-      // and the page stays blank while the assistant claims success.
       controller.signal.throwIfAborted();
-      const docWasEmpty = !examContent?.trim() && !contentRef.current?.trim() && identityRef.current === owner && selectedRef.current === session;
+      const wantsAnswerKey = /(?:đáp\s*án|lời\s*giải|hướng\s*dẫn\s*chấm|barem|biểu\s*điểm)/iu.test(prompt);
+      const docWasEmpty =
+        !examContent?.trim() && !contentRef.current?.trim() && identityRef.current === owner && selectedRef.current === session;
       if (docWasEmpty && html.trim()) {
         if (result.action === 'replace') onReplace(html, structure);
         else onApply(html, structure);
+        if (wantsAnswerKey) {
+          setTimeout(() => onAutoGenerateAnswerKey?.(), 150);
+        }
       }
 
       patch((m) => ({
         ...m,
         text: docWasEmpty
-          ? 'Đã soạn xong và điền vào đề. Thầy cô xem và chỉnh tiếp nhé.'
-          : result.reply || 'Đã soạn xong.',
+          ? wantsAnswerKey
+            ? 'Đã soạn đề sạch vào tab **Đề thi** và đang tự động tạo **Đáp án & Barem** ở tab riêng cho thầy cô.'
+            : 'Đã soạn xong và điền vào đề. Thầy cô xem và chỉnh tiếp nhé.'
+          : result.reply || 'Đã soạn xong bản nháp.',
         streaming: false,
         stage: undefined,
         status: undefined,
+        preview: undefined,
         payload: { html, action: result.action, ...(structure ? { structure } : {}) },
         applied: docWasEmpty,
         issues,
       }));
     } catch (err) {
-      const message = controller.signal.aborted ? 'Đã dừng yêu cầu.' : err instanceof Error ? err.message : 'Đã có lỗi khi kết nối trợ lý. Hãy thử lại.';
-      patch((m) => ({ ...m, text: message, streaming: false, stage: undefined, failed: true }));
+      const message = controller.signal.aborted
+        ? 'Đã dừng yêu cầu.'
+        : err instanceof Error
+          ? err.message
+          : 'Đã có lỗi khi kết nối trợ lý. Hãy thử lại.';
+      patch((m) => ({ ...m, text: message, streaming: false, stage: undefined, preview: undefined, failed: true }));
     } finally {
       try {
-        if (started && finalMessage && generated && !controller.signal.aborted) {
+        if (started && finalMessage && serverCommitted && !controller.signal.aborted) {
           if (finalMessage.applied) await api(`/api/conversations/${session}/turns/${botId}`, 'PATCH', { applied: true });
-        } else if (started && finalMessage) await api(`/api/conversations/${session}/turns/${botId}`, 'PATCH', {
-          text: finalMessage.text, payload: finalMessage.payload, issues: finalMessage.issues,
-          applied: finalMessage.applied, failed: finalMessage.failed,
-          status: controller.signal.aborted ? 'cancelled' : finalMessage.failed ? 'failed' : 'completed',
-        });
-      } catch { if (identityRef.current === owner) void loadConversation(session); }
+        } else if (started && finalMessage) {
+          await api(`/api/conversations/${session}/turns/${botId}`, 'PATCH', {
+            text: finalMessage.text,
+            ...(finalMessage.tool ? { tool: finalMessage.tool } : {}),
+            payload: finalMessage.payload,
+            issues: finalMessage.issues,
+            applied: finalMessage.applied,
+            failed: finalMessage.failed,
+            status: controller.signal.aborted ? 'cancelled' : finalMessage.failed ? 'failed' : 'completed',
+          });
+        }
+      } catch {
+        if (identityRef.current === owner) void loadConversation(session);
+      }
       if (activeRef.current?.id === botId) activeRef.current = null;
       if (identityRef.current === owner) setBusy(false);
     }
   };
 
+  useEffect(() => {
+    if (!pendingPrompt || consumedPromptRef.current === pendingPrompt.id) return;
+    if (!user) {
+      consumedPromptRef.current = pendingPrompt.id;
+      onConsumedPendingPrompt?.();
+      openDialog('Đăng nhập để dùng trợ lý AI');
+      return;
+    }
+    if (loading || !conversationId || busy || activeRef.current) return;
+    consumedPromptRef.current = pendingPrompt.id;
+    onConsumedPendingPrompt?.();
+    void send(pendingPrompt.text);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingPrompt, user, loading, conversationId, busy]);
+
+  const startResize = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = panelWidth;
+    const onMove = (ev: MouseEvent) => {
+      const next = Math.max(340, Math.min(560, startW + (startX - ev.clientX)));
+      setPanelWidth(next);
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      try {
+        window.localStorage.setItem('sdt.editor.aiWidth', String(panelWidth));
+      } catch {
+        /* ignore */
+      }
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const slashQuery = input.startsWith('/') ? input.slice(1).toLowerCase() : '';
+  const allSlashItems = [...customSlash, ...SLASH_PROMPTS];
+  const slashMatches = input.startsWith('/')
+    ? allSlashItems.filter(
+        (item) =>
+          !slashQuery ||
+          item.command.toLowerCase().includes(slashQuery) ||
+          item.label.toLowerCase().includes(slashQuery),
+      )
+    : [];
+
   return (
     <aside
       aria-label="Trợ lý AI"
-      className="no-print flex w-[392px] shrink-0 flex-col border-l border-line bg-white max-lg:fixed max-lg:inset-y-14 max-lg:right-0 max-lg:z-30 max-lg:w-[min(92vw,392px)] max-lg:shadow-[var(--shadow-md)]"
+      style={{ '--ai-panel-width': `${panelWidth}px` } as React.CSSProperties}
+      className="no-print relative flex h-full shrink-0 flex-col border-l border-line bg-surface max-lg:fixed max-lg:inset-y-0 max-lg:right-0 max-lg:z-40 max-lg:w-[min(92vw,390px)] max-lg:shadow-[var(--shadow-lg)] lg:w-[var(--ai-panel-width)]"
     >
+      {/* Desktop resize handle */}
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Thay đổi độ rộng trợ lý AI"
+        onMouseDown={startResize}
+        className="absolute inset-y-0 left-0 z-10 hidden w-1.5 -translate-x-1/2 cursor-col-resize transition-colors hover:bg-accent/40 lg:block"
+      />
+
+      {/* Header */}
       <div className="flex h-12 shrink-0 items-center gap-2 border-b border-line px-3">
-        {/* Same affordance as the reference: the chevron sits on the panel's
-            inner edge and points at the side it collapses toward. */}
         <button
           type="button"
           aria-label="Ẩn trợ lý AI"
           title="Thu gọn trợ lý AI"
           onClick={onClose}
-          className="grid size-7 shrink-0 place-items-center rounded-md text-ink-3 hover:bg-surface-3 hover:text-ink"
+          className="grid size-7 shrink-0 place-items-center rounded-md text-ink-3 transition-colors hover:bg-surface-3 hover:text-ink"
         >
           <ChevronsRight className="size-[17px]" />
         </button>
-        <h2 className="text-[15px] font-semibold text-ink">Trợ lý AI soạn đề</h2>
+        <div className="flex items-center gap-1.5">
+          <span className="grid size-5 place-items-center rounded-md bg-accent-soft text-accent">
+            <Sparkles className="size-3.5" />
+          </span>
+          <h2 className="text-[13.5px] font-semibold text-ink">Trợ lý AI</h2>
+        </div>
         <a
           href={basePath('/memory')}
           target="_blank"
           title="Trợ lý đang dùng trí nhớ ra đề của bạn. Bấm để xem, sửa hoặc tắt."
-          className="flex items-center gap-1 rounded-md bg-accent-soft px-1.5 py-0.5 text-[11px] font-medium text-accent hover:bg-accent-soft"
+          className="flex items-center gap-1 rounded-full bg-surface-2 px-2 py-0.5 text-[11px] font-medium text-ink-3 transition-colors hover:bg-accent-soft hover:text-accent"
         >
           <span className="size-1.5 rounded-full bg-accent" aria-hidden /> Trí nhớ
         </a>
-        <div className="ml-auto flex items-center gap-0.5">
+        <div className="ml-auto flex items-center gap-1">
           <button
             type="button"
             aria-label="Làm mới hội thoại"
+            title="Hội thoại mới"
             disabled={busy || loading || !user}
             onClick={() => void loadConversation(undefined, true)}
-            className="grid size-7 place-items-center rounded-md text-ink-3 hover:bg-surface-3"
+            className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11.5px] font-medium text-ink-3 transition-colors hover:bg-surface-3 hover:text-ink disabled:opacity-40"
           >
-            <RotateCcw className="size-4" />
+            <RotateCcw className="size-3.5" />
+            <span className="hidden sm:inline">Mới</span>
           </button>
         </div>
       </div>
 
-      {!user && <button className="m-3 text-sm text-accent" onClick={() => openDialog()}>Đăng nhập để lưu và đồng bộ hội thoại</button>}
-      {user && sessions.length > 0 && <select aria-label="Phiên hội thoại" value={conversationId} disabled={busy || loading} className="m-3 rounded-md border border-line p-1 text-xs" onChange={(e) => void loadConversation(e.target.value)}>
-        {sessions.map((session, index) => <option key={session.id} value={session.id}>{session.preview || `Hội thoại ${sessions.length - index}`}</option>)}
-      </select>}
-      {loading && <p role="status" className="px-4 text-xs text-ink-3">Đang tải lịch sử…</p>}
-      {loadError && <p role="alert" className="px-4 text-xs text-danger">{loadError} <button onClick={() => void loadConversation()}>Thử tải lại</button></p>}
-      <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+      {/* Compact single-line session bar */}
+      {!user && (
+        <button
+          className="border-b border-line bg-accent-soft/40 px-3 py-2 text-left text-[12.5px] font-medium text-accent hover:bg-accent-soft/70"
+          onClick={() => openDialog()}
+        >
+          Đăng nhập để lưu và đồng bộ hội thoại →
+        </button>
+      )}
+      {user && sessions.length > 0 && (
+        <div className="flex h-9 shrink-0 items-center gap-2 border-b border-line/70 bg-surface-2/40 px-3">
+          <span className="shrink-0 text-[10.5px] font-medium text-ink-4">Phiên:</span>
+          <select
+            aria-label="Phiên hội thoại"
+            value={conversationId}
+            disabled={busy || loading}
+            onChange={(e) => void loadConversation(e.target.value)}
+            className="h-6 min-w-0 flex-1 truncate rounded bg-transparent text-[12px] font-medium text-ink-2 outline-none hover:text-ink"
+          >
+            {sessions.map((session, index) => (
+              <option key={session.id} value={session.id}>
+                {(session.preview || `Hội thoại ${sessions.length - index}`).slice(0, 64)}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+
+      {loading && (
+        <p role="status" className="px-4 py-2 text-xs text-ink-3">
+          Đang tải lịch sử…
+        </p>
+      )}
+      {loadError && (
+        <p role="alert" className="bg-danger-soft/50 px-4 py-2 text-xs text-danger">
+          {loadError}{' '}
+          <button className="underline" onClick={() => void loadConversation()}>
+            Thử tải lại
+          </button>
+        </p>
+      )}
+
+      {/* Messages thread */}
+      <div ref={listRef} onScroll={handleListScroll} className="min-h-0 flex-1 overflow-y-auto px-3.5 py-4">
         {messages.length === 0 ? (
-          <div className="flex h-full flex-col">
-            <p className="mb-2 text-[11px] font-semibold tracking-[0.08em] text-ink-4 uppercase">
-              Gợi ý
-            </p>
-            <div className="space-y-2" data-suggestions="">
-              {suggestions.map((s) => (
-                <button
-                  key={s}
-                  type="button"
-                  onClick={() => send(s)}
-                  className="block w-full rounded-md border border-line px-3 py-2 text-left text-[13px] leading-snug text-ink hover:border-line-strong hover:bg-surface-2"
-                >
-                  {s}
-                </button>
-              ))}
+          <div className="flex h-full flex-col justify-between py-2">
+            <div>
+              <div className="mb-4 rounded-lg border border-line bg-surface-2/60 p-3.5">
+                <div className="mb-1.5 flex items-center gap-2">
+                  <span className="grid size-6 place-items-center rounded-lg bg-accent text-white">
+                    <Sparkles className="size-3.5" />
+                  </span>
+                  <p className="text-[13.5px] font-semibold text-ink">Trợ lý soạn đề thông minh</p>
+                </div>
+                <p className="text-[12.5px] leading-relaxed text-ink-3">
+                  Hỏi đáp tự nhiên, nhờ đánh giá soát lỗi đề đang mở, soạn/sửa câu hỏi hoặc tạo đáp án & barem — trợ lý tự chọn đúng công cụ phù hợp.
+                </p>
+              </div>
+              <p className="mb-2 px-0.5 text-[10.5px] font-semibold tracking-[0.08em] text-ink-4 uppercase">
+                Thử nhanh
+              </p>
+              <div className="space-y-1.5" data-suggestions="">
+                {suggestions.map((s) => (
+                  <button
+                    key={s}
+                    type="button"
+                    onClick={() => send(s)}
+                    className="block w-full rounded-lg border border-line bg-surface px-3 py-2 text-left text-[12.5px] leading-snug text-ink-2 transition-colors hover:border-accent/40 hover:bg-surface-2 hover:text-ink"
+                  >
+                    {s}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
         ) : (
@@ -492,113 +1091,292 @@ export function AiPanel({
             {messages.map((m) =>
               m.role === 'user' ? (
                 <div key={m.id} className="flex justify-end">
-                  <p className="max-w-[85%] rounded-md rounded-br-sm bg-surface-3 px-3 py-2 text-[13.5px] leading-relaxed text-ink">
+                  <div className="max-w-[86%] rounded-lg rounded-br-sm bg-surface-3 px-3.5 py-2 text-[13px] leading-relaxed whitespace-pre-wrap text-ink">
                     {m.text}
-                  </p>
+                  </div>
                 </div>
               ) : (
                 <div key={m.id} className="group">
-                  <div className="mb-1.5 flex items-center gap-1.5 text-[11.5px] font-medium text-accent">
-                    <Sparkles className="size-3.5" aria-hidden /> Trợ lý
-                  </div>
-                  <div className="text-[13.5px] leading-relaxed whitespace-pre-wrap text-ink">
-                    {m.text}
-                    {m.streaming && <span className="ml-0.5 inline-block h-3.5 w-[2px] animate-pulse bg-accent align-middle" />}
-                  </div>
-                  {!m.streaming && (m.failed || ['failed', 'cancelled', 'interrupted'].includes(m.status ?? '')) && (
-                    <button type="button" disabled={busy || loading} className="mt-2 text-xs text-accent disabled:opacity-50" onClick={() => {
-                      const index = messages.findIndex(item => item.id === m.id);
-                      const prompt = messages.slice(0, index).reverse().find(item => item.role === 'user')?.text;
-                      if (prompt) void send(prompt);
-                    }}>Thử lại yêu cầu</button>
-                  )}
-                  {!m.streaming && m.payload && (
-                    <div className="mt-2 flex gap-1">
+                  {/* Assistant header + tool badge */}
+                  <div className="mb-1.5 flex items-center gap-1.5">
+                    <span className="grid size-5 shrink-0 place-items-center rounded-full bg-accent-soft text-accent">
+                      <Sparkles className="size-3" aria-hidden />
+                    </span>
+                    <span className="text-[12px] font-semibold text-ink">Trợ lý</span>
+                    {m.tool && m.tool !== 'chat' ? (() => {
+                      const meta = TOOL_META[m.tool];
+                      const ToolIcon = meta.icon;
+                      return (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-line bg-surface-2 px-2 py-0.5 text-[10.5px] font-medium text-ink-3">
+                          <ToolIcon className="size-3 text-accent" />
+                          {meta.label}
+                        </span>
+                      );
+                    })() : null}
+                    {!m.streaming && m.text ? (
                       <button
                         type="button"
+                        title="Sao chép phản hồi"
                         onClick={() => {
-                          if (m.applied || identityRef.current !== identity || selectedRef.current !== conversationId) return;
-                          if (m.payload!.action === 'replace') onReplace(m.payload!.html, reconcileStructure(m.payload!.html, m.payload!.structure) ?? undefined);
-                          else onApply(m.payload!.html, reconcileStructure(m.payload!.html, m.payload!.structure) ?? undefined);
-                          setMessages((current) => current.map((item) => item.id === m.id ? { ...item, applied: true } : item));
-                          void api(`/api/conversations/${conversationId}/turns/${m.id}`, 'PATCH', { applied: true }).catch((error) => setLoadError(error.message));
+                          void navigator.clipboard?.writeText(m.text);
+                          setCopiedMsgId(m.id);
+                          setTimeout(() => setCopiedMsgId((prev) => (prev === m.id ? null : prev)), 1500);
                         }}
-                        className="rounded-md bg-accent px-2.5 py-1 text-[12px] font-medium text-white hover:bg-accent-hover"
+                        className="ml-auto grid size-6 place-items-center rounded text-ink-4 opacity-0 transition-opacity group-hover:opacity-100 hover:bg-surface-2 hover:text-ink"
                       >
-                        {m.applied ? 'Đã áp dụng' : m.payload.action === 'replace' ? 'Thay vào đề' : 'Chèn vào đề'}
+                        {copiedMsgId === m.id ? <Check className="size-3.5 text-ok" /> : <Copy className="size-3.5" />}
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => navigator.clipboard?.writeText(m.payload!.html)}
-                        className="rounded-md border border-line px-2 py-1 text-[12px] text-ink-2 hover:bg-surface-3"
-                      >
-                        Sao chép
-                      </button>
-                    </div>
-                  )}
-                </div>
-              ),
-            )}
-            {messages.map((m) => {
-              if (m.role !== 'assistant' || (!m.stage && !m.issues?.length)) return null;
-              return (
-                <div key={`${m.id}-stage`}>
+                    ) : null}
+                  </div>
+
+                  {/* Live Activity & Streaming Preview Card (embedded inside the active turn) */}
                   {m.stage && (
-                    <div className="text-[12.5px] leading-relaxed" data-ai-progress="">
-                      <p role="status" aria-live="polite" className="flex items-start gap-2 text-ink-2">
-                        <Loader2 aria-hidden className="mt-0.5 size-3.5 shrink-0 animate-spin text-accent" />
-                        <span className="flex-1">
-                          {m.status ?? (m.stage === 'plan' ? 'Đang đọc yêu cầu và lập kế hoạch…' : 'Đang soạn đề…')}
+                    <div
+                      className="mb-2 rounded-lg border border-line bg-surface-2/80 p-2.5 text-[12px]"
+                      data-ai-progress=""
+                    >
+                      <p role="status" aria-live="polite" className="flex items-center gap-2 text-ink">
+                        <Loader2 aria-hidden className="size-3.5 shrink-0 animate-spin text-accent" />
+                        <span className="min-w-0 flex-1 truncate font-medium">
+                          {m.status ??
+                            (m.stage === 'plan'
+                              ? 'Đang đọc yêu cầu và lập kế hoạch…'
+                              : m.tool
+                                ? TOOL_META[m.tool].activeLabel
+                                : 'Đang xử lý…')}
                         </span>
                         {m.startedAt ? (
-                          <span aria-hidden className="tabular-nums text-[11.5px] text-ink-4">
+                          <span aria-hidden className="shrink-0 tabular-nums text-[11px] text-ink-4">
                             {Math.max(0, Math.floor((Date.now() - m.startedAt) / 1000))}s
                           </span>
                         ) : null}
                       </p>
+
+                      {/* Live streaming preview of drafted sections/questions */}
+                      {!!m.preview?.length && (
+                        <div className="mt-2 space-y-1 rounded-lg border border-line/80 bg-surface px-2.5 py-2">
+                          <div className="flex items-center gap-1.5 text-[10.5px] font-semibold tracking-wide text-ink-4 uppercase">
+                            <Wrench className="size-3 text-accent" />
+                            <span>Xem trước trực tiếp</span>
+                          </div>
+                          <ul className="space-y-0.5 text-[11.5px] leading-snug text-ink-2">
+                            {m.preview.map((line, i) => (
+                              <li
+                                key={`${m.id}-pv-${i}`}
+                                className={cn(
+                                  'truncate',
+                                  /^PHẦN\s+/i.test(line) ? 'pt-0.5 font-semibold text-ink' : 'pl-2 text-ink-2',
+                                )}
+                              >
+                                {line}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+
                       {!!m.steps?.length && (
-                        <details className="mt-1.5 pl-[22px] text-[12px] text-ink-3">
-                          <summary className="cursor-pointer">Kế hoạch soạn đề</summary>
+                        <details className="mt-1.5 pl-[22px] text-[11.5px] text-ink-3">
+                          <summary className="cursor-pointer select-none hover:text-ink">Kế hoạch thực hiện</summary>
                           <ol className="mt-1 list-decimal space-y-0.5 pl-4">
-                            {m.steps.map((label, i) => <li key={`${m.id}-s${i}`}>{label}</li>)}
+                            {m.steps.map((label, i) => (
+                              <li key={`${m.id}-s${i}`}>{label}</li>
+                            ))}
                           </ol>
                         </details>
                       )}
                     </div>
                   )}
-                  {!!m.issues?.length && (
-                    <p className="mt-1 text-[12px] text-warn">Lưu ý: {m.issues.join(' ')}</p>
+
+                  {/* Rich Markdown + KaTeX Message Body */}
+                  {(m.text || (m.streaming && (!m.stage || m.stage === 'answering' || m.stage === 'reviewing'))) && (
+                    <div className="pl-0.5 text-[13px] leading-relaxed text-ink">
+                      <div
+                        data-ai-message-body=""
+                        className="break-words [&_.katex]:text-[0.98em]"
+                        dangerouslySetInnerHTML={{ __html: formatAssistantMessageHtml(m.text) }}
+                      />
+                      {m.streaming && m.text && (
+                        <span className="ml-0.5 inline-block h-3.5 w-[2px] animate-pulse bg-accent align-middle" />
+                      )}
+                    </div>
                   )}
+
+                  {/* Follow-up quick action after Exam Review */}
+                  {!m.streaming && !m.failed && m.tool === 'review_exam' && m.text && !m.payload && (
+                    <div className="mt-2.5 flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          void send('Hãy sửa toàn bộ các lỗi và điểm chưa ổn vừa đánh giá ở trên vào đề thi.')
+                        }
+                        className="inline-flex items-center gap-1 rounded-lg border border-accent/30 bg-accent-soft/60 px-2.5 py-1 text-[11.5px] font-medium text-accent transition-colors hover:bg-accent hover:text-white disabled:opacity-50"
+                      >
+                        <FileEdit className="size-3" /> Tự động sửa các lỗi trên vào đề
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Advisory warnings */}
+                  {!!m.issues?.length && (
+                    <p className="mt-1.5 rounded-md bg-warn/10 px-2.5 py-1.5 text-[11.5px] text-warn">
+                      Lưu ý: {m.issues.join(' ')}
+                    </p>
+                  )}
+
+                  {/* Retry button on failed/cancelled turn */}
+                  {!m.streaming && (m.failed || ['failed', 'cancelled', 'interrupted'].includes(m.status ?? '')) && (
+                    <button
+                      type="button"
+                      disabled={busy || loading}
+                      className="mt-2 inline-flex items-center gap-1 rounded-md border border-line px-2.5 py-1 text-[11.5px] font-medium text-accent hover:bg-surface-2 disabled:opacity-50"
+                      onClick={() => {
+                        const index = messages.findIndex((item) => item.id === m.id);
+                        const prevPrompt = messages
+                          .slice(0, index)
+                          .reverse()
+                          .find((item) => item.role === 'user')?.text;
+                        if (prevPrompt) void send(prevPrompt);
+                      }}
+                    >
+                      <RotateCcw className="size-3" /> Thử lại yêu cầu
+                    </button>
+                  )}
+
+                  {/* Draft Apply Card (only when exam HTML was generated) */}
+                  {!m.streaming &&
+                    m.payload &&
+                    (() => {
+                      const draftUnits = extractDraftUnits(m.payload.html);
+                      const isExpanded = expandedDraftId === m.id;
+                      return (
+                        <div className="mt-2.5 rounded-lg border border-line bg-surface-2 p-2.5" data-ai-draft-card="">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (m.applied || identityRef.current !== identity || selectedRef.current !== conversationId)
+                                  return;
+                                if (m.payload!.action === 'replace')
+                                  onReplace(
+                                    m.payload!.html,
+                                    reconcileStructure(m.payload!.html, m.payload!.structure) ?? undefined,
+                                  );
+                                else
+                                  onApply(
+                                    m.payload!.html,
+                                    reconcileStructure(m.payload!.html, m.payload!.structure) ?? undefined,
+                                  );
+                                setMessages((current) =>
+                                  current.map((item) => (item.id === m.id ? { ...item, applied: true } : item)),
+                                );
+                                void api(`/api/conversations/${conversationId}/turns/${m.id}`, 'PATCH', {
+                                  applied: true,
+                                }).catch((error) => setLoadError(error.message));
+                              }}
+                              className={cn(
+                                'rounded-lg px-2.5 py-1 text-[12px] font-medium transition-colors',
+                                m.applied
+                                  ? 'bg-ok/15 text-ok'
+                                  : 'bg-accent text-white hover:bg-accent-hover',
+                              )}
+                            >
+                              {m.applied
+                                ? '✓ Đã áp dụng'
+                                : m.payload.action === 'replace'
+                                  ? 'Thay vào đề'
+                                  : 'Chèn vào đề'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => navigator.clipboard?.writeText(m.payload!.html)}
+                              className="rounded-lg border border-line bg-surface px-2 py-1 text-[12px] text-ink-2 hover:bg-surface-3"
+                            >
+                              Sao chép
+                            </button>
+                            {draftUnits.length > 0 ? (
+                              <button
+                                type="button"
+                                aria-expanded={isExpanded}
+                                onClick={() => setExpandedDraftId(isExpanded ? null : m.id)}
+                                className="ml-auto inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11.5px] font-medium text-ink-3 hover:bg-surface hover:text-ink"
+                              >
+                                <span>Xem từng câu ({draftUnits.length})</span>
+                                <ChevronDown className={cn('size-3.5 transition-transform', isExpanded && 'rotate-180')} />
+                              </button>
+                            ) : null}
+                          </div>
+
+                          {isExpanded && draftUnits.length > 0 ? (
+                            <ul className="mt-2 max-h-60 space-y-1.5 overflow-y-auto border-t border-line pt-2">
+                              {draftUnits.map((unit, idx) => (
+                                <li key={`${m.id}-u-${idx}`} className="rounded-lg border border-line bg-surface p-2">
+                                  <div className="mb-1 flex items-center justify-between gap-2">
+                                    <span className="text-[11px] font-semibold text-ink-3">{unit.label}</span>
+                                    {onInsertSingleUnit ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => onInsertSingleUnit(unit.html)}
+                                        className="rounded-sm bg-accent-soft px-1.5 py-0.5 text-[11px] font-semibold text-accent hover:bg-accent hover:text-white"
+                                      >
+                                        + Chèn riêng
+                                      </button>
+                                    ) : null}
+                                  </div>
+                                  <div
+                                    className="text-[12px] leading-snug text-ink [&_p]:mb-1"
+                                    dangerouslySetInnerHTML={{ __html: unit.renderedHtml }}
+                                  />
+                                </li>
+                              ))}
+                            </ul>
+                          ) : null}
+                        </div>
+                      );
+                    })()}
                 </div>
-              );
-            })}
+              ),
+            )}
           </div>
         )}
       </div>
 
-      <div className="shrink-0 border-t border-line px-3 pt-2 pb-1">
-        <div className="flex items-center justify-between px-1">
-          <span className="text-[10px] font-semibold tracking-wide text-ink-4 uppercase">Nguồn cho trợ lý</span>
+      {/* Compact Context Strip */}
+      <div className="shrink-0 border-t border-line/80 px-3 pt-2 pb-1">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {examContent?.trim() ? (
+            <span className="inline-flex h-6 items-center gap-1 rounded-md border border-line bg-surface-2 px-2 text-[11px] font-medium text-ink-2">
+              <span className="size-1.5 rounded-full bg-ok" aria-hidden />
+              Đề đang mở
+            </span>
+          ) : null}
+          {selectedSnippet ? (
+            <span className="inline-flex h-6 max-w-[170px] items-center gap-1 rounded-md bg-accent-soft px-2 text-[11px] font-medium text-accent">
+              <span className="truncate">Đoạn chọn: {selectedSnippet}</span>
+              {onClearSelectedSnippet ? (
+                <button
+                  type="button"
+                  aria-label="Bỏ đoạn chọn"
+                  onClick={onClearSelectedSnippet}
+                  className="hover:text-ink"
+                >
+                  <X className="size-3" />
+                </button>
+              ) : null}
+            </span>
+          ) : null}
           <button
             type="button"
             onClick={onOpenBank}
-            className="text-[11.5px] text-ink-3 hover:text-ink"
+            className="inline-flex h-6 items-center gap-1 rounded-md border border-dashed border-line-strong px-2 text-[11px] text-ink-3 transition-colors hover:bg-surface-2 hover:text-ink"
           >
-            Chọn đề mẫu, ma trận từ kho tài liệu
-          </button>
-        </div>
-        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={onOpenBank}
-            className="flex h-8 items-center gap-1.5 rounded-md border border-dashed border-line-strong px-2.5 text-[12.5px] text-ink-2 hover:bg-surface-2"
-          >
-            <Plus className="size-3.5" /> Thêm từ kho
+            <Plus className="size-3" /> Kho tài liệu
           </button>
           {bankNotes.map((note) => (
             <span
               key={note.id}
-              className="inline-flex h-7 max-w-[170px] items-center gap-1 rounded-md bg-accent-soft px-2 text-[11.5px] font-medium text-accent"
+              className="inline-flex h-6 max-w-[160px] items-center gap-1 rounded-md bg-accent-soft px-2 text-[11px] font-medium text-accent"
             >
               <span className="truncate">{note.label}</span>
               {onRemoveBankNote ? (
@@ -616,12 +1394,29 @@ export function AiPanel({
         </div>
       </div>
 
-      {busy && <button className="mx-3 mt-2 text-xs text-danger" onClick={() => void cancel().catch((error) => setLoadError(error.message))}>Dừng yêu cầu</button>}
-      <div className="shrink-0 p-3">
+      {/* Composer */}
+      <div className="relative shrink-0 px-3 pt-1.5 pb-2.5">
+        {slashMatches.length > 0 && (
+          <div className="absolute inset-x-3 bottom-full z-20 mb-1 overflow-hidden rounded-lg border border-line-strong bg-surface p-1 shadow-[var(--shadow-lg)]">
+            {slashMatches.map((item) => (
+              <button
+                key={item.command}
+                type="button"
+                onClick={() => setInput(item.prompt)}
+                className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] hover:bg-surface-2"
+              >
+                <span className="truncate font-medium text-ink">{item.label}</span>
+                <code className="shrink-0 text-[10.5px] text-accent">{item.command}</code>
+              </button>
+            ))}
+          </div>
+        )}
         {(ocrBusy || attachedOcr) ? (
-          <div className="mb-2 flex items-center justify-between gap-2 rounded-md border border-line bg-surface-2 px-2.5 py-1.5 text-[12px] text-ink-2">
+          <div className="mb-2 flex items-center justify-between gap-2 rounded-lg border border-line bg-surface-2 px-2.5 py-1.5 text-[12px] text-ink-2">
             {ocrBusy ? (
-              <span className="flex items-center gap-1.5"><Loader2 className="size-3.5 animate-spin text-accent" /> Đang đọc ảnh đề thi…</span>
+              <span className="flex items-center gap-1.5">
+                <Loader2 className="size-3.5 animate-spin text-accent" /> Đang đọc ảnh đề thi…
+              </span>
             ) : (
               <>
                 <span className="truncate font-medium text-ink">Đã đọc {attachedOcr!.count} ảnh đề đính kèm</span>
@@ -650,6 +1445,7 @@ export function AiPanel({
             )}
           </div>
         ) : null}
+
         <input
           ref={ocrInputRef}
           type="file"
@@ -662,7 +1458,8 @@ export function AiPanel({
             if (list.length) void processOcrFiles(list);
           }}
         />
-        <div className="rounded-md border border-line-strong bg-white p-2.5 shadow-xs focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/15">
+
+        <div className="rounded-lg border border-line-strong bg-surface p-2.5 shadow-xs transition-colors focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/15">
           <textarea
             value={input}
             onChange={(e) => setInput(e.target.value)}
@@ -680,21 +1477,21 @@ export function AiPanel({
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
-                send(input);
+                void send(input);
               }
             }}
             rows={2}
             aria-label="Nhập yêu cầu cho trợ lý AI"
-            placeholder="Nhập yêu cầu tạo, sửa, giải đề thi..."
-            className="w-full resize-none bg-transparent text-[13.5px] leading-relaxed text-ink outline-none placeholder:text-ink-4"
+            placeholder="Hỏi AI, nhờ đánh giá đề, hoặc gõ / chọn lệnh nhanh..."
+            className="w-full resize-none bg-transparent text-[13px] leading-relaxed text-ink outline-none placeholder:text-ink-4"
           />
-          <div className="mt-1 flex items-center gap-1">
+          <div className="mt-1.5 flex items-center gap-1">
             <button
               type="button"
               onClick={onOpenFigure}
               aria-label="Chèn hình vào đề"
               title="Chèn hình vào đề"
-              className="grid size-7 place-items-center rounded-md text-ink-3 hover:bg-surface-3 hover:text-ink"
+              className="grid size-7 place-items-center rounded-lg text-ink-3 transition-colors hover:bg-surface-2 hover:text-ink"
             >
               <ImageIcon className="size-4" />
             </button>
@@ -704,7 +1501,7 @@ export function AiPanel({
               title="Tải ảnh đề thi để AI đọc (OCR)"
               disabled={ocrBusy}
               onClick={() => ocrInputRef.current?.click()}
-              className="grid size-7 place-items-center rounded-md text-ink-3 hover:bg-surface-3 hover:text-ink disabled:opacity-50"
+              className="grid size-7 place-items-center rounded-lg text-ink-3 transition-colors hover:bg-surface-2 hover:text-ink disabled:opacity-50"
             >
               <Paperclip className="size-4" />
             </button>
@@ -713,28 +1510,40 @@ export function AiPanel({
                 aria-label="Mức suy luận"
                 value={level}
                 onChange={(e) => setLevel(e.target.value as (typeof LEVELS)[number])}
-                className="h-7 rounded-md border border-line bg-white px-1.5 text-[12px] text-ink-2 outline-none"
+                className="h-7 rounded-lg border border-line bg-surface-2/60 px-2 text-[11.5px] font-medium text-ink-2 outline-none hover:border-line-strong"
               >
                 {LEVELS.map((l) => (
                   <option key={l}>{l}</option>
                 ))}
               </select>
-              <button
-                type="button"
-                aria-label="Gửi"
-                onClick={() => send(input)}
-                disabled={!input.trim() || busy || loading || !conversationId}
-                className={cn(
-                  'grid size-7 place-items-center rounded-full text-white transition-colors',
-                  input.trim() && !busy ? 'bg-accent hover:bg-accent-hover' : 'bg-line-strong',
-                )}
-              >
-                <ArrowUp className="size-4" />
-              </button>
+              {busy ? (
+                <button
+                  type="button"
+                  aria-label="Dừng yêu cầu"
+                  title="Dừng yêu cầu"
+                  onClick={() => void cancel().catch((error) => setLoadError(error.message))}
+                  className="grid size-7 place-items-center rounded-full bg-danger text-white transition-colors hover:bg-danger/90"
+                >
+                  <Square className="size-3 fill-current" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  aria-label="Gửi"
+                  onClick={() => void send(input)}
+                  disabled={!input.trim() || loading || !conversationId}
+                  className={cn(
+                    'grid size-7 place-items-center rounded-full text-white transition-colors',
+                    input.trim() ? 'bg-accent hover:bg-accent-hover' : 'bg-line-strong',
+                  )}
+                >
+                  <ArrowUp className="size-4" />
+                </button>
+              )}
             </div>
           </div>
         </div>
-        <p className="mt-2 text-center text-[11px] text-ink-4">
+        <p className="mt-1.5 text-center text-[10.5px] text-ink-4">
           Trợ lý AI có thể mắc sai sót. Hãy kiểm tra kỹ nội dung nhé.
         </p>
       </div>

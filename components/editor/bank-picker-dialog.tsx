@@ -83,10 +83,12 @@ export function BankPickerDialog({
 
   const materializeQuestion = (q: BankQuestion): string => {
     if (!bank) return '';
-    if (q.customHtml?.trim()) return sanitizeExamHtml(q.customHtml);
+    if (q.customHtml?.trim()) return sanitizeExamHtml(q.customHtml, { renderMath: false });
     const src = bank.sources.find((s) => s.id === q.sourceId);
     if (!src) return `<p><b>${q.label}</b></p>`;
-    return sanitizeExamHtml(sourceFragment(src, [...q.contextBlockIds, ...q.bodyBlockIds]));
+    return sanitizeExamHtml(sourceFragment(src, [...q.contextBlockIds, ...q.bodyBlockIds]), {
+      renderMath: false,
+    });
   };
 
   const handleInsert = () => {

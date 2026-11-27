@@ -3,18 +3,27 @@
 /**
  * The workspace for one grading session.
  *
- * Papers arrive on the left (Nhận bài), get reviewed per section, and end up in
- * one score table. Progress is pushed over SSE so the desktop updates while a
- * phone is still scanning.
+ * Papers arrive in "Nhận bài", get reviewed per section, and finalize in "Bảng điểm".
+ * Progress streams over SSE so desktop updates live while a phone scans papers.
  */
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { ClipboardCheck, Loader2, RefreshCw, Smartphone } from 'lucide-react';
-import { Badge } from '@/components/ui/badge';
+import {
+  AlertCircle,
+  ArrowLeft,
+  ArrowRight,
+  CheckCircle2,
+  ClipboardCheck,
+  FileText,
+  Loader2,
+  RefreshCw,
+  Smartphone,
+} from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { AppFrame } from '@/components/shell/app-frame';
 import { ShellHeader } from '@/components/shell/app-shell';
 import { basePath } from '@/lib/api-url';
+import { cn } from '@/lib/utils';
 import {
   GradingApiError,
   gradingApi,
@@ -29,7 +38,7 @@ import { ScoresTab } from './scores-tab';
 import { SettingsTab } from './settings-tab';
 import { StatsTab } from './stats-tab';
 
-type Tab = 'receive' | 'mc' | 'essay' | 'scores' | 'stats' | 'settings';
+export type GradingTabId = 'receive' | 'mc' | 'essay' | 'scores' | 'stats' | 'settings';
 
 type Progress = {
   submissions: number;
@@ -39,27 +48,31 @@ type Progress = {
   pages: number;
 };
 
-const EMPTY_PROGRESS: Progress = { submissions: 0, needsReview: 0, confirmed: 0, processing: 0, pages: 0 };
+const EMPTY_PROGRESS: Progress = {
+  submissions: 0,
+  needsReview: 0,
+  confirmed: 0,
+  processing: 0,
+  pages: 0,
+};
 
 export function GradingWorkspace({ sessionId }: { sessionId: string }) {
   const [session, setSession] = useState<SessionDetail | null>(null);
   const [submissions, setSubmissions] = useState<SubmissionSummary[]>([]);
   const [progress, setProgress] = useState<Progress>(EMPTY_PROGRESS);
-  const [tab, setTab] = useState<Tab>('receive');
+  const [tab, setTab] = useState<GradingTabId>('receive');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [pairOpen, setPairOpen] = useState(false);
 
-  // Read the tab from the URL without useSearchParams, so the page needs no
-  // Suspense boundary during prerender.
   useEffect(() => {
     const requested = new URLSearchParams(window.location.search).get('tab');
     if (requested && ['receive', 'mc', 'essay', 'scores', 'stats', 'settings'].includes(requested)) {
-      setTab(requested as Tab);
+      setTab(requested as GradingTabId);
     }
   }, []);
 
-  const selectTab = useCallback((next: Tab) => {
+  const selectTab = useCallback((next: GradingTabId) => {
     setTab(next);
     const url = new URL(window.location.href);
     url.searchParams.set('tab', next);
@@ -93,7 +106,6 @@ export function GradingWorkspace({ sessionId }: { sessionId: string }) {
     void load();
   }, [load]);
 
-  // Live progress while papers are still being scanned elsewhere.
   useEffect(() => {
     if (typeof EventSource === 'undefined') return;
     const source = new EventSource(basePath(`/api/grading/sessions/${sessionId}/events`));
@@ -102,8 +114,6 @@ export function GradingWorkspace({ sessionId }: { sessionId: string }) {
       try {
         const next = JSON.parse((event as MessageEvent).data) as Progress;
         setProgress(next);
-        // Any progress event can represent new review rows, failures or pages,
-        // not only a changed submission/confirmation count.
         void load(true);
       } catch {
         /* ignore malformed frames */
@@ -142,45 +152,71 @@ export function GradingWorkspace({ sessionId }: { sessionId: string }) {
 
   const showMc = session.mode !== 'essay-only';
   const showEssay = session.mode !== 'mc-only';
+  const totalTarget = Math.max(session.studentCount, progress.submissions);
+  const donePct = totalTarget > 0 ? Math.round((progress.confirmed / totalTarget) * 100) : 0;
 
-  const tabs: Array<{ id: Tab; label: string; badge?: number }> = [
-    { id: 'receive', label: 'Nhận bài' },
-    ...(showMc ? [{ id: 'mc' as Tab, label: 'Trắc nghiệm' }] : []),
-    ...(showEssay ? [{ id: 'essay' as Tab, label: 'Tự luận' }] : []),
-    { id: 'scores', label: 'Bảng điểm' },
+  const tabs: Array<{ id: GradingTabId; label: string; badge?: number; warnBadge?: boolean }> = [
+    { id: 'receive', label: 'Nhận bài', badge: progress.submissions > 0 ? progress.submissions : undefined },
+    ...(showMc ? [{ id: 'mc' as GradingTabId, label: 'Trắc nghiệm' }] : []),
+    ...(showEssay ? [{ id: 'essay' as GradingTabId, label: 'Tự luận' }] : []),
+    {
+      id: 'scores',
+      label: 'Bảng điểm',
+      badge: progress.needsReview > 0 ? progress.needsReview : undefined,
+      warnBadge: progress.needsReview > 0,
+    },
     { id: 'stats', label: 'Thống kê' },
     { id: 'settings', label: 'Đề & thang điểm' },
   ];
 
   const aside = (
     <div className="space-y-3 p-3">
-      <section className="rounded-md border border-line bg-white p-3.5">
-        <p className="text-[11px] font-semibold tracking-[0.1em] text-ink-4 uppercase">Tiến độ</p>
-        <dl className="mt-2 space-y-1.5">
+      <section className="rounded-md border border-line bg-surface p-3.5">
+        <div className="flex items-center justify-between">
+          <p className="text-[11px] font-semibold tracking-[0.1em] text-ink-4 uppercase">Tiến độ chấm</p>
+          <span className="text-[11.5px] font-semibold tabular-nums text-ink">{donePct}%</span>
+        </div>
+        <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-surface-3">
+          <div
+            className={cn('h-full rounded-full transition-[width]', progress.needsReview > 0 ? 'bg-warn' : 'bg-ok')}
+            style={{ width: `${donePct}%` }}
+          />
+        </div>
+        <dl className="mt-3 space-y-1.5">
           {[
             ['Bài đã nhận', progress.submissions],
-            ['Đang chấm', progress.processing],
+            ['Đang xử lý', progress.processing],
             ['Cần duyệt', progress.needsReview],
             ['Đã duyệt', progress.confirmed],
-            ['Trang đã quét', progress.pages],
+            ['Trang ảnh', progress.pages],
           ].map(([label, value]) => (
             <div key={label as string} className="flex items-baseline justify-between gap-3">
               <dt className="text-[12px] text-ink-3">{label}</dt>
-              <dd className="text-[13px] font-semibold text-ink">{value}</dd>
+              <dd
+                className={cn(
+                  'text-[12.5px] font-semibold tabular-nums',
+                  label === 'Cần duyệt' && Number(value) > 0 ? 'text-warn' : 'text-ink',
+                )}
+              >
+                {value}
+              </dd>
             </div>
           ))}
         </dl>
       </section>
 
-      <section className="rounded-md border border-line bg-white p-3.5">
-        <p className="text-[11px] font-semibold tracking-[0.1em] text-ink-4 uppercase">Đợt chấm</p>
+      <section className="rounded-md border border-line bg-surface p-3.5">
+        <p className="text-[11px] font-semibold tracking-[0.1em] text-ink-4 uppercase">Thông tin đề</p>
         <dl className="mt-2 space-y-1.5">
           {[
-            ['Hình thức', session.mode === 'mixed' ? 'TN + Tự luận' : session.mode === 'mc-only' ? 'Trắc nghiệm' : 'Tự luận'],
+            [
+              'Hình thức',
+              session.mode === 'mixed' ? 'TN + Tự luận' : session.mode === 'mc-only' ? 'Trắc nghiệm' : 'Tự luận',
+            ],
             ['Thang điểm', `${session.totalPoints} điểm`],
             ['Lớp', session.className || 'Chưa gán'],
-            ['Sĩ số', session.studentCount > 0 ? `${session.studentCount} học sinh` : 'Chưa có'],
-            ['Trạng thái', session.status === 'finalized' ? 'Đã chốt' : 'Đang làm'],
+            ['Sĩ số', session.studentCount > 0 ? `${session.studentCount} học sinh` : 'Tự do'],
+            ['Trạng thái', session.status === 'finalized' ? 'Đã chốt' : 'Đang chấm'],
           ].map(([label, value]) => (
             <div key={label as string} className="flex items-baseline justify-between gap-3">
               <dt className="text-[12px] text-ink-3">{label}</dt>
@@ -188,14 +224,16 @@ export function GradingWorkspace({ sessionId }: { sessionId: string }) {
             </div>
           ))}
         </dl>
-        <button
-          type="button"
-          onClick={() => setPairOpen(true)}
-          className="mt-3 flex h-8 w-full items-center justify-center gap-1.5 rounded-md bg-accent text-[12.5px] font-semibold text-white transition-colors hover:bg-accent-hover"
-        >
-          <Smartphone className="size-3.5" />
-          Quét bằng điện thoại
-        </button>
+
+        {session.sourceExamId ? (
+          <Link
+            href={`/doc/${encodeURIComponent(session.sourceExamId)}`}
+            className="mt-3 flex h-8 w-full items-center justify-center gap-1.5 rounded-md border border-line bg-surface-2 text-[12px] font-medium text-ink-2 transition-colors hover:bg-surface-3 hover:text-ink"
+          >
+            <FileText className="size-3.5 text-ink-3" aria-hidden />
+            Mở đề gốc trong trình soạn
+          </Link>
+        ) : null}
       </section>
     </div>
   );
@@ -213,6 +251,13 @@ export function GradingWorkspace({ sessionId }: { sessionId: string }) {
         }`}
         actions={
           <div className="flex items-center gap-1.5">
+            <Link
+              href="/grading"
+              className="hidden h-8 items-center gap-1 rounded-md border border-line bg-surface px-2.5 text-[12px] font-medium text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink md:inline-flex"
+            >
+              <ArrowLeft className="size-3.5" aria-hidden />
+              Đợt chấm
+            </Link>
             <Button variant="blue" size="sm" onClick={() => setPairOpen(true)}>
               <Smartphone className="size-3.5" aria-hidden />
               <span className="hidden sm:inline">Quét bằng điện thoại</span>
@@ -225,29 +270,107 @@ export function GradingWorkspace({ sessionId }: { sessionId: string }) {
       />
 
       <nav
-        className="scrollbar-none flex h-11 shrink-0 items-center gap-1 overflow-x-auto border-b border-surface-3 bg-white px-2.5"
+        className="scrollbar-none flex h-11 shrink-0 items-center gap-1 overflow-x-auto border-b border-line bg-surface px-3"
         aria-label="Các phần của đợt chấm"
       >
         {tabs.map((entry) => (
           <button
             key={entry.id}
             type="button"
+            aria-label={entry.label}
             onClick={() => selectTab(entry.id)}
             aria-current={tab === entry.id ? 'page' : undefined}
-            className={`flex h-7 shrink-0 items-center rounded-md px-2.5 text-[12.5px] whitespace-nowrap transition-colors ${
+            className={cn(
+              'flex h-7.5 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-[12.5px] whitespace-nowrap transition-colors',
               tab === entry.id
-                ? 'bg-surface-3 font-semibold text-ink'
-                : 'font-medium text-ink-2 hover:bg-surface-2 hover:text-ink'
-            }`}
+                ? 'bg-accent-soft font-semibold text-accent'
+                : 'font-medium text-ink-2 hover:bg-surface-2 hover:text-ink',
+            )}
           >
-            {entry.label}
+            <span>{entry.label}</span>
+            {entry.badge !== undefined ? (
+              <span
+                aria-hidden
+                className={cn(
+                  'rounded-full px-1.5 py-0.5 text-[10.5px] leading-none font-semibold tabular-nums',
+                  entry.warnBadge ? 'bg-warn-soft text-warn' : 'bg-surface-3 text-ink-2',
+                )}
+              >
+                {entry.badge}
+              </span>
+            ) : null}
           </button>
         ))}
       </nav>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5">
+        {/* Guided Next-Step Banner */}
+        {progress.submissions > 0 && progress.needsReview > 0 && tab === 'receive' ? (
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-warn-line bg-warn-soft px-3.5 py-2.5 text-[12.5px] text-ink">
+            <span className="flex items-center gap-2">
+              <AlertCircle className="size-4 shrink-0 text-warn" aria-hidden />
+              <span>
+                Có <strong className="font-semibold text-warn">{progress.needsReview} bài</strong> cần thầy/cô kiểm tra đáp án hoặc duyệt điểm tự luận.
+              </span>
+            </span>
+            <div className="flex items-center gap-1.5">
+              {showMc ? (
+                <button
+                  type="button"
+                  onClick={() => selectTab('mc')}
+                  className="inline-flex h-7 items-center gap-1 rounded-sm border border-line bg-surface px-2.5 text-[12px] font-medium text-ink hover:bg-surface-2"
+                >
+                  Dò trắc nghiệm
+                </button>
+              ) : null}
+              {showEssay ? (
+                <button
+                  type="button"
+                  onClick={() => selectTab('essay')}
+                  className="inline-flex h-7 items-center gap-1 rounded-sm bg-accent px-2.5 text-[12px] font-semibold text-white hover:bg-accent-hover"
+                >
+                  Chấm tự luận
+                  <ArrowRight className="size-3" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => selectTab('scores')}
+                  className="inline-flex h-7 items-center gap-1 rounded-sm bg-accent px-2.5 text-[12px] font-semibold text-white hover:bg-accent-hover"
+                >
+                  Duyệt bảng điểm
+                  <ArrowRight className="size-3" />
+                </button>
+              )}
+            </div>
+          </div>
+        ) : progress.submissions > 0 &&
+          progress.needsReview === 0 &&
+          progress.processing === 0 &&
+          session.status === 'active' &&
+          tab !== 'scores' ? (
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-ok/30 bg-ok-soft px-3.5 py-2 text-[12.5px] text-ink">
+            <span className="flex items-center gap-2">
+              <CheckCircle2 className="size-4 shrink-0 text-ok" aria-hidden />
+              <span>Tất cả bài nhận được đã sẵn sàng. Chuyển sang Bảng điểm để chốt đợt và xuất file CSV.</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => selectTab('scores')}
+              className="inline-flex h-7 items-center gap-1 rounded-sm bg-ok px-2.5 text-[12px] font-semibold text-white"
+            >
+              Mở Bảng điểm →
+            </button>
+          </div>
+        ) : null}
+
         {tab === 'receive' ? (
-          <ReceiveTab session={session} submissions={submissions} onRefresh={() => void load(true)} />
+          <ReceiveTab
+            session={session}
+            submissions={submissions}
+            onRefresh={() => void load(true)}
+            onOpenTab={selectTab}
+          />
         ) : null}
         {tab === 'mc' && showMc ? (
           <McTab session={session} submissions={submissions} onRefresh={() => void load(true)} />

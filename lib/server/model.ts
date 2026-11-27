@@ -39,11 +39,34 @@ export type ModelReply = { text: string; model: string };
 export type ProviderKind = 'offline' | 'openai-compatible';
 
 export function providerKind(): ProviderKind {
+  if (process.env.AI_FORCE_OFFLINE === '1') return 'offline';
   return process.env.AI_API_KEY ? 'openai-compatible' : 'offline';
 }
 
 function modelName(): string {
   return process.env.AI_MODEL ?? 'gpt-4o-mini';
+}
+
+function isReasoningModel(name: string): boolean {
+  return /(?:^|\/)(?:gpt-5|o1|o3|o4)/i.test(name);
+}
+
+function reasoningEffortFor(level: ReasoningLevel | undefined): 'none' | 'low' | 'medium' {
+  switch (level) {
+    case 'fast':
+      return 'none';
+    case 'deep':
+      return 'medium';
+    default:
+      return 'low';
+  }
+}
+
+function effectiveMaxTokens(requested: number | undefined, model: string, level: ReasoningLevel | undefined): number {
+  const base = requested ?? 2400;
+  if (!isReasoningModel(model)) return base;
+  if (level === 'fast') return Math.max(base, 600);
+  return Math.max(base, 2400);
 }
 
 /** Maps the composer's three levels onto provider-specific effort hints. */
@@ -99,21 +122,26 @@ export async function complete(call: ModelCall): Promise<ModelReply> {
     return { text: await offlineComplete(call), model: 'offline-deterministic' };
   }
 
-  const base = process.env.AI_BASE_URL ?? 'https://api.openai.com/v1';
+  const base = (process.env.AI_BASE_URL ?? 'https://api.openai.com/v1').replace(/\/+$/, '');
+  const activeModel = modelName();
+  const useReasoningEffort = isReasoningModel(activeModel);
   const messages = [
     ...call.messages.slice(0, 1),
     { role: 'system' as const, content: effortHint(call.reasoning) },
     ...call.messages.slice(1),
   ];
 
-  const body = JSON.stringify({
-    model: modelName(),
-    messages,
-    max_tokens: call.maxTokens ?? 2400,
-    temperature: 0.6,
-    ...(call.json ? { response_format: { type: 'json_object' } } : {}),
-  });
+  const buildBody = (includeEffort: boolean) =>
+    JSON.stringify({
+      model: activeModel,
+      messages,
+      max_tokens: effectiveMaxTokens(call.maxTokens, activeModel, call.reasoning),
+      temperature: 0.6,
+      ...(includeEffort ? { reasoning_effort: reasoningEffortFor(call.reasoning) } : {}),
+      ...(call.json ? { response_format: { type: 'json_object' } } : {}),
+    });
 
+  let allowEffort = useReasoningEffort;
   let lastError: Error = new Error('provider_error');
 
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
@@ -126,7 +154,7 @@ export async function complete(call: ModelCall): Promise<ModelReply> {
           'content-type': 'application/json',
           authorization: `Bearer ${process.env.AI_API_KEY}`,
         },
-        body,
+        body: buildBody(allowEffort),
         // A provider that accepted the connection but never answers would
         // otherwise hold a grading job open forever.
         signal,
@@ -146,11 +174,16 @@ export async function complete(call: ModelCall): Promise<ModelReply> {
       };
       const text = json.choices?.[0]?.message?.content ?? '';
       if (!text.trim()) throw new Error('provider_empty_response');
-      return { text, model: json.model ?? modelName() };
+      return { text, model: json.model ?? activeModel };
     }
 
     const detail = await withAbort(() => res.text().catch(() => ''), signal);
     lastError = new Error(`provider_error ${res.status}: ${detail.slice(0, 300)}`);
+
+    if (res.status === 400 && allowEffort && /reasoning_effort/i.test(detail)) {
+      allowEffort = false;
+      continue;
+    }
 
     // 429 and 5xx are the provider asking us to come back later, not a bug.
     if (!RETRYABLE_STATUS.has(res.status) || attempt === MAX_ATTEMPTS - 1) throw lastError;
@@ -190,7 +223,8 @@ export async function completeStream(
     return { text, model: 'offline-deterministic' };
   }
 
-  const base = process.env.AI_BASE_URL ?? 'https://api.openai.com/v1';
+  const base = (process.env.AI_BASE_URL ?? 'https://api.openai.com/v1').replace(/\/+$/, '');
+  const activeModel = modelName();
   const messages = [
     ...call.messages.slice(0, 1),
     { role: 'system' as const, content: effortHint(call.reasoning) },
@@ -206,11 +240,12 @@ export async function completeStream(
         authorization: `Bearer ${process.env.AI_API_KEY}`,
       },
       body: JSON.stringify({
-        model: modelName(),
+        model: activeModel,
         messages,
-        max_tokens: call.maxTokens ?? 2400,
+        max_tokens: effectiveMaxTokens(call.maxTokens, activeModel, call.reasoning),
         temperature: 0.6,
         stream: true,
+        ...(isReasoningModel(activeModel) ? { reasoning_effort: reasoningEffortFor(call.reasoning) } : {}),
         ...(call.json ? { response_format: { type: 'json_object' } } : {}),
       }),
       signal: call.signal ? AbortSignal.any([call.signal, AbortSignal.timeout(CALL_TIMEOUT_MS)]) : AbortSignal.timeout(CALL_TIMEOUT_MS),
@@ -286,10 +321,41 @@ export async function completeStream(
         const prompt = asText([...call.messages].reverse().find(m => m.role === 'user')?.content ?? '');
         return JSON.stringify(offlineStructuredExam(prompt));
     }
+    if (wantsJson && /\[editor-autocomplete\]/.test(system)) {
+        const userText = asText([...call.messages].reverse().find(m => m.role === 'user')?.content ?? '');
+        return JSON.stringify(offlineAutocomplete(userText));
+    }
+    if (wantsJson && /\[editor-inline-edit\]/.test(system)) {
+        const userText = asText([...call.messages].reverse().find(m => m.role === 'user')?.content ?? '');
+        return JSON.stringify(offlineInlineEdit(userText));
+    }
+    if (wantsJson && /\[latex-assistant\]/.test(system)) {
+        const userText = asText([...call.messages].reverse().find(m => m.role === 'user')?.content ?? '');
+        return JSON.stringify(offlineLatexAssist(userText));
+    }
+    if (wantsJson && /\[agent-patch-questions\]/.test(system)) {
+        return JSON.stringify({
+            patches: [{ index: 0, html: '<p><b>Câu 1.</b> Nội dung câu hỏi đã được cập nhật chuẩn format.</p>' }],
+            reply: 'Đã sửa đúng câu hỏi theo yêu cầu và giữ nguyên các câu còn lại.',
+        });
+    }
+    if (wantsJson && /\[ai-figure-svg\]/.test(system)) {
+        return JSON.stringify({
+            svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 220" width="360" height="220" role="img" aria-label="Hình minh họa"><polygon points="60,180 300,180 180,40" fill="none" stroke="#111111" stroke-width="1.6"/><text x="174" y="28" font-family="Times New Roman, serif" font-style="italic" font-size="15">A</text><text x="44" y="192" font-family="Times New Roman, serif" font-style="italic" font-size="15">B</text><text x="308" y="192" font-family="Times New Roman, serif" font-style="italic" font-size="15">C</text></svg>',
+            caption: 'Hình 1',
+        });
+    }
+    if (/\[agent-review\]/.test(system)) {
+        return '### 1. Tổng quan & Thang điểm\n- Đề thi có cấu trúc rõ ràng.\n\n### 2. Độ chính xác chuyên môn\n- Các câu hỏi hợp lý, không phát hiện lỗi nghiêm trọng.';
+    }
+    if (/\[agent-chat\]/.test(system)) {
+        return 'Xin chào thầy cô! Tôi có thể hỗ trợ soạn đề, soát lỗi đề đang mở, tạo đáp án & barem hoặc giải thích câu hỏi. Thầy cô cần hỗ trợ phần nào?';
+    }
     if (wantsJson && /"decision"/.test(all)) {
         return JSON.stringify({
             decision: 'proceed',
             task_kind: 'generate',
+            tool: 'generate_exam',
             template_prompt: 'Soạn đề theo yêu cầu người dùng.',
             operations: [
                 'chat',
@@ -354,4 +420,118 @@ function offlineStructuredExam(prompt: string) {
         return { key: `question${n}`, label: `Câu ${n}`, bodyKeys: [key], contextKeys: [] };
     });
     return { blocks, questions };
+}
+
+function offlineAutocomplete(userPrompt: string): { suggestion: string } {
+    const lower = userPrompt.toLowerCase();
+    const variantMatch = userPrompt.match(/Biến thể gợi ý:\s*(\d+)/i);
+    const variant = variantMatch ? Number(variantMatch[1]) : 0;
+    const alt = variant % 2 === 1;
+
+    if (/lời giải|hướng dẫn|giải:/i.test(lower)) {
+        return {
+            suggestion: alt
+                ? ' Ta có $\\Delta = b^{2} - 4ac > 0$, suy ra phương trình có hai nghiệm phân biệt $x_{1,2} = \\frac{-b \\pm \\sqrt{\\Delta}}{2a}$.'
+                : ' Áp dụng định nghĩa và tính chất đồng biến, ta xét đạo hàm $y\' = 3x^{2} - 3 = 0 \\Leftrightarrow x = \\pm 1$.',
+        };
+    }
+    if (/đúng\/?sai|mệnh đề/i.test(lower)) {
+        return {
+            suggestion: alt
+                ? ' a) Hàm số đồng biến trên $(1; +\\infty)$. b) Đồ thị cắt trục tung tại điểm có tung độ dương.'
+                : ' a) Tập xác định của hàm số là $D = \\mathbb{R}$. b) Giá trị cực tiểu của hàm số bằng $-2$.',
+        };
+    }
+    if (/\ba\.\s/i.test(lower) && !/\bd\.\s/i.test(lower)) {
+        return {
+            suggestion: alt
+                ? ' B. $x = 2$.   C. $x = -2$.   D. Vô nghiệm.'
+                : ' B. $1$.   C. $-1$.   D. $0$.',
+        };
+    }
+    if (/đồ thị|hàm số|cực trị|đạo hàm/i.test(lower)) {
+        return {
+            suggestion: alt
+                ? ' Khi đó giá trị cực đại của hàm số đã cho bằng $4$ tại $x = -1$.'
+                : ' Tìm tất cả các giá trị thực của tham số $m$ để hàm số đồng biến trên $\\mathbb{R}$.',
+        };
+    }
+    return {
+        suggestion: alt
+            ? ' Biết $x \\ge 0$ và biểu thức đạt giá trị nhỏ nhất tại $x = 4$.'
+            : ' Tính giá trị biểu thức $P = x_{1}^{2} + x_{2}^{2}$ biết $x_{1}, x_{2}$ là hai nghiệm của phương trình.',
+    };
+}
+
+function offlineInlineEdit(userPrompt: string): { html: string; summary: string } {
+    const instructionMatch = userPrompt.match(/Yêu cầu:\s*([^\n]+)/);
+    const instruction = (instructionMatch?.[1] ?? '').toLowerCase();
+    const htmlMatch = userPrompt.match(/Đoạn HTML gốc:\s*\n([\s\S]*?)$/);
+    const original = (htmlMatch?.[1] ?? '<p><b>Câu hỏi mẫu.</b> Tính giá trị của $x$.</p>').trim();
+
+    if (/đúng\/?sai|thpt 2025/.test(instruction)) {
+        return {
+            html: '<p><b>Câu hỏi (Đúng/Sai).</b> Xét tính đúng sai của các mệnh đề sau về hàm số $y = x^{3} - 3x + 2$:</p><p>a) Tập xác định của hàm số là $D = \\mathbb{R}$.</p><p>b) Đạo hàm của hàm số là $y\' = 3x^{2} - 3$.</p><p>c) Hàm số đạt cực đại tại $x = 1$.</p><p>d) Giá trị nhỏ nhất của hàm số trên $[0; 2]$ bằng $0$.</p>',
+            summary: 'Đã chuyển sang dạng Đúng/Sai 4 ý chuẩn THPT 2025.',
+        };
+    }
+    if (/trắc nghiệm|a–d|4 lựa chọn/.test(instruction)) {
+        return {
+            html: '<p><b>Câu hỏi.</b> Nghiệm của phương trình $2x - 6 = 0$ là</p><div class="doc-grid"><div class="doc-grid-cell"><p>A. $x = 3$.</p></div><div class="doc-grid-cell"><p>B. $x = -3$.</p></div><div class="doc-grid-cell"><p>C. $x = 2$.</p></div><div class="doc-grid-cell"><p>D. $x = 6$.</p></div></div>',
+            summary: 'Đã chuyển thành câu hỏi trắc nghiệm 4 lựa chọn A–D.',
+        };
+    }
+    if (/trả lời ngắn/.test(instruction)) {
+        return {
+            html: '<p><b>Câu hỏi (Trả lời ngắn).</b> Cho phương trình $x^{2} - 5x + 6 = 0$. Tính tổng bình phương hai nghiệm $x_{1}^{2} + x_{2}^{2}$ (viết kết quả dạng số nguyên).</p>',
+            summary: 'Đã chuyển sang dạng trả lời ngắn chuẩn THPT 2025.',
+        };
+    }
+    if (/lời giải|barem|thang điểm/.test(instruction)) {
+        return {
+            html: `${original}<p><b>Hướng dẫn giải:</b> Ta biến đổi tương đương biểu thức đã cho để thu được nghiệm $x = 3$ (0,5 điểm). Kết luận đúng theo yêu cầu đề bài (0,5 điểm).</p>`,
+            summary: 'Đã bổ sung lời giải chi tiết và phân bổ thang điểm.',
+        };
+    }
+    if (/tăng độ khó|vận dụng/.test(instruction)) {
+        return {
+            html: `${original.replace(/<\/p>$/, '')} <i>(Nâng cao: Biện luận theo tham số thực $m$ để kết quả thoả mãn điều kiện cho trước.)</i></p>`,
+            summary: 'Đã nâng mức độ câu hỏi lên Vận dụng / Vận dụng cao.',
+        };
+    }
+    if (/đổi số liệu/.test(instruction)) {
+        const tweaked = original.replace(/\d+/g, (digits) => {
+            const val = Number(digits);
+            if (!Number.isFinite(val) || val === 0 || val === 1) return digits;
+            return String(val + 2);
+        });
+        return {
+            html: tweaked !== original ? tweaked : `<p><b>Câu hỏi (đã đổi số liệu).</b> Giải phương trình $2x + 7 = 15$.</p>`,
+            summary: 'Đã tạo biến thể đổi số liệu tương đương, giữ nguyên cấu trúc.',
+        };
+    }
+    return {
+        html: original.replace(/\s+/g, ' ').trim() || '<p>Nội dung đã được chuẩn hoá.</p>',
+        summary: 'Đã biên tập và chuẩn hoá diễn đạt câu hỏi.',
+    };
+}
+
+function offlineLatexAssist(userPrompt: string): { latex: string; display: boolean } {
+    const lower = userPrompt.toLowerCase();
+    if (/tích phân|nguyên hàm|integral/.test(lower)) {
+        return { latex: '\\int_{0}^{1} (x^{2} + 1)\\,dx', display: true };
+    }
+    if (/hệ phương trình|hpt|system/.test(lower)) {
+        return { latex: '\\begin{cases} 2x + y = 5 \\\\ x - y = 1 \\end{cases}', display: true };
+    }
+    if (/giới hạn|lim/.test(lower)) {
+        return { latex: '\\lim_{x \\to +\\infty} \\frac{2x + 1}{x - 3} = 2', display: false };
+    }
+    if (/bậc hai|nghiệm|căn|delta/.test(lower)) {
+        return { latex: 'x = \\frac{-b \\pm \\sqrt{b^{2} - 4ac}}{2a}', display: false };
+    }
+    if (/ảnh|ocr|image/.test(lower)) {
+        return { latex: '\\frac{a^{2} + b^{2}}{2} \\ge ab', display: false };
+    }
+    return { latex: 'x^{2} - 4x + 3 = 0', display: false };
 }

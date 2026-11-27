@@ -37,6 +37,20 @@ export function splitMath(input: string): MathSegment[] {
       i += 2;
       continue;
     }
+    if (input[i] === '\\' && (input[i + 1] === '(' || input[i + 1] === '[')) {
+      const display = input[i + 1] === '[';
+      const closeTok = display ? '\\]' : '\\)';
+      const end = input.indexOf(closeTok, i + 2);
+      if (end > i + 2) {
+        const raw = input.slice(i + 2, end).trim();
+        if (raw.length > 0) {
+          flush();
+          out.push({ type: 'math', latex: raw, display });
+          i = end + 2;
+          continue;
+        }
+      }
+    }
     if (input[i] === '$') {
       const display = input[i + 1] === '$';
       const open = display ? 2 : 1;
@@ -70,13 +84,19 @@ export function splitMath(input: string): MathSegment[] {
   return out;
 }
 
+export type MathOutputMode = 'htmlAndMathml' | 'mathml';
+
 /** Same options the editor uses; never throws on malformed LaTeX. */
-export function renderMath(latex: string, display = false): string {
+export function renderMath(
+  latex: string,
+  display = false,
+  output: MathOutputMode = 'htmlAndMathml',
+): string {
   try {
     return katex.renderToString(latex, {
       throwOnError: false,
       displayMode: display,
-      output: 'mathml',
+      output,
       strict: 'ignore',
     });
   } catch {
@@ -108,13 +128,13 @@ function hasDocMathClass(el: Element): boolean {
   return /\bdoc-math\b/.test(cls);
 }
 
-function walkAndRenderMath(parent: ParentNode): void {
+function walkAndRenderMath(parent: ParentNode, output: MathOutputMode): void {
   if (!('childNodes' in parent) || !Array.isArray(parent.childNodes)) return;
 
   const nextChildren: ChildNode[] = [];
   for (const child of parent.childNodes) {
     if (isTextNode(child)) {
-      if (!child.value.includes('$')) {
+      if (!child.value.includes('$') && !child.value.includes('\\(') && !child.value.includes('\\[')) {
         nextChildren.push(child);
         continue;
       }
@@ -128,7 +148,7 @@ function walkAndRenderMath(parent: ParentNode): void {
           if (seg.type === 'text') return escapeHtml(seg.value);
           const cls = seg.display ? 'doc-math doc-math-display' : 'doc-math';
           const source = seg.display ? `$$${seg.latex}$$` : `$${seg.latex}$`;
-          return `<span class="${cls}" contenteditable="false" data-latex="${escapeHtml(source)}">${renderMath(seg.latex, seg.display)}</span>`;
+          return `<span class="${cls}" contenteditable="false" data-latex="${escapeHtml(source)}">${renderMath(seg.latex, seg.display, output)}</span>`;
         })
         .join('');
       const parsed = parseFragment(html);
@@ -142,7 +162,7 @@ function walkAndRenderMath(parent: ParentNode): void {
     if (isElement(child)) {
       const tag = child.tagName.toLowerCase();
       if (!SKIP_TAGS.has(tag) && !hasDocMathClass(child)) {
-        walkAndRenderMath(child);
+        walkAndRenderMath(child, output);
       }
     }
     nextChildren.push(child);
@@ -151,12 +171,15 @@ function walkAndRenderMath(parent: ParentNode): void {
 }
 
 /**
- * `$...$` -> inline MathML, `$$...$$` -> display MathML.
+ * `$...$` -> inline KaTeX HTML+MathML, `$$...$$` -> display KaTeX HTML+MathML.
  * Works identically in Node.js (SSR/API) and the browser without DOM globals.
  */
-export function renderMathInHtml(html: string): string {
+export function renderMathInHtml(
+  html: string,
+  options: { output?: MathOutputMode } = {},
+): string {
   if (!html.includes('$')) return html;
   const fragment = parseFragment(html);
-  walkAndRenderMath(fragment);
+  walkAndRenderMath(fragment, options.output ?? 'htmlAndMathml');
   return serialize(fragment);
 }

@@ -5,7 +5,7 @@ import { cn } from '@/lib/utils';
 
 const variants = {
   default: 'bg-accent text-white hover:bg-accent-hover',
-  outline: 'border border-line-strong bg-white text-ink hover:bg-surface-2',
+  outline: 'border border-line-strong bg-surface text-ink hover:bg-surface-2',
   ghost: 'text-ink-2 hover:bg-surface-3 hover:text-ink',
   secondary: 'bg-surface-3 text-ink hover:bg-line',
   danger: 'bg-danger text-white hover:bg-[color-mix(in_oklab,var(--color-danger),black_12%)]',

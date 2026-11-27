@@ -1,18 +1,29 @@
 'use client';
 
 /**
- * The grading dashboard: one card per grading session.
+ * Unified Grading & Multi-Code OMR Dashboard (`/grading`).
  *
- * This is the screen a teacher lands on after tapping "Chấm bài thi", so it
- * leads with the next useful action rather than with configuration.
+ * Leads with actionable review queues, KPI summary cards, instant filtering,
+ * and seamless cross-navigation with multi-code exam releases (`/exam-releases`).
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
-import { ClipboardCheck, Loader2, Plus, RefreshCw, Smartphone } from 'lucide-react';
+import {
+  ArrowRight,
+  ClipboardCheck,
+  Layers,
+  Loader2,
+  Plus,
+  RefreshCw,
+  Search,
+  Smartphone,
+  Users,
+} from 'lucide-react';
 import { useAuth } from '@/lib/auth-context';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { cn } from '@/lib/utils';
+import { basePath } from '@/lib/api-url';
+import { cn, relativeTime } from '@/lib/utils';
 import {
   GradingApiError,
   gradingApi,
@@ -21,96 +32,108 @@ import {
 import { AppFrame } from '@/components/shell/app-frame';
 import { ShellHeader } from '@/components/shell/app-shell';
 
-function ProgressBar({ done, total }: { done: number; total: number }) {
-  const pct = total === 0 ? 0 : Math.round((done / total) * 100);
-  return (
-    <div className="mt-3">
-      <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-3">
-        <div
-          className="h-full rounded-full bg-ok transition-[width]"
-          style={{ width: `${pct}%` }}
-        />
-      </div>
-      <p className="mt-1.5 text-[11.5px] text-ink-3">
-        {done}/{total} bài đã xong
-      </p>
-    </div>
-  );
-}
+type ReleaseSummary = {
+  id: string;
+  title: string;
+  sourceExamId: string;
+  classId: string | null;
+  className: string | null;
+  createdAt: string;
+  variantCount: number;
+};
+
+type FilterKind = 'all' | 'needs-review' | 'active' | 'finalized' | 'releases';
 
 function SessionRow({
   session,
-  selected,
-  onSelect,
+  focused,
+  onFocusSession,
 }: {
   session: SessionSummary;
-  selected: boolean;
-  onSelect: () => void;
+  focused: boolean;
+  onFocusSession: () => void;
 }) {
   const graded = session.confirmedCount;
   const total = Math.max(session.studentCount, session.submissionCount);
   const percent = total > 0 ? Math.round((graded / total) * 100) : 0;
+  const modeLabel =
+    session.mode === 'mixed'
+      ? 'TN + Tự luận'
+      : session.mode === 'mc-only'
+        ? 'Trắc nghiệm'
+        : 'Tự luận';
 
   return (
-    <div
+    <Link
+      href={`/grading/${session.id}`}
+      onMouseEnter={onFocusSession}
+      onFocus={onFocusSession}
       className={cn(
-        'group relative flex items-center gap-3 px-3 py-2.5 transition-colors',
-        selected ? 'bg-accent-soft' : 'hover:bg-surface-2',
+        'group flex items-center gap-3.5 px-4 py-3 transition-colors',
+        focused ? 'bg-surface-2' : 'hover:bg-surface-2',
       )}
     >
-      {/* The row navigates; the small button only previews it in the aside. */}
-      <Link
-        href={`/grading/${session.id}`}
-        aria-label={`Mở đợt chấm ${session.title}`}
-        className="absolute inset-0"
-      />
-
       <div className="min-w-0 flex-1">
-        <div className="flex items-baseline gap-2">
-          <h3 className="min-w-0 truncate text-[13.5px] leading-snug font-semibold text-ink">
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="min-w-0 truncate text-[14px] leading-snug font-semibold text-ink group-hover:text-accent">
             {session.title}
           </h3>
-          {session.status === 'finalized' ? (
-            <Badge>Đã chốt</Badge>
+          {session.className ? (
+            <span className="inline-flex items-center gap-1 rounded-sm bg-surface-3 px-1.5 py-0.5 text-[11px] font-medium text-ink-2">
+              <Users className="size-3 text-ink-4" aria-hidden />
+              {session.className}
+            </span>
           ) : null}
+          {session.status === 'finalized' ? <Badge>Đã chốt</Badge> : null}
           {session.needsReviewCount > 0 ? (
-            <span className="shrink-0 text-[11px] font-medium text-warn">
+            <span className="shrink-0 rounded-sm bg-warn-soft px-1.5 py-0.5 text-[11px] font-semibold text-warn">
               {session.needsReviewCount} cần duyệt
             </span>
           ) : null}
         </div>
-        <p className="mt-0.5 truncate text-[11.5px] text-ink-4">
-          {session.submissionCount} bài đã nhận ·{' '}
-          {session.mode === 'mixed' ? 'TN + tự luận' : session.mode === 'mc-only' ? 'Trắc nghiệm' : 'Tự luận'} ·{' '}
-          {session.totalPoints} điểm
+        <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] text-ink-3">
+          <span>{session.submissionCount} bài đã nhận</span>
+          <span aria-hidden>·</span>
+          <span>{session.confirmedCount} đã duyệt</span>
+          <span aria-hidden>·</span>
+          <span>{modeLabel}</span>
+          <span aria-hidden>·</span>
+          <span>{session.totalPoints} điểm</span>
+          <span aria-hidden>·</span>
+          <span className="text-ink-4">{relativeTime(session.createdAt)}</span>
         </p>
       </div>
 
-      {/* Progress reads as a number first; the bar is only a hint. */}
-      <div className="hidden w-24 shrink-0 items-center gap-2 sm:flex">
-        <div className="h-1 flex-1 overflow-hidden rounded-full bg-surface-3">
-          <div className="h-full rounded-full bg-ok" style={{ width: `${percent}%` }} />
+      <div className="hidden w-28 shrink-0 items-center gap-2 sm:flex">
+        <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-surface-3">
+          <div
+            className={cn(
+              'h-full rounded-full transition-[width]',
+              session.needsReviewCount > 0 ? 'bg-warn' : 'bg-ok',
+            )}
+            style={{ width: `${percent}%` }}
+          />
         </div>
-        <span className="w-8 text-right text-[11px] tabular-nums text-ink-3">{percent}%</span>
+        <span className="w-9 text-right text-[11.5px] font-medium tabular-nums text-ink-3">
+          {percent}%
+        </span>
       </div>
 
-      <button
-        type="button"
-        onClick={onSelect}
-        aria-pressed={selected}
-        aria-label={`Xem nhanh ${session.title}`}
-        className="relative z-10 hidden h-7 shrink-0 items-center rounded-md border border-line-strong bg-white px-2 text-[11.5px] font-medium text-ink hover:bg-surface-2 sm:inline-flex"
-      >
-        {selected ? 'Đang xem' : 'Xem nhanh'}
-      </button>
-    </div>
+      <ArrowRight
+        aria-hidden
+        className="size-4 shrink-0 text-ink-4 transition-transform group-hover:translate-x-0.5 group-hover:text-accent"
+      />
+    </Link>
   );
 }
 
 export function GradingSessionList() {
   const { user, ready, openDialog } = useAuth();
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [releases, setReleases] = useState<ReleaseSummary[]>([]);
+  const [focusedId, setFocusedId] = useState<string | null>(null);
+  const [filter, setFilter] = useState<FilterKind>('all');
+  const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
@@ -118,10 +141,16 @@ export function GradingSessionList() {
     setLoading(true);
     setError('');
     try {
-      const data = await gradingApi.get<{ sessions: SessionSummary[] }>('/api/grading/sessions');
-      setSessions(data.sessions);
+      const [sessionData, releaseRes] = await Promise.all([
+        gradingApi.get<{ sessions: SessionSummary[] }>('/api/grading/sessions'),
+        fetch(basePath('/api/exam-releases'), { cache: 'no-store' })
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
+      ]);
+      setSessions(sessionData.sessions);
+      setReleases(Array.isArray(releaseRes?.releases) ? (releaseRes.releases as ReleaseSummary[]) : []);
     } catch (err) {
-      setError(err instanceof GradingApiError ? err.message : 'Không tải được danh sách.');
+      setError(err instanceof GradingApiError ? err.message : 'Không tải được danh sách đợt chấm.');
     } finally {
       setLoading(false);
     }
@@ -136,11 +165,52 @@ export function GradingSessionList() {
     void load();
   }, [ready, user, load]);
 
-  const selected = sessions.find((s) => s.id === selectedId) ?? null;
   const pending = useMemo(
     () => sessions.reduce((sum, s) => sum + s.needsReviewCount, 0),
     [sessions],
   );
+  const needsReviewSessionsCount = useMemo(
+    () => sessions.filter((s) => s.needsReviewCount > 0).length,
+    [sessions],
+  );
+  const activeCount = useMemo(
+    () => sessions.filter((s) => s.status === 'active').length,
+    [sessions],
+  );
+  const finalizedCount = useMemo(
+    () => sessions.filter((s) => s.status === 'finalized').length,
+    [sessions],
+  );
+
+  const term = query.trim().toLocaleLowerCase('vi');
+
+  const filteredSessions = useMemo(() => {
+    return sessions.filter((s) => {
+      if (filter === 'needs-review' && s.needsReviewCount === 0) return false;
+      if (filter === 'active' && s.status !== 'active') return false;
+      if (filter === 'finalized' && s.status !== 'finalized') return false;
+      if (term) {
+        const hay = `${s.title} ${s.className ?? ''}`.toLocaleLowerCase('vi');
+        if (!hay.includes(term)) return false;
+      }
+      return true;
+    });
+  }, [sessions, filter, term]);
+
+  const filteredReleases = useMemo(() => {
+    return releases.filter((r) => {
+      if (!term) return true;
+      return `${r.title} ${r.className ?? ''}`.toLocaleLowerCase('vi').includes(term);
+    });
+  }, [releases, term]);
+
+  const focusedSession = useMemo(() => {
+    if (focusedId) {
+      const hit = sessions.find((s) => s.id === focusedId);
+      if (hit) return hit;
+    }
+    return sessions.find((s) => s.needsReviewCount > 0) ?? sessions[0] ?? null;
+  }, [sessions, focusedId]);
 
   if (!ready) {
     return (
@@ -173,17 +243,22 @@ export function GradingSessionList() {
 
   const aside = (
     <div className="space-y-3 p-3">
-      {selected ? (
-        <section className="rounded-md border border-line bg-white p-3.5">
-          <p className="text-[11px] font-semibold tracking-[0.1em] text-ink-4 uppercase">Đợt chấm</p>
-          <p className="mt-1.5 text-[13.5px] leading-snug font-semibold text-ink">{selected.title}</p>
+      {focusedSession ? (
+        <section className="rounded-md border border-line bg-surface p-3.5">
+          <p className="text-[11px] font-semibold tracking-[0.1em] text-ink-4 uppercase">
+            Đợt đang chọn
+          </p>
+          <p className="mt-1.5 text-[13.5px] leading-snug font-semibold text-ink">
+            {focusedSession.title}
+          </p>
           <dl className="mt-3 space-y-1.5">
             {[
-              ['Đã nhận', `${selected.submissionCount} bài`],
-              ['Cần duyệt', `${selected.needsReviewCount} bài`],
-              ['Đã duyệt', `${selected.confirmedCount} bài`],
-              ['Thang điểm', `${selected.totalPoints} điểm`],
-              ['Trạng thái', selected.status === 'finalized' ? 'Đã chốt' : 'Đang làm'],
+              ['Lớp học', focusedSession.className || 'Chưa gán lớp'],
+              ['Đã nhận', `${focusedSession.submissionCount} bài`],
+              ['Cần duyệt', `${focusedSession.needsReviewCount} bài`],
+              ['Đã duyệt', `${focusedSession.confirmedCount} bài`],
+              ['Thang điểm', `${focusedSession.totalPoints} điểm`],
+              ['Trạng thái', focusedSession.status === 'finalized' ? 'Đã chốt' : 'Đang chấm'],
             ].map(([label, value]) => (
               <div key={label} className="flex items-baseline justify-between gap-3">
                 <dt className="text-[12px] text-ink-3">{label}</dt>
@@ -192,34 +267,36 @@ export function GradingSessionList() {
             ))}
           </dl>
           <Link
-            href={`/grading/${selected.id}`}
-            className="mt-3.5 flex h-8 items-center justify-center rounded-md bg-accent text-[12.5px] font-semibold text-white transition-colors hover:bg-accent-hover"
+            href={`/grading/${focusedSession.id}`}
+            className="mt-3.5 flex h-8 items-center justify-center gap-1.5 rounded-md bg-accent text-[12.5px] font-semibold text-white transition-colors hover:bg-accent-hover"
           >
-            Mở bàn làm việc
+            {focusedSession.needsReviewCount > 0 ? 'Mở & duyệt điểm' : 'Mở bàn chấm bài'}
+            <ArrowRight className="size-3.5" aria-hidden />
           </Link>
         </section>
-      ) : (
-        <section className="rounded-md border border-dashed border-line-strong bg-white p-4 text-center">
-          <ClipboardCheck className="mx-auto size-5 text-ink-4" aria-hidden />
-          <p className="mt-2 text-[13px] font-medium text-ink">Chưa chọn đợt nào</p>
-          <p className="mt-1 text-[12px] leading-relaxed text-ink-3">
-            Bấm vào một đợt để xem nhanh tiến độ trước khi mở bàn làm việc.
-          </p>
-        </section>
-      )}
+      ) : null}
 
-      <section className="rounded-md border border-line bg-white p-3.5">
-        <p className="text-[11px] font-semibold tracking-[0.1em] text-ink-4 uppercase">Cần xử lý</p>
-        <p className="mt-1.5 text-[20px] leading-none font-semibold text-ink">{pending}</p>
-        <p className="mt-1 text-[12px] text-ink-3">bài chờ duyệt trên tất cả các đợt</p>
-      </section>
-
-      <section className="rounded-md border border-line bg-white p-3.5">
+      <section className="rounded-md border border-line bg-surface p-3.5">
         <p className="flex items-center gap-1.5 text-[11px] font-semibold tracking-[0.1em] text-ink-4 uppercase">
-          <Smartphone className="size-3.5" aria-hidden /> Quét bằng điện thoại
+          <Layers className="size-3.5 text-accent" aria-hidden /> Đề trộn nhiều mã
         </p>
         <p className="mt-1.5 text-[12px] leading-relaxed text-ink-3">
-          Mở một đợt chấm rồi chọn “Quét bằng điện thoại” để ghép máy — không cần cài ứng dụng.
+          Nếu lớp thi nhiều mã đề (101, 102…) kèm phiếu OMR, quét tập trung tại mục Bộ mã đề để tự chia bài theo QR.
+        </p>
+        <Link
+          href="/exam-releases"
+          className="mt-2.5 inline-flex items-center gap-1 text-[12px] font-medium text-accent hover:underline"
+        >
+          Mở Bộ mã đề ({releases.length}) →
+        </Link>
+      </section>
+
+      <section className="rounded-md border border-line bg-surface p-3.5">
+        <p className="flex items-center gap-1.5 text-[11px] font-semibold tracking-[0.1em] text-ink-4 uppercase">
+          <Smartphone className="size-3.5 text-ink-3" aria-hidden /> Quét bằng điện thoại
+        </p>
+        <p className="mt-1.5 text-[12px] leading-relaxed text-ink-3">
+          Trong từng đợt chấm, bấm “Quét bằng điện thoại” để quét QR ghép máy tức thì mà không cần cài ứng dụng.
         </p>
       </section>
     </div>
@@ -227,17 +304,20 @@ export function GradingSessionList() {
 
   return (
     <AppFrame aside={aside} asideTitle="Chi tiết đợt chấm" asideIcon={<ClipboardCheck className="size-4" />}>
-      <ShellHeader title="Chấm bài" subtitle={`${sessions.length} đợt chấm`} />
+      <ShellHeader
+        title="Chấm bài"
+        subtitle={`${sessions.length} đợt chấm${releases.length ? ` · ${releases.length} bộ mã đề` : ''}`}
+      />
 
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto w-full max-w-4xl px-6 py-8">
-          <div className="flex items-start justify-between gap-4">
+        <div className="mx-auto w-full max-w-5xl px-6 py-7">
+          <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
-              <h1 className="text-[26px] leading-tight font-semibold tracking-tight text-ink">
+              <h1 className="text-[24px] leading-tight font-semibold tracking-tight text-ink">
                 Chấm bài thi
               </h1>
-              <p className="mt-1.5 text-[13px] text-ink-3">
-                Mỗi đợt chấm là một đề, một lớp và một thang điểm đã chốt.
+              <p className="mt-1 text-[13px] text-ink-3">
+                Quản lý đợt chấm đơn lẻ và bộ mã đề OMR nhiều mã theo từng lớp.
               </p>
             </div>
             <div className="flex shrink-0 items-center gap-2">
@@ -253,8 +333,73 @@ export function GradingSessionList() {
             </div>
           </div>
 
+          {/* KPI Strip */}
+          {!loading && (sessions.length > 0 || releases.length > 0) ? (
+            <div className="mt-5 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+              <button
+                type="button"
+                onClick={() => setFilter('active')}
+                className={cn(
+                  'rounded-lg border px-3.5 py-2.5 text-left transition-colors',
+                  filter === 'active'
+                    ? 'border-accent bg-accent-soft'
+                    : 'border-line bg-surface hover:border-line-strong',
+                )}
+              >
+                <p className="text-[11.5px] text-ink-3">Đợt đang chấm</p>
+                <p className="mt-0.5 text-xl font-semibold tabular-nums text-ink">{activeCount}</p>
+              </button>
+              <button
+                type="button"
+                onClick={() => setFilter('needs-review')}
+                className={cn(
+                  'rounded-lg border px-3.5 py-2.5 text-left transition-colors',
+                  filter === 'needs-review'
+                    ? 'border-accent bg-accent-soft'
+                    : 'border-line bg-surface hover:border-line-strong',
+                )}
+              >
+                <p className="text-[11.5px] text-ink-3">Bài chờ duyệt</p>
+                <p
+                  className={cn(
+                    'mt-0.5 text-xl font-semibold tabular-nums',
+                    pending > 0 ? 'text-warn' : 'text-ink',
+                  )}
+                >
+                  {pending}
+                </p>
+              </button>
+              <button
+                type="button"
+                onClick={() => setFilter('finalized')}
+                className={cn(
+                  'rounded-lg border px-3.5 py-2.5 text-left transition-colors',
+                  filter === 'finalized'
+                    ? 'border-accent bg-accent-soft'
+                    : 'border-line bg-surface hover:border-line-strong',
+                )}
+              >
+                <p className="text-[11.5px] text-ink-3">Đợt đã chốt</p>
+                <p className="mt-0.5 text-xl font-semibold tabular-nums text-ok">{finalizedCount}</p>
+              </button>
+              <button
+                type="button"
+                onClick={() => setFilter('releases')}
+                className={cn(
+                  'rounded-lg border px-3.5 py-2.5 text-left transition-colors',
+                  filter === 'releases'
+                    ? 'border-accent bg-accent-soft'
+                    : 'border-line bg-surface hover:border-line-strong',
+                )}
+              >
+                <p className="text-[11.5px] text-ink-3">Bộ mã đề OMR</p>
+                <p className="mt-0.5 text-xl font-semibold tabular-nums text-ink">{releases.length}</p>
+              </button>
+            </div>
+          ) : null}
+
           {error ? (
-            <div className="mt-6 rounded-md border border-warn-line bg-warn-soft px-3 py-2 text-[12.5px] text-warn">
+            <div className="mt-5 rounded-md border border-warn-line bg-warn-soft px-3 py-2 text-[12.5px] text-warn">
               {error}
             </div>
           ) : null}
@@ -263,18 +408,18 @@ export function GradingSessionList() {
             <div className="mt-16 flex justify-center">
               <Loader2 className="size-5 animate-spin text-ink-4" />
             </div>
-          ) : sessions.length === 0 ? (
-            <div className="mt-8 rounded-lg border border-dashed border-line-strong bg-surface-2 px-6 py-12 text-center">
+          ) : sessions.length === 0 && releases.length === 0 ? (
+            <div className="mt-8 rounded-lg border border-dashed border-line-strong bg-surface p-10 text-center">
               <ClipboardCheck className="mx-auto size-8 text-ink-4" />
               <h2 className="mt-3 text-[15px] font-semibold text-ink">Chưa có đợt chấm nào</h2>
               <p className="mx-auto mt-1.5 max-w-md text-[12.5px] leading-relaxed text-ink-3">
-                Tạo đợt chấm để chọn đề, xác nhận thang điểm rồi nhận bài từ điện thoại.
+                Chọn một đề thi đã soạn hoặc tải ảnh đề giấy lên để xác nhận thang điểm và bắt đầu nhận bài.
               </p>
               <ol className="mx-auto mt-5 max-w-sm space-y-1.5 text-left text-[12.5px] text-ink-2">
-                <li>1. Chọn đề đã có bảng đáp án</li>
-                <li>2. Xác nhận thang điểm từng câu</li>
-                <li>3. Chụp bài làm bằng điện thoại</li>
-                <li>4. Duyệt bài máy chưa chắc, rồi xuất điểm</li>
+                <li>1. Chọn đề có sẵn hoặc nhập đề bên ngoài</li>
+                <li>2. Đối chiếu bảng đáp án &amp; thang điểm</li>
+                <li>3. Gắn danh sách lớp và quét bài bằng điện thoại</li>
+                <li>4. Duyệt nhanh các ô máy chưa chắc và xuất điểm CSV</li>
               </ol>
               <Link href="/grading/new">
                 <Button variant="blue" className="mt-6">
@@ -284,16 +429,104 @@ export function GradingSessionList() {
               </Link>
             </div>
           ) : (
-            <div className="mt-4 divide-y divide-line overflow-hidden rounded-md border border-line bg-white">
-              {sessions.map((session) => (
-                <SessionRow
-                  key={session.id}
-                  session={session}
-                  selected={session.id === selectedId}
-                  onSelect={() => setSelectedId(session.id === selectedId ? null : session.id)}
-                />
-              ))}
-            </div>
+            <>
+              {/* Filter Pills + Search */}
+              <div className="mt-5 flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex flex-wrap items-center gap-1 rounded-md border border-line bg-surface p-1">
+                  {(
+                    [
+                      ['all', `Tất cả (${sessions.length})`],
+                      ['needs-review', `Cần duyệt (${needsReviewSessionsCount})`],
+                      ['active', `Đang chấm (${activeCount})`],
+                      ['finalized', `Đã chốt (${finalizedCount})`],
+                      ['releases', `Bộ mã đề (${releases.length})`],
+                    ] as Array<[FilterKind, string]>
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setFilter(id)}
+                      className={cn(
+                        'rounded-sm px-2.5 py-1 text-[12px] font-medium transition-colors',
+                        filter === id
+                          ? 'bg-accent text-white'
+                          : 'text-ink-3 hover:bg-surface-2 hover:text-ink',
+                      )}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex h-8.5 w-full items-center gap-2 rounded-md border border-line bg-surface px-2.5 sm:w-64">
+                  <Search className="size-3.5 shrink-0 text-ink-4" aria-hidden />
+                  <input
+                    type="search"
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    placeholder="Tìm tên đề, lớp…"
+                    aria-label="Tìm đợt chấm"
+                    className="min-w-0 flex-1 bg-transparent text-[12.5px] text-ink outline-none placeholder:text-ink-4"
+                  />
+                </div>
+              </div>
+
+              {filter === 'releases' ? (
+                filteredReleases.length === 0 ? (
+                  <div className="mt-4 rounded-lg border border-dashed border-line-strong bg-surface p-8 text-center text-[13px] text-ink-3">
+                    Chưa có bộ mã đề nào khớp bộ lọc. Mở một đề trong{' '}
+                    <Link href="/my-exams" className="font-medium text-accent underline">
+                      Đề thi của tôi
+                    </Link>{' '}
+                    và bấm <b>Xuất đề</b> để trộn mã đề &amp; in phiếu OMR.
+                  </div>
+                ) : (
+                  <div className="mt-3 divide-y divide-line overflow-hidden rounded-lg border border-line bg-surface">
+                    {filteredReleases.map((rel) => (
+                      <Link
+                        key={rel.id}
+                        href={`/exam-releases/${rel.id}`}
+                        className="group flex items-center justify-between gap-3 px-4 py-3 transition-colors hover:bg-surface-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="truncate text-[14px] font-semibold text-ink group-hover:text-accent">
+                              {rel.title}
+                            </span>
+                            <span className="shrink-0 rounded-sm bg-accent-soft px-1.5 py-0.5 text-[11px] font-medium text-accent">
+                              {rel.variantCount} mã đề
+                            </span>
+                          </div>
+                          <p className="mt-0.5 text-[12px] text-ink-3">
+                            {rel.className ? `Lớp ${rel.className} · ` : ''}
+                            Chốt {new Date(rel.createdAt).toLocaleString('vi-VN')}
+                          </p>
+                        </div>
+                        <span className="inline-flex shrink-0 items-center gap-1 text-[12px] font-medium text-accent">
+                          Quét &amp; bảng điểm
+                          <ArrowRight className="size-3.5" />
+                        </span>
+                      </Link>
+                    ))}
+                  </div>
+                )
+              ) : filteredSessions.length === 0 ? (
+                <div className="mt-4 rounded-lg border border-dashed border-line-strong bg-surface p-8 text-center text-[13px] text-ink-3">
+                  Không có đợt chấm nào trong mục này.
+                </div>
+              ) : (
+                <div className="mt-3 divide-y divide-line overflow-hidden rounded-lg border border-line bg-surface">
+                  {filteredSessions.map((session) => (
+                    <SessionRow
+                      key={session.id}
+                      session={session}
+                      focused={focusedSession?.id === session.id}
+                      onFocusSession={() => setFocusedId(session.id)}
+                    />
+                  ))}
+                </div>
+              )}
+            </>
           )}
         </div>
       </div>

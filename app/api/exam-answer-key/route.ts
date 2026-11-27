@@ -8,6 +8,7 @@
  * `codes` always has at least one entry so callers can read `codes[0]`.
  */
 import { NextRequest, NextResponse } from 'next/server';
+import { parseFragment, type DefaultTreeAdapterMap } from 'parse5';
 import { complete, providerKind } from '@/lib/server/model';
 import { errorBody, newRequestId } from '@/lib/server/chat-exam-types';
 import { requireUser } from '@/lib/server/auth';
@@ -35,9 +36,10 @@ Nhận một đề thi và trả về đáp án cho tất cả 4 dạng câu h�
 3. "short": Trắc nghiệm trả lời ngắn. "answer" là giá trị số/chuỗi ngắn gọn (dùng dấu phẩy thập phân, tối đa 4 ký tự nếu theo phiếu THPT 2025, ví dụ "-2,5" hoặc "1250").
 4. "essay": Tự luận (hoặc Bài n.). "answer" là kết quả cuối, kèm mảng "steps": [{"text":"...","points":"..."}] sao cho tổng điểm các bước đúng bằng "points" (nếu đề nêu điểm).
 
-Quy tắc đánh số:
-- "label" giữ nguyên nhãn câu trong đề (ví dụ "Câu 1"). Nếu đề chia nhiều PHẦN mà mỗi phần đánh lại từ Câu 1, thêm "sectionNo" (1, 2, 3...) và "displayNo" (số câu trong phần đó).
-- Điểm dùng dấu phẩy thập phân kiểu Việt Nam (0,25 / 0,5 / 1,0 / 2,0). Chỉ ghi "points" khi đề nêu rõ hoặc theo chuẩn phần thi; không bịa đặt.
+Quy tắc đánh số & thang điểm:
+- "label" giữ nguyên nhãn câu trong đề (ví dụ "Câu 1"). Nếu đề chia nhiều PHẦN mà mỗi phần đánh lại từ Câu 1, BẮT BUỘC thêm "sectionNo" (1, 2, 3...) và "displayNo" (số câu trong phần đó).
+- LUÔN LUÔN điền "points" cho MỌI câu bằng dấu phẩy thập phân kiểu Việt Nam (0,25 / 0,5 / 1,0 / 1,5 / 2,0): nếu từng câu không ghi điểm riêng nhưng tiêu đề PHẦN có tổng điểm (ví dụ "PHẦN I ... (3,0 điểm)" gồm 6 câu -> mỗi câu "0,5"), hãy chia đều tổng điểm phần đó; nếu cả đề không ghi điểm thì phân bổ hợp lý sao cho tổng toàn đề bằng 10,0 điểm.
+- Với câu "essay", tổng điểm các phần tử trong "steps" PHẢI bằng đúng "points" của câu đó.
 
 Chỉ trả JSON một dòng:
 {"questions":[{"type":"mc","label":"Câu 1","answer":"B","points":"0,25","sectionNo":1,"displayNo":1},{"type":"tf","label":"Câu 1","answer":"ĐSĐS","points":"1,0","sectionNo":2,"displayNo":1},{"type":"short","label":"Câu 1","answer":"12,5","points":"0,5","sectionNo":3,"displayNo":1},{"type":"essay","label":"Câu 1","answer":"$x=2$","points":"2,0","sectionNo":4,"displayNo":1,"steps":[{"text":"Biến đổi đúng","points":"2,0"}]}]}
@@ -53,6 +55,31 @@ function stripTags(html: string): string {
     .replace(/&nbsp;/gi, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+type AstNode = DefaultTreeAdapterMap['node'];
+
+function astNodeText(node: AstNode): string {
+  if (node.nodeName === '#text') return (node as DefaultTreeAdapterMap['textNode']).value;
+  if ('childNodes' in node && Array.isArray(node.childNodes)) {
+    return node.childNodes.map(astNodeText).join('');
+  }
+  return '';
+}
+
+/** Counts real top-level question blocks (`Câu N.` / `Bài N.`), ignoring inline mentions in instructions. */
+function countTopLevelQuestions(content: string): number {
+  const ast = parseFragment(content);
+  let count = 0;
+  for (const node of ast.childNodes) {
+    if (!('tagName' in node)) continue;
+    if (!/^(p|h[1-6]|div)$/.test(node.tagName)) continue;
+    const plain = astNodeText(node).replace(/\s+/g, ' ').trim();
+    if (/^(?:Câu|Bài)\s+\d+(?:\s*\([^)]*\))?\s*[.:)]/iu.test(plain)) {
+      count += 1;
+    }
+  }
+  return count;
 }
 
 function buildOfflineDraftKey(content: string): Question[] {
@@ -85,15 +112,17 @@ function buildOfflineDraftKey(content: string): Question[] {
     if (kind === 'tf') {
       out.push({ type: 'tf', label: `Câu ${displayNo}`, answer: 'ĐSĐS', points: pts ?? '1,0', ...meta });
     } else if (kind === 'mc') {
-      out.push({ type: 'mc', label: `Câu ${displayNo}`, answer: 'A', ...(pts ? { points: pts } : {}), ...meta });
+      out.push({ type: 'mc', label: `Câu ${displayNo}`, answer: 'A', points: pts ?? '0,5', ...meta });
     } else if (kind === 'short') {
       out.push({ type: 'short', label: `Câu ${displayNo}`, answer: '0', points: pts ?? '0,5', ...meta });
     } else {
+      const essayPts = pts ?? '1,5';
       out.push({
         type: 'essay',
         label: `Câu ${displayNo}`,
         answer: 'Xem hướng dẫn chấm',
-        ...(pts ? { points: pts, steps: [{ text: 'Trình bày đúng phương pháp và kết quả', points: pts }] } : { steps: [{ text: 'Trình bày đúng phương pháp và kết quả' }] }),
+        points: essayPts,
+        steps: [{ text: 'Trình bày đúng phương pháp và kết quả', points: essayPts }],
         ...meta,
       });
     }
@@ -143,8 +172,10 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const { text } = await complete({
+    const { text, model } = await complete({
       maxTokens: 6000,
+      reasoning: 'fast',
+      json: true,
       messages: [
         { role: 'system', content: SYSTEM },
         {
@@ -156,17 +187,35 @@ export async function POST(req: NextRequest) {
 
     const questions = parseQuestions(text);
     if (!questions.length) throw new Error('AI chưa trả về đáp án đầy đủ, hợp lệ. Hãy thử lại hoặc nhập thủ công.');
-    const sourceMarkers = [...stripTags(content).matchAll(/\b(?:Câu|Bài)\s+(\d+)(?:\s*\([^)]*\))?\s*[.:)]/giu)].map((m) => Number(m[1]));
+    const expectedCount = countTopLevelQuestions(content);
     const keys = questions.map((q, idx) => `${q.sectionNo ?? 0}:${q.displayNo ?? (/(\d+)/.exec(q.label)?.[1] ?? idx + 1)}`);
-    if (new Set(keys).size !== keys.length || questions.length < sourceMarkers.length) {
+    if (new Set(keys).size !== keys.length || (expectedCount > 0 && questions.length < expectedCount)) {
       throw new Error('Đáp án AI bị thiếu hoặc trùng số câu. Chưa sử dụng kết quả này; hãy kiểm tra đề hoặc nhập thủ công.');
     }
+    // Ensure every question has explicit points so OMR & rubric builders can grade immediately.
+    const ensured = questions.map((q): Question => {
+      if (q.points && (parsePoints(q.points) ?? 0) > 0) {
+        if (q.type === 'essay' && (!q.steps?.length || q.steps.some((s) => !s.points))) {
+          return { ...q, steps: [{ text: q.steps?.[0]?.text || 'Trình bày đúng phương pháp và kết quả', points: q.points }] };
+        }
+        return q;
+      }
+      const fallbackPts = q.type === 'tf' ? '1,0' : q.type === 'essay' ? '1,5' : '0,5';
+      if (q.type === 'essay') {
+        return {
+          ...q,
+          points: fallbackPts,
+          steps: [{ text: q.steps?.[0]?.text || 'Trình bày đúng phương pháp và kết quả', points: fallbackPts }],
+        };
+      }
+      return { ...q, points: fallbackPts };
+    });
     return NextResponse.json({
       version: ANSWER_KEY_VERSION,
       sourceContentHash: examContentHash(content),
       warnings: ['Bản nháp AI: đối chiếu đủ câu, đáp án và điểm trước khi xác nhận.'],
-      codes: [{ code: '', questions }],
-      model: undefined,
+      codes: [{ code: '', questions: ensured }],
+      model,
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Không tạo được đáp án.';
@@ -203,7 +252,7 @@ function parseQuestions(text: string): Question[] {
             displayNo?: unknown;
           };
           if (typeof q.label !== 'string') return null;
-          const label = q.label.trim();
+          const label = q.label.trim().replace(/[.:)]+$/, '').trim();
           if (!/^(?:(?:Câu|Bài)\s*)?\d+$/i.test(label)) return null;
           if (q.steps != null && !Array.isArray(q.steps)) return null;
           if (q.points != null && (parsePoints(q.points) ?? 0) <= 0) return null;

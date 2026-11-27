@@ -51,6 +51,7 @@ type DocsState = {
   remove: (id: string) => void;
   duplicate: (id: string) => string | null;
   openNew: () => void;
+  refresh: () => Promise<void>;
   saveStatus: 'local' | 'loading' | 'saving' | 'saved' | 'error';
 };
 
@@ -128,6 +129,7 @@ export function DocsProvider({ children }: { children: React.ReactNode }) {
   const { user, ready: authReady } = useAuth();
   const router = useRouter();
   const owner = user?.id ?? 'guest';
+  const isSignedIn = Boolean(user);
   const sync = useRef({ owner: '', revision: 0, saved: '', pending: '', saving: false, enabled: false });
 
   useEffect(() => {
@@ -150,9 +152,9 @@ export function DocsProvider({ children }: { children: React.ReactNode }) {
         try {
           const legacyRaw = localStorage.getItem(STORAGE_KEY);
           legacyDocs = legacyRaw ? validateDocuments(JSON.parse(legacyRaw), { strictStructure: false }) : [];
-          if (!cancelled && user && !localStorage.getItem(`sdt.docs.import-dismissed.${owner}`)) setLegacy(legacyDocs);
+          if (!cancelled && isSignedIn && !localStorage.getItem(`sdt.docs.import-dismissed.${owner}`)) setLegacy(legacyDocs);
         } catch { /* Keep the original storage untouched for manual recovery. */ }
-        if (!user) {
+        if (!isSignedIn) {
           // Guests can view and keep local edits in guest storage without polluting legacy import state.
           let examples = [sampleExamDoc(), sampleKeyDoc(), seedDoc()];
           try {
@@ -195,18 +197,18 @@ export function DocsProvider({ children }: { children: React.ReactNode }) {
       }
     })();
     return () => { cancelled = true; state.enabled = false; };
-  }, [authReady, owner, user]);
+  }, [authReady, owner, isSignedIn]);
 
   useEffect(() => {
-    if (!ready || loadedOwner !== owner || user) return;
+    if (!ready || loadedOwner !== owner || isSignedIn) return;
     try {
       localStorage.setItem(GUEST_STORAGE_KEY, JSON.stringify(docs));
     } catch { /* ignore guest quota limits */ }
-  }, [docs, loadedOwner, owner, ready, user]);
+  }, [docs, loadedOwner, owner, ready, isSignedIn]);
 
   useEffect(() => {
     const state = sync.current;
-    if (!ready || loadedOwner !== owner || !user || !state.saved) return;
+    if (!ready || loadedOwner !== owner || !isSignedIn || !state.saved) return;
     if (recovery) return; // Preserve the conflicting backup until the user explicitly resolves it.
     const serialized = JSON.stringify(docs);
     state.pending = serialized;
@@ -242,7 +244,7 @@ export function DocsProvider({ children }: { children: React.ReactNode }) {
       } finally { state.saving = false; }
     }, 500);
     return () => clearTimeout(timer);
-  }, [docs, loadedOwner, owner, ready, user, recovery]);
+  }, [docs, loadedOwner, owner, ready, isSignedIn, recovery]);
 
   const create = useCallback((partial: Partial<ExamDoc> = {}) => {
     const id = crypto.randomUUID();
@@ -251,7 +253,7 @@ export function DocsProvider({ children }: { children: React.ReactNode }) {
       id,
       title: 'Đề thi mới',
       content: '',
-      subject: 'toan',
+      subject: '',
       grade: null,
       createdAt: now,
       updatedAt: now,
@@ -292,10 +294,30 @@ export function DocsProvider({ children }: { children: React.ReactNode }) {
     router.push(`/doc/${id}`);
   }, [create, router, user]);
 
+  const refresh = useCallback(async () => {
+    if (!isSignedIn) return;
+    const res = await fetch(basePath('/api/documents'), { cache: 'no-store' });
+    if (!res.ok) return;
+    const data = await res.json();
+    const next = validateDocuments(data.documents, { strictStructure: false });
+    sync.current.revision = data.revision;
+    sync.current.saved = JSON.stringify(next);
+    sync.current.pending = sync.current.saved;
+    sync.current.enabled = true;
+    try {
+      localStorage.setItem(
+        `sdt.docs.account.${owner}`,
+        JSON.stringify({ revision: data.revision, documents: next, dirty: false }),
+      );
+    } catch { /* ignore storage quota */ }
+    setDocs(next);
+    setSaveStatus('saved');
+  }, [isSignedIn, owner]);
+
   const accountReady = ready && loadedOwner === owner;
   const value = useMemo<DocsState>(
-    () => ({ docs: accountReady ? docs : [], ready: accountReady, create, update, remove, duplicate, openNew, saveStatus }),
-    [accountReady, docs, create, update, remove, duplicate, openNew, saveStatus],
+    () => ({ docs: accountReady ? docs : [], ready: accountReady, create, update, remove, duplicate, openNew, refresh, saveStatus }),
+    [accountReady, docs, create, update, remove, duplicate, openNew, refresh, saveStatus],
   );
 
   function backupLibrary() {

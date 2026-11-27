@@ -30,8 +30,8 @@ test('commercial teacher loop: classes, 4-part sample exam, release gradebook & 
 
   // 2. Copy the flagship 4-part THPT 2025 Toán 12 sample exam into editor
   await page.goto('/exams');
-  await expect(page.getByText(/Đề thi thử TN THPT 2025 môn Toán 12/)).toBeVisible();
-  await page.getByRole('link', { name: /Đề thi thử TN THPT 2025 môn Toán 12/ }).click();
+  await expect(page.getByText(/Toán 12.*TN THPT 2025/)).toBeVisible();
+  await page.getByRole('link', { name: /Toán 12.*TN THPT 2025/ }).click();
   await page.getByRole('button', { name: /Sao về trình soạn/ }).click();
   await expect(page).toHaveURL(/\/doc\/[^/]+$/);
   await expect(page.getByText('Đã lưu vào tài khoản')).toBeVisible({ timeout: 10_000 });

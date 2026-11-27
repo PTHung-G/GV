@@ -896,7 +896,7 @@ export async function assembleExamFromBank(
   const examDoc: ExamDoc = {
     id: docId,
     title,
-    subject: input.subject?.trim() || 'toan',
+    subject: input.subject?.trim() || '',
     grade,
     content: examContent,
     createdAt: now,
@@ -918,4 +918,267 @@ export async function assembleExamFromBank(
 
   await createDocumentPair(ownerId, [examDoc, keyDoc]);
   return { docId, keyDocId, questionCount: selected.length };
+}
+
+function extractNodeText(node: unknown): string {
+  if (!node || typeof node !== 'object') return '';
+  const n = node as { nodeName?: string; value?: string; childNodes?: unknown[] };
+  if (n.nodeName === '#text') return n.value ?? '';
+  if (n.nodeName === 'svg' || n.nodeName === 'style' || n.nodeName === 'script') return '';
+  if (!Array.isArray(n.childNodes)) return '';
+  return n.childNodes.map(extractNodeText).join(' ');
+}
+
+function hasAttr(node: unknown, name: string): boolean {
+  if (!node || typeof node !== 'object') return false;
+  const attrs = (node as { attrs?: Array<{ name: string; value: string }> }).attrs;
+  return Array.isArray(attrs) && attrs.some((a) => a.name === name);
+}
+
+function extractAutoSyncBlocksAndCandidates(rawHtml: string): {
+  blocks: SourceBlock[];
+  candidates: BankCandidate[];
+} {
+  const frag = parseFragment(rawHtml, { sourceCodeLocationInfo: true }) as {
+    childNodes?: Array<{
+      nodeName?: string;
+      tagName?: string;
+      attrs?: Array<{ name: string; value: string }>;
+      childNodes?: unknown[];
+      sourceCodeLocation?: { startOffset?: number; endOffset?: number };
+    }>;
+  };
+  const blocks: SourceBlock[] = [];
+  const candidates: BankCandidate[] = [];
+
+  let current: { label: string; bodyBlockIds: number[] } | null = null;
+  let stoppedForKey = false;
+
+  for (const node of frag.childNodes ?? []) {
+    if (!node.tagName) continue;
+    const loc = node.sourceCodeLocation;
+    if (typeof loc?.startOffset !== 'number' || typeof loc?.endOffset !== 'number') continue;
+    if (loc.endOffset <= loc.startOffset) continue;
+
+    const html = rawHtml.slice(loc.startOffset, loc.endOffset);
+    const text = extractNodeText(node).replace(/\s+/g, ' ').trim();
+    const blockIdx = blocks.length;
+    blocks.push({ start: loc.startOffset, end: loc.endOffset, html, text });
+
+    if (stoppedForKey) continue;
+
+    const tag = node.tagName.toLowerCase();
+    const isKeyHeading = /^(?:đáp án|hướng dẫn chấm|biểu điểm|barem)\b/i.test(text);
+    if (isKeyHeading && (tag === 'h1' || tag === 'h2' || tag === 'h3' || text.length < 80)) {
+      if (current) {
+        candidates.push({
+          id: `auto-${candidates.length + 1}`,
+          label: current.label,
+          bodyBlockIds: current.bodyBlockIds,
+          contextBlockIds: [],
+        });
+        current = null;
+      }
+      stoppedForKey = true;
+      continue;
+    }
+
+    const isEndOrSection =
+      tag === 'h1' ||
+      tag === 'h2' ||
+      tag === 'h3' ||
+      tag === 'hr' ||
+      /^(?:phần\s+[ivx0-9]+|---\s*hết\b|hết\b)/i.test(text);
+
+    const isQuestionUnit = hasAttr(node, 'data-question-unit');
+    const qMatch = !isEndOrSection ? /^(Câu|Bài)\s*(\d+)\s*[.:)\-–]/i.exec(text) : null;
+
+    if (isQuestionUnit) {
+      if (current) {
+        candidates.push({
+          id: `auto-${candidates.length + 1}`,
+          label: current.label,
+          bodyBlockIds: current.bodyBlockIds,
+          contextBlockIds: [],
+        });
+        current = null;
+      }
+      const labelMatch = /^(Câu|Bài)\s*(\d+)/i.exec(text);
+      const label = labelMatch ? `${labelMatch[1]} ${labelMatch[2]}` : `Câu ${candidates.length + 1}`;
+      candidates.push({
+        id: `auto-${candidates.length + 1}`,
+        label,
+        bodyBlockIds: [blockIdx],
+        contextBlockIds: [],
+      });
+      continue;
+    }
+
+    if (qMatch) {
+      if (current) {
+        candidates.push({
+          id: `auto-${candidates.length + 1}`,
+          label: current.label,
+          bodyBlockIds: current.bodyBlockIds,
+          contextBlockIds: [],
+        });
+      }
+      current = {
+        label: `${qMatch[1]} ${qMatch[2]}`,
+        bodyBlockIds: [blockIdx],
+      };
+      continue;
+    }
+
+    if (isEndOrSection) {
+      if (current) {
+        candidates.push({
+          id: `auto-${candidates.length + 1}`,
+          label: current.label,
+          bodyBlockIds: current.bodyBlockIds,
+          contextBlockIds: [],
+        });
+        current = null;
+      }
+      continue;
+    }
+
+    if (current) {
+      current.bodyBlockIds.push(blockIdx);
+    }
+  }
+
+  if (current) {
+    candidates.push({
+      id: `auto-${candidates.length + 1}`,
+      label: current.label,
+      bodyBlockIds: current.bodyBlockIds,
+      contextBlockIds: [],
+    });
+  }
+
+  return { blocks, candidates };
+}
+
+export async function autoSyncExamToBank(
+  ownerId: string,
+  input: {
+    docId: string;
+    title: string;
+    rawHtml: string;
+    answerKeyQuestions?: AnswerKeyQuestion[];
+  },
+): Promise<{ syncedCount: number; skipped: boolean }> {
+  const docId = input.docId.trim().slice(0, 200);
+  const title = (input.title || 'Đề thi').trim().slice(0, 500);
+  const rawHtml = input.rawHtml;
+  if (!docId || !rawHtml.trim() || rawHtml.length > BANK_LIMITS.sourceChars) {
+    return { syncedCount: 0, skipped: true };
+  }
+
+  const { blocks, candidates } = extractAutoSyncBlocksAndCandidates(rawHtml);
+  if (!blocks.length || !candidates.length) {
+    return { syncedCount: 0, skipped: true };
+  }
+
+  const hash = createHash('sha256').update(rawHtml).digest('hex');
+  const operationKey = `autosync:${docId}`.slice(0, 100);
+  const keyQs = input.answerKeyQuestions ?? [];
+
+  const { value } = await mutateBank(ownerId, (bank) => {
+    const existing = bank.sources.find((s) => s.operationKey === operationKey);
+    if (existing && existing.hash === hash && existing.confirmedIds.length > 0) {
+      return { syncedCount: 0, skipped: true };
+    }
+
+    if (existing) {
+      const oldId = existing.id;
+      bank.sources = bank.sources.filter((s) => s.id !== oldId);
+      bank.questions = bank.questions.filter((q) => q.sourceId !== oldId);
+    }
+
+    if (
+      bank.sources.length >= BANK_LIMITS.sources ||
+      bank.questions.length + candidates.length > BANK_LIMITS.questions
+    ) {
+      return { syncedCount: 0, skipped: true };
+    }
+
+    const now = new Date().toISOString();
+    const sourceId = randomUUID();
+    const source: BankSource = {
+      id: sourceId,
+      operationKey,
+      docId,
+      title,
+      rawHtml,
+      hash,
+      blocks,
+      createdAt: now,
+      status: 'complete',
+      candidates,
+      previewVersion: randomUUID(),
+      confirmedIds: candidates.map((c) => c.id),
+      attempts: 0,
+      extractionMode: 'native',
+      answerKey: keyQs.length ? { content: '', questions: keyQs } : null,
+    };
+    bank.sources.push(source);
+
+    for (let candIdx = 0; candIdx < candidates.length; candIdx += 1) {
+      const c = candidates[candIdx]!;
+      const matchedKey = matchKeyForCandidate(keyQs, c.label, candIdx, candidates.length);
+      let questionType: BankQuestionType | undefined;
+      let answer: string | null = null;
+      let points: number | null = null;
+      let rubric: BankRubricStep[] | null = null;
+
+      if (matchedKey) {
+        const tfParsed =
+          matchedKey.type === 'tf' || (!matchedKey.type && !matchedKey.steps?.length)
+            ? parseTfStatements(matchedKey.statements ?? matchedKey.answer)
+            : null;
+        if (tfParsed) {
+          questionType = 'tf';
+          answer = formatTfStatements(tfParsed);
+        } else if (matchedKey.type === 'short') {
+          questionType = 'short';
+          answer = matchedKey.answer ? String(matchedKey.answer).trim() : null;
+        } else if (matchedKey.type === 'essay' || Boolean(matchedKey.steps?.length)) {
+          questionType = 'essay';
+          answer = matchedKey.answer ? String(matchedKey.answer).trim() : null;
+          if (matchedKey.steps?.length) {
+            rubric = matchedKey.steps.map((s) => ({
+              text: s.text,
+              ...(s.points ? { points: s.points } : {}),
+            }));
+          }
+        } else {
+          questionType = 'mc';
+          answer = matchedKey.answer ? String(matchedKey.answer).trim().toUpperCase() : null;
+        }
+        const parsedPts = parsePoints(matchedKey.points);
+        points = parsedPts !== null ? parsedPts : null;
+      }
+
+      bank.questions.push({
+        id: randomUUID(),
+        sourceId,
+        candidateId: c.id,
+        label: c.label,
+        bodyBlockIds: c.bodyBlockIds,
+        contextBlockIds: c.contextBlockIds,
+        topicId: 'root',
+        createdAt: now,
+        ...(questionType ? { questionType } : {}),
+        answer,
+        rubric,
+        points,
+      });
+    }
+
+    return { syncedCount: candidates.length, skipped: false };
+  });
+
+  return value;
 }

@@ -49,9 +49,17 @@ export function createSseWriter() {
       connection: 'keep-alive',
       'x-accel-buffering': 'no',
     },
-    /** `step` indexes the assistant's own plan, so the UI can tick items off. */
-    progress(stage: string, message: string, step?: number) {
-      frame('progress', step === undefined ? { stage, message } : { stage, message, step });
+    /** `step` indexes the assistant's own plan; `preview` lists live drafted snippets. */
+    progress(stage: string, message: string, step?: number, preview?: string[]) {
+      const payload: Record<string, unknown> = { stage, message };
+      if (step !== undefined) payload.step = step;
+      if (preview && preview.length > 0) payload.preview = preview;
+      frame('progress', payload);
+    },
+    /** Emits a single real-time token chunk immediately without artificial delay. */
+    deltaChunk(text: string, action = 'chat') {
+      if (!text) return;
+      frame('delta', { action, text });
     },
     /** Emits `count` characters at a time, mirroring onDelta's incremental text. */
     async delta(text: string, action = 'chat', chunk = 24, delayMs = 12) {

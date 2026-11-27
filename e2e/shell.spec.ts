@@ -112,6 +112,36 @@ test('every signed-in screen sits inside the shell', async ({ page }) => {
   }
 });
 
+test('centre pane scrolls vertically inside the shell when content overflows', async ({ page }) => {
+  await signIn(page);
+  await page.setViewportSize({ width: 1280, height: 300 });
+  for (const route of ['/hub', '/my-exams']) {
+    await page.goto(route);
+    await expect(page.getByRole('main')).toBeVisible();
+    if (route === '/my-exams') {
+      await expect(page.getByRole('listitem').first()).toBeVisible();
+    }
+    const metrics = await page.evaluate(() => {
+      const main = document.querySelector('main');
+      if (!main) return null;
+      const scroller = Array.from(main.querySelectorAll<HTMLElement>('*')).find((el) => {
+        const oy = getComputedStyle(el).overflowY;
+        return (oy === 'auto' || oy === 'scroll') && el.scrollHeight > el.clientHeight + 20;
+      });
+      if (!scroller) return { found: false, mainHeight: main.getBoundingClientRect().height, moved: 0 };
+      scroller.scrollTop = 160;
+      return {
+        found: true,
+        mainHeight: Math.round(main.getBoundingClientRect().height),
+        moved: scroller.scrollTop,
+      };
+    });
+    expect(metrics?.found, `${route} should have a scrollable container`).toBe(true);
+    expect(metrics!.mainHeight).toBeLessThanOrEqual(301);
+    expect(metrics!.moved).toBeGreaterThan(0);
+  }
+});
+
 test('the mark appears once per page', async ({ page }) => {
   // One logo, in the public header. It used to be repeated in the footer and in
   // the editor header, which is what made the interface feel like a brochure.

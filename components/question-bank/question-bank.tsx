@@ -18,11 +18,13 @@ import {
   FilePlus2,
 } from "lucide-react";
 import { useAuth } from "@/lib/auth-context";
+import { useDocs } from "@/lib/docs-store";
 import { basePath } from "@/lib/api-url";
 import { AppFrame } from "@/components/shell/app-frame";
 import { ShellHeader } from "@/components/shell/app-shell";
 import { Dialog } from "@/components/ui/dialog";
 import { SUBJECTS } from "@/lib/site";
+import { SystemBankExplorer } from "./system-bank-explorer";
 import type {
   BankEnvelope,
   BankNode,
@@ -64,6 +66,7 @@ export function descendantTopicIds(
 export function QuestionBank() {
   const router = useRouter();
   const { user, ready, openDialog } = useAuth();
+  const { refresh: refreshDocs } = useDocs();
   const ownerId = user?.id;
   const currentOwner = useRef(ownerId);
   currentOwner.current = ownerId;
@@ -71,7 +74,14 @@ export function QuestionBank() {
   const [envelope, setEnvelope] = useState<BankEnvelope | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [tab, setTab] = useState<"questions" | "sources">("questions");
+  const [tab, setTab] = useState<"questions" | "sources" | "system">("questions");
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const t = new URLSearchParams(window.location.search).get("tab");
+    if (t === "system" || t === "sources" || t === "questions") {
+      setTab(t);
+    }
+  }, []);
   const [topic, setTopic] = useState("root");
   const [query, setQuery] = useState("");
   const [sourceFilter, setSourceFilter] = useState("");
@@ -81,8 +91,8 @@ export function QuestionBank() {
   const [basket, setBasket] = useState<string[]>([]);
   const [assembleOpen, setAssembleOpen] = useState(false);
   const [assembleTitle, setAssembleTitle] = useState("Đề kiểm tra từ kho câu hỏi");
-  const [assembleSubject, setAssembleSubject] = useState("toan");
-  const [assembleGrade, setAssembleGrade] = useState("9");
+  const [assembleSubject, setAssembleSubject] = useState("");
+  const [assembleGrade, setAssembleGrade] = useState("");
   const [topicDialog, setTopicDialog] = useState<
     | { mode: "create"; parentId: string; label: string }
     | { mode: "rename"; node: BankNode; label: string }
@@ -309,6 +319,7 @@ export function QuestionBank() {
       if (!response.ok || !data.docId) {
         throw new Error(data.error || "Không tạo được đề mới.");
       }
+      await refreshDocs();
       setAssembleOpen(false);
       setBasket([]);
       router.push(`/doc/${data.docId}`);
@@ -517,11 +528,24 @@ export function QuestionBank() {
                   >
                     Nguồn đã lưu · {bank.sources.length}
                   </button>
+                  <button
+                    type="button"
+                    className={`rounded-lg px-4 py-2 text-sm font-medium ${tab === "system" ? "bg-ink text-primary-foreground" : "text-ink-3"}`}
+                    onClick={() => setTab("system")}
+                  >
+                    Kho hệ thống · 15.000+ câu
+                  </button>
                 </div>
                 <p className="text-xs text-ink-3">
-                  Để thêm câu hỏi, mở đề và chọn “Chốt và lưu câu hỏi”.
+                  {tab === "system"
+                    ? "Cây kiến thức 24 môn (Lớp 8–9) kèm chỉ mục đổi câu tức thì không cần AI."
+                    : "Câu hỏi tự động đồng bộ vào kho khi bạn xuất đề hoặc phát hành bộ in."}
                 </p>
               </div>
+              {tab === "system" ? (
+                <SystemBankExplorer />
+              ) : (
+                <>
               {bank.organization.status !== "complete" && (
                 <section className="mb-5 flex flex-wrap items-center gap-3 rounded-lg border border-warn-line bg-warn-soft p-4">
                   <div className="flex-1 text-sm">
@@ -1112,6 +1136,8 @@ export function QuestionBank() {
                   </section>
                 </div>
               )}
+                </>
+              )}
             </>
           )}
         </div>
@@ -1141,26 +1167,27 @@ export function QuestionBank() {
             </label>
             <div className="grid grid-cols-2 gap-3">
               <label className="block">
-                <span className="mb-1 block text-xs font-medium text-ink-2">Môn</span>
-                <select
+                <span className="mb-1 block text-xs font-medium text-ink-2">Môn / Học phần (tuỳ chọn)</span>
+                <input
+                  list="bank-assemble-subjects"
                   value={assembleSubject}
                   onChange={(e) => setAssembleSubject(e.target.value)}
-                  className="w-full rounded-md border border-line bg-surface px-2.5 py-2 text-sm"
-                >
+                  placeholder="VD: Toán, Kinh tế vi mô…"
+                  className="w-full rounded-md border border-line bg-surface px-2.5 py-2 text-sm text-ink outline-none focus:border-accent"
+                />
+                <datalist id="bank-assemble-subjects">
                   {SUBJECTS.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.label}
-                    </option>
+                    <option key={s.id} value={s.label} />
                   ))}
-                </select>
+                </datalist>
               </label>
               <label className="block">
-                <span className="mb-1 block text-xs font-medium text-ink-2">Khối lớp</span>
+                <span className="mb-1 block text-xs font-medium text-ink-2">Khối lớp (tuỳ chọn)</span>
                 <input
                   value={assembleGrade}
                   onChange={(e) => setAssembleGrade(e.target.value.replace(/\D/g, "").slice(0, 2))}
-                  placeholder="9"
-                  className="w-full rounded-md border border-line bg-surface px-3 py-2 text-sm"
+                  placeholder="1–12 hoặc để trống"
+                  className="w-full rounded-md border border-line bg-surface px-3 py-2 text-sm text-ink outline-none focus:border-accent"
                 />
               </label>
             </div>

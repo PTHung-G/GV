@@ -6,10 +6,10 @@
  * lines are joined and JSON-parsed. Nothing else in the frame is significant.
  */
 import { basePath } from '@/lib/api-url';
-import type { ChatExamErrorBody, ChatExamResult } from './server/chat-exam-types';
+import type { AgentTool, ChatExamErrorBody, ChatExamResult } from './server/chat-exam-types';
 
 export type StreamHandlers = {
-  onProgress?: (p: { stage: string; message: string; step?: number }) => void;
+  onProgress?: (p: { stage: string; message: string; step?: number; preview?: string[] }) => void;
   onDelta?: (d: { action: string; text: string }) => void;
   onReset?: (message: string) => void;
 };
@@ -88,9 +88,14 @@ export async function postJsonStream<T>(url: string, body: unknown, h: StreamHan
     }
 
     if (event === 'progress') {
-      const p = payload as { stage?: string; message?: string; step?: number };
+      const p = payload as { stage?: string; message?: string; step?: number; preview?: string[] };
       if (p.message) {
-        h.onProgress?.({ stage: p.stage ?? '', message: p.message, step: p.step });
+        h.onProgress?.({
+          stage: p.stage ?? '',
+          message: p.message,
+          step: p.step,
+          ...(Array.isArray(p.preview) ? { preview: p.preview } : {}),
+        });
       }
       return;
     }
@@ -146,6 +151,8 @@ export function planExam(
   signal?: AbortSignal,
 ): Promise<{
   decision: string;
+  taskKind?: 'generate' | 'ui_action' | 'direct_reply';
+  tool?: AgentTool;
   action?: 'replace' | 'append';
   templatePrompt: string;
   reply: string;
@@ -153,6 +160,22 @@ export function planExam(
   clarifications: unknown[];
 }> {
   return postJsonStream('/api/chat-exam/plan', body, {}, signal);
+}
+
+export function streamChatReply(
+  body: Record<string, unknown>,
+  handlers: StreamHandlers,
+  signal?: AbortSignal,
+): Promise<{ success: true; mode: 'chat' | 'review_exam'; reply: string }> {
+  return postJsonStream('/api/chat-exam/reply', body, handlers, signal);
+}
+
+export function patchExamQuestions(
+  body: Record<string, unknown>,
+  handlers: StreamHandlers,
+  signal?: AbortSignal,
+): Promise<ChatExamResult & { patchedCount?: number; patchedOnlyHtml?: string }> {
+  return postJsonStream('/api/chat-exam/patch', body, handlers, signal);
 }
 
 export function generateExam(

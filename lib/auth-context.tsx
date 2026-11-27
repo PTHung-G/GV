@@ -36,6 +36,18 @@ const AuthContext = createContext<AuthState | null>(null);
 
 type ApiPayload = { user?: User | null; error?: string };
 
+function sameUser(a: User | null, b: User | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.id === b.id &&
+    a.name === b.name &&
+    a.email === b.email &&
+    a.avatarColor === b.avatarColor &&
+    a.points === b.points
+  );
+}
+
 async function postAuth(path: string, body?: unknown): Promise<User> {
   let res: Response;
   try {
@@ -71,9 +83,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       try {
         const res = await fetch(basePath('/api/auth/me'), { cache: 'no-store' });
         const data = (await res.json()) as ApiPayload;
-        if (!cancelled && version === authVersion.current) setUser(data?.user ?? null);
+        const nextUser = data?.user ?? null;
+        if (!cancelled && version === authVersion.current) {
+          setUser((prev) => (sameUser(prev, nextUser) ? prev : nextUser));
+        }
       } catch {
-        if (!cancelled && version === authVersion.current) setUser(null);
+        if (!cancelled && version === authVersion.current) {
+          setUser((prev) => (prev === null ? prev : null));
+        }
       } finally {
         if (!cancelled) setReady(true);
       }
@@ -89,7 +106,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       try {
         const response = await fetch(basePath('/api/auth/me'), { cache: 'no-store' });
         const data = await response.json();
-        if (response.ok && version === authVersion.current) setUser(data.user ?? null);
+        const nextUser = (data?.user ?? null) as User | null;
+        if (response.ok && version === authVersion.current) {
+          setUser((prev) => (sameUser(prev, nextUser) ? prev : nextUser));
+        }
       } catch { /* retain current identity during network outages */ }
     };
     const changed = (event: StorageEvent) => { if (event.key === 'sdt.auth.changed') void sync(); };

@@ -181,8 +181,8 @@ export function ReleaseScan({ releaseId }: { releaseId: string }) {
     );
   };
   return (
-    <section className="rounded-lg border border-line bg-white p-4">
-      <h2 className="font-semibold">Chụp chấm nhiều mã đề</h2>
+    <section className="rounded-lg border border-line bg-surface p-4">
+      <h2 className="font-semibold text-ink">Chụp chấm nhiều mã đề</h2>
       <p className="mt-1 text-sm text-ink-3">
         Đưa từng phiếu vào khung. QR chọn đúng bản đã chốt trước khi đọc ô tô;
         không cần chọn mã bằng tay. Phiếu thiếu hoặc khác bộ QR sẽ bị từ chối.
@@ -192,21 +192,21 @@ export function ReleaseScan({ releaseId }: { releaseId: string }) {
           <button
             onClick={stop}
             disabled={busy}
-            className="rounded border border-line px-3 py-2 text-sm"
+            className="rounded-md border border-line bg-surface-2 px-3 py-2 text-sm text-ink hover:bg-surface-3"
           >
             Tắt camera
           </button>
         ) : (
           <button
             onClick={() => void start()}
-            className="flex items-center gap-2 rounded border border-line px-3 py-2 text-sm"
+            className="flex items-center gap-2 rounded-md border border-line bg-surface-2 px-3 py-2 text-sm text-ink hover:bg-surface-3"
           >
             <Camera className="size-4" />
             Mở camera
           </button>
         )}
         <label
-          className={`flex cursor-pointer items-center gap-2 rounded border border-line px-3 py-2 text-sm ${busy ? "pointer-events-none opacity-40" : ""}`}
+          className={`flex cursor-pointer items-center gap-2 rounded-md border border-line bg-surface-2 px-3 py-2 text-sm text-ink hover:bg-surface-3 ${busy ? "pointer-events-none opacity-40" : ""}`}
         >
           <Upload className="size-4" />
           Chọn ảnh / camera hệ thống
@@ -241,12 +241,12 @@ export function ReleaseScan({ releaseId }: { releaseId: string }) {
             ref={video}
             playsInline
             muted
-            className="mt-3 max-h-[55dvh] w-full rounded bg-ink object-contain"
+            className="mt-3 max-h-[55dvh] w-full rounded-md bg-ink object-contain"
           />
           <button
             disabled={busy}
             onClick={() => void capture()}
-            className="mt-3 flex w-full items-center justify-center gap-2 rounded bg-accent px-4 py-3 font-medium text-white disabled:opacity-40"
+            className="mt-3 flex w-full items-center justify-center gap-2 rounded-md bg-accent px-4 py-3 font-medium text-white disabled:opacity-40"
           >
             {busy ? (
               <Loader2 className="size-4 animate-spin" />
@@ -258,7 +258,7 @@ export function ReleaseScan({ releaseId }: { releaseId: string }) {
         </>
       ) : null}
       {error ? (
-        <p role="alert" className="mt-3 text-sm text-red-700">
+        <p role="alert" className="mt-3 text-sm text-danger">
           {error}
         </p>
       ) : null}
@@ -266,10 +266,10 @@ export function ReleaseScan({ releaseId }: { releaseId: string }) {
         {rows.map((row) => (
           <li
             key={row.id}
-            className={`flex gap-2 rounded border p-2 text-sm ${row.error ? "border-red-200 text-red-700" : "border-line"}`}
+            className={`flex gap-2 rounded-md border p-2 text-sm ${row.error ? "border-danger/30 bg-danger-soft text-danger" : "border-line bg-surface-2 text-ink"}`}
           >
             {row.error ? null : (
-              <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-emerald-700" />
+              <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-ok" />
             )}
             <span>{row.status}</span>
           </li>

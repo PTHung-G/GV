@@ -1,13 +1,13 @@
 'use client';
 
 /**
- * The score table and the end of the workflow.
+ * The score table and the end of the grading workflow.
  *
- * It always distinguishes a provisional mark from a confirmed one, and the CSV
- * export mirrors what is on screen so the file cannot contradict the app.
+ * Clearly distinguishes provisional marks from confirmed ones, provides batch
+ * confirmation, class summary KPIs, session finalization, and faithful CSV export.
  */
-import { useEffect, useState } from 'react';
-import { Check, Download, Loader2, Lock } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Check, CheckCheck, Download, Loader2, Lock } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
@@ -56,7 +56,10 @@ export function ScoresTab({
     };
   }, [session.classId]);
 
-  async function assignStudent(submissionId: string, identity: { studentId?: string | null; studentName?: string | null; studentCode?: string | null }) {
+  async function assignStudent(
+    submissionId: string,
+    identity: { studentId?: string | null; studentName?: string | null; studentCode?: string | null },
+  ) {
     setBusy(submissionId);
     setError('');
     try {
@@ -71,6 +74,32 @@ export function ScoresTab({
 
   const showMc = session.mode !== 'essay-only';
   const showEssay = session.mode !== 'mc-only';
+
+  const confirmableIds = useMemo(
+    () =>
+      submissions
+        .filter((s) => s.status !== 'confirmed' && s.totalScore !== null)
+        .map((s) => s.id),
+    [submissions],
+  );
+
+  const summary = useMemo(() => {
+    const validScores = submissions
+      .map((s) => s.totalScore)
+      .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+    const confirmed = submissions.filter((s) => s.status === 'confirmed').length;
+    if (validScores.length === 0) {
+      return { count: submissions.length, confirmed, avg: null, max: null, min: null };
+    }
+    const sum = validScores.reduce((a, b) => a + b, 0);
+    return {
+      count: submissions.length,
+      confirmed,
+      avg: Math.round((sum / validScores.length) * 100) / 100,
+      max: Math.max(...validScores),
+      min: Math.min(...validScores),
+    };
+  }, [submissions]);
 
   function exportCsv() {
     const csv = toCsv(
@@ -127,6 +156,7 @@ export function ScoresTab({
 
   async function confirmOne(submissionId: string) {
     setBusy(submissionId);
+    setError('');
     try {
       await gradingApi.patch(`/api/grading/submissions/${submissionId}`, { confirm: true });
       onRefresh();
@@ -137,17 +167,69 @@ export function ScoresTab({
     }
   }
 
+  async function confirmAllPending() {
+    if (confirmableIds.length === 0) return;
+    setBusy('confirm-all');
+    setError('');
+    setNotice('');
+    try {
+      for (const id of confirmableIds) {
+        await gradingApi.patch(`/api/grading/submissions/${id}`, { confirm: true });
+      }
+      setNotice(`Đã duyệt ${confirmableIds.length} bài.`);
+      onRefresh();
+    } catch (err) {
+      setError(err instanceof GradingApiError ? err.message : 'Không duyệt hàng loạt được (có bài còn cờ cần kiểm tra).');
+      onRefresh();
+    } finally {
+      setBusy('');
+    }
+  }
+
   const finalised = session.status !== 'active';
 
   return (
     <div>
+      {submissions.length > 0 ? (
+        <div className="mb-4 grid grid-cols-2 gap-2.5 sm:grid-cols-5">
+          {[
+            ['Đã nhận', `${summary.count} bài`],
+            ['Đã duyệt', `${summary.confirmed}/${summary.count}`],
+            ['Điểm TB', formatMark(summary.avg)],
+            ['Cao nhất', formatMark(summary.max)],
+            ['Thấp nhất', formatMark(summary.min)],
+          ].map(([label, val]) => (
+            <div key={label} className="rounded-lg border border-line bg-surface px-3 py-2">
+              <p className="text-[11px] font-medium text-ink-3">{label}</p>
+              <p className="mt-0.5 text-[17px] font-semibold tabular-nums text-ink">{val}</p>
+            </div>
+          ))}
+        </div>
+      ) : null}
+
       <div className="flex flex-wrap items-center gap-2">
         <Button variant="outline" onClick={exportCsv} disabled={submissions.length === 0}>
           <Download className="size-4" />
           Xuất CSV
         </Button>
+
+        {!finalised && confirmableIds.length > 1 ? (
+          <Button
+            variant="outline"
+            onClick={() => void confirmAllPending()}
+            disabled={!!busy}
+          >
+            {busy === 'confirm-all' ? (
+              <Loader2 className="size-4 animate-spin" />
+            ) : (
+              <CheckCheck className="size-4 text-ok" />
+            )}
+            Duyệt tất cả ({confirmableIds.length})
+          </Button>
+        ) : null}
+
         {finalised ? (
-          <span className="inline-flex items-center gap-1.5 rounded-sm bg-ok-soft px-2 py-1 text-[12.5px] text-ok">
+          <span className="inline-flex items-center gap-1.5 rounded-sm bg-ok-soft px-2.5 py-1 text-[12.5px] font-medium text-ok">
             <Lock className="size-3.5" />
             Đã chốt
           </span>
@@ -157,6 +239,7 @@ export function ScoresTab({
             Chốt đợt chấm
           </Button>
         )}
+
         {session.status === 'finalized' ? (
           <Button variant="outline" disabled={!!busy} onClick={() => setReasonModal({ mode: 'reopen', reason: '' })}>
             Mở lại có ghi lịch sử
@@ -167,18 +250,20 @@ export function ScoresTab({
       {error ? (
         <div className="mt-3 flex flex-wrap items-center gap-2 rounded-md border border-warn-line bg-warn-soft px-3 py-2 text-[13px] text-warn">
           <span>{error}</span>
-          {canForce ? <button
-            type="button"
-            onClick={() => void finalize(true)}
-            className="underline underline-offset-2 hover:text-warn"
-          >
-            Chốt với ngoại lệ
-          </button> : null}
+          {canForce ? (
+            <button
+              type="button"
+              onClick={() => void finalize(true)}
+              className="font-semibold underline underline-offset-2 hover:text-warn"
+            >
+              Chốt với ngoại lệ
+            </button>
+          ) : null}
         </div>
       ) : null}
 
       {notice ? (
-        <div className="mt-3 rounded-md border border-ok-soft bg-ok-soft px-3 py-2 text-[13px] text-ok">
+        <div className="mt-3 rounded-md border border-ok/30 bg-ok-soft px-3 py-2 text-[13px] text-ok">
           {notice}
         </div>
       ) : null}
@@ -186,7 +271,7 @@ export function ScoresTab({
       {submissions.length === 0 ? (
         <p className="py-12 text-center text-[13.5px] text-ink-4">Chưa có bài nào.</p>
       ) : (
-        <div className="mt-4 overflow-x-auto rounded-md border border-line">
+        <div className="mt-4 overflow-x-auto rounded-lg border border-line bg-surface">
           <table className="w-full border-collapse text-[13px]">
             <thead>
               <tr className="bg-surface-2 text-ink-2">
@@ -203,10 +288,10 @@ export function ScoresTab({
                 const provisional = submission.status !== 'confirmed';
                 return (
                   <tr key={submission.id} className="hover:bg-surface-2">
-                    <td className="border-b border-surface-3 px-3 py-1.5">
-                      <span className="text-ink">{submission.studentName || submission.label}</span>
+                    <td className="border-b border-surface-3 px-3 py-2">
+                      <span className="font-medium text-ink">{submission.studentName || submission.label}</span>
                       {submission.studentCode ? (
-                        <span className="ml-1.5 text-[11.5px] text-ink-4">{submission.studentCode}</span>
+                        <span className="ml-1.5 font-mono text-[11.5px] text-ink-4">{submission.studentCode}</span>
                       ) : null}
                       {submission.identityStatus === 'suggested' ? (
                         <span className="ml-1.5 text-[11px] text-warn">
@@ -220,7 +305,7 @@ export function ScoresTab({
                                   studentCode: submission.studentCode,
                                 })
                               }
-                              className="ml-1 underline"
+                              className="ml-1 font-medium underline"
                             >
                               Xác nhận
                             </button>
@@ -236,43 +321,48 @@ export function ScoresTab({
                             const studentId = e.target.value;
                             if (studentId) void assignStudent(submission.id, { studentId });
                           }}
-                          className="ml-2 h-6 rounded-sm border border-line bg-white px-1 text-[11px] text-ink"
+                          className="ml-2 h-6 rounded-sm border border-line bg-surface-2 px-1.5 text-[11px] text-ink"
                         >
                           <option value="">Chọn học sinh…</option>
                           {roster.map((st) => (
                             <option key={st.id} value={st.id}>
-                              {st.code ? `${st.code} · ` : ''}{st.name}
+                              {st.code ? `${st.code} · ` : ''}
+                              {st.name}
                             </option>
                           ))}
                         </select>
                       ) : null}
                     </td>
                     {showMc ? (
-                      <td className="border-b border-surface-3 px-3 py-1.5 text-right">{formatMark(submission.mcScore)}</td>
+                      <td className="border-b border-surface-3 px-3 py-2 text-right tabular-nums">
+                        {formatMark(submission.mcScore)}
+                      </td>
                     ) : null}
                     {showEssay ? (
-                      <td className="border-b border-surface-3 px-3 py-1.5 text-right">{formatMark(submission.essayScore)}</td>
+                      <td className="border-b border-surface-3 px-3 py-2 text-right tabular-nums">
+                        {formatMark(submission.essayScore)}
+                      </td>
                     ) : null}
-                    <td className="border-b border-surface-3 px-3 py-1.5 text-right font-medium">
+                    <td className="border-b border-surface-3 px-3 py-2 text-right font-semibold tabular-nums">
                       {formatMark(submission.totalScore)}
                       {provisional && submission.totalScore !== null ? (
                         <span className="ml-1 text-[11px] font-normal text-warn">dự kiến</span>
                       ) : null}
                     </td>
-                    <td className="border-b border-surface-3 px-3 py-1.5">
+                    <td className="border-b border-surface-3 px-3 py-2">
                       <span
                         className={
                           submission.status === 'confirmed'
-                            ? 'text-ok'
+                            ? 'font-medium text-ok'
                             : submission.status === 'needs-review'
-                              ? 'text-warn'
+                              ? 'font-medium text-warn'
                               : 'text-ink-3'
                         }
                       >
                         {STATUS_LABELS[submission.status] ?? submission.status}
                       </span>
                     </td>
-                    <td className="border-b border-surface-3 px-3 py-1.5 text-right">
+                    <td className="border-b border-surface-3 px-3 py-2 text-right">
                       {submission.status !== 'confirmed' && submission.totalScore !== null ? (
                         <Button
                           variant="ghost"
@@ -280,7 +370,11 @@ export function ScoresTab({
                           onClick={() => void confirmOne(submission.id)}
                           disabled={busy === submission.id}
                         >
-                          {busy === submission.id ? <Loader2 className="size-3.5 animate-spin" /> : <Check className="size-3.5" />}
+                          {busy === submission.id ? (
+                            <Loader2 className="size-3.5 animate-spin" />
+                          ) : (
+                            <Check className="size-3.5" />
+                          )}
                           Duyệt
                         </Button>
                       ) : null}
@@ -294,7 +388,7 @@ export function ScoresTab({
       )}
 
       <p className="mt-2 text-[12px] text-ink-4">
-        Điểm “dự kiến” chưa được giáo viên duyệt. File CSV xuất đúng những gì đang hiển thị ở đây.
+        Điểm “dự kiến” chưa được giáo viên duyệt. Tệp CSV xuất đúng những gì hiển thị trên bảng này.
       </p>
 
       {reasonModal ? (
@@ -305,9 +399,7 @@ export function ScoresTab({
           className="max-w-md p-5"
         >
           <h2 id="scores-reason-title" className="text-base font-semibold text-ink">
-            {reasonModal.mode === 'force'
-              ? 'Lý do chốt với ngoại lệ'
-              : 'Lý do mở lại đợt chấm'}
+            {reasonModal.mode === 'force' ? 'Lý do chốt với ngoại lệ' : 'Lý do mở lại đợt chấm'}
           </h2>
           <p className="mt-1 text-xs text-ink-3">
             Nội dung này sẽ được lưu vĩnh viễn vào lịch sử kiểm toán của đợt chấm.

@@ -10,7 +10,6 @@ test("teacher reviews legacy key, previews multiple codes and publishes an immut
     .click();
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("Các mã đề").fill("101, 102");
-  await dialog.getByRole("checkbox", { name: /Các đoạn trước câu đầu/ }).check();
   await dialog
     .getByRole("checkbox", { name: /Tôi đã đối chiếu barem cũ/ })
     .check();
@@ -79,7 +78,7 @@ test("published flow does not claim a missing barem is gradeable", async ({
     page.getByRole("button", { name: "Tạo & kiểm tra các mã đề", exact: true }),
   ).toBeDisabled();
   await page
-    .getByRole("button", { name: "Chỉ in nhanh, không liên kết chấm" })
+    .getByRole("button", { name: "Xuất nhanh PDF · Word · Phiếu OMR" })
     .click();
   await expect(
     page.frameLocator('iframe[title="Xem trước bản in"]').locator("body"),

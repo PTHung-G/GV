@@ -8,30 +8,42 @@ import { GRADES, SUBJECTS, subjectLabel } from '@/lib/site';
 import { cn } from '@/lib/utils';
 import { ExamPaperPreview } from './exam-paper-preview';
 
-const PAGE_SIZE = 20;
+const PAGE_SIZE = 24;
 
 function SubjectPill({
   active,
-  children,
+  label,
+  count,
   onClick,
 }: {
   active: boolean;
-  children: React.ReactNode;
+  label: string;
+  count: number;
   onClick: () => void;
 }) {
   return (
     <button
       type="button"
+      aria-label={label}
       aria-pressed={active}
       onClick={onClick}
       className={cn(
-        'h-9 shrink-0 rounded-md border px-3.5 text-[14px] font-medium whitespace-nowrap transition-colors',
+        'inline-flex h-8.5 shrink-0 items-center gap-1.5 rounded-md border px-3 text-[13px] font-medium whitespace-nowrap transition-colors',
         active
           ? 'border-ink bg-ink text-white'
-          : 'border-line bg-white text-ink-2 hover:border-ink/40 hover:text-ink',
+          : 'border-line bg-surface text-ink-2 hover:border-line-strong hover:text-ink',
       )}
     >
-      {children}
+      <span>{label}</span>
+      <span
+        aria-hidden
+        className={cn(
+          'rounded-sm px-1 text-[11px] tabular-nums',
+          active ? 'bg-white/20 text-white' : 'bg-surface-3 text-ink-3',
+        )}
+      >
+        {count}
+      </span>
     </button>
   );
 }
@@ -46,7 +58,7 @@ function GradeFilter({ value, onChange }: { value: number | null; onChange: (v: 
         aria-expanded={open}
         aria-label="Lọc theo lớp"
         onClick={() => setOpen((v) => !v)}
-        className="flex h-11 w-[156px] items-center justify-between gap-2 rounded-md border border-line-strong bg-white px-3 text-[15px] font-medium text-ink shadow-xs transition-colors hover:bg-surface-2"
+        className="flex h-11 w-[156px] items-center justify-between gap-2 rounded-md border border-line-strong bg-surface px-3 text-[15px] font-medium text-ink shadow-xs transition-colors hover:bg-surface-2"
       >
         {value ? `Lớp ${value}` : 'Mọi lớp'}
         <ChevronDown className={cn('size-4 opacity-50 transition-transform', open && 'rotate-180')} />
@@ -54,7 +66,7 @@ function GradeFilter({ value, onChange }: { value: number | null; onChange: (v: 
       {open && (
         <>
           <div className="fixed inset-0 z-30" onClick={() => setOpen(false)} aria-hidden="true" />
-          <div className="absolute right-0 z-40 mt-1.5 max-h-[320px] w-[156px] overflow-y-auto rounded-md border border-line bg-white p-1.5 shadow-[var(--shadow-md)]">
+          <div className="absolute right-0 z-40 mt-1.5 max-h-[320px] w-[156px] overflow-y-auto rounded-md border border-line bg-surface p-1.5 shadow-[var(--shadow-md)]">
             {[{ v: null as number | null, label: 'Mọi lớp' }, ...GRADES.map((g) => ({ v: g, label: `Lớp ${g}` }))].map(
               (opt) => (
                 <button
@@ -86,7 +98,7 @@ function ExamCard({ exam, view }: { exam: CommunityExam; view: 'grid' | 'list' }
     return (
       <Link
         href={`/exams/${exam.slug}`}
-        className="flex items-center gap-4 rounded-md border border-line bg-white p-3 transition-colors hover:border-ink-2"
+        className="flex items-center gap-4 rounded-md border border-line bg-surface p-3 transition-colors hover:border-ink-2"
       >
         <div className="w-[74px] shrink-0 overflow-hidden rounded-sm border border-line">
           <div className="aspect-[208/263]">
@@ -95,7 +107,7 @@ function ExamCard({ exam, view }: { exam: CommunityExam; view: 'grid' | 'list' }
         </div>
         <div className="min-w-0 flex-1">
           <p className="line-clamp-2 text-sm font-medium text-ink">{exam.title}</p>
-          <div className="mt-2 flex items-center gap-1">
+          <div className="mt-2 flex flex-wrap items-center gap-1">
             <span className="rounded-md bg-surface-3 px-2 py-[3px] text-xs font-medium text-ink">
               {subjectLabel(exam.subject)}
             </span>
@@ -104,6 +116,9 @@ function ExamCard({ exam, view }: { exam: CommunityExam; view: 'grid' | 'list' }
                 Lớp {exam.grade}
               </span>
             ) : null}
+            <span className="rounded-md bg-accent-soft px-2 py-[3px] text-xs font-medium text-accent tabular-nums">
+              {exam.questionCount} câu{exam.durationMinutes ? ` · ${exam.durationMinutes}p` : ''}
+            </span>
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-1.5 pr-1 text-xs text-ink-2">
@@ -121,12 +136,12 @@ function ExamCard({ exam, view }: { exam: CommunityExam; view: 'grid' | 'list' }
   return (
     <Link
       href={`/exams/${exam.slug}`}
-      className="flex w-full min-w-0 flex-col overflow-hidden rounded-sm border border-ink-4 bg-white text-left transition-colors hover:border-ink-2 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ink-2"
+      className="flex w-full min-w-0 flex-col overflow-hidden rounded-sm border border-line-strong bg-surface text-left transition-colors hover:border-ink-2 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ink-2"
     >
       <div className="aspect-[208/263] w-full shrink-0">
         <ExamPaperPreview lines={exam.preview} />
       </div>
-      <div className="min-w-0 border-t border-ink-4 pt-4 pr-2 pb-3.5 pl-4 max-[519px]:pt-3 max-[519px]:pb-2.5 max-[519px]:pl-3">
+      <div className="min-w-0 border-t border-line pt-4 pr-2 pb-3.5 pl-4 max-[519px]:pt-3 max-[519px]:pb-2.5 max-[519px]:pl-3">
         <p
           className="ml-0.5 line-clamp-2 h-9 pr-1 text-sm leading-[18px] font-medium text-ink"
           title={exam.title}
@@ -145,6 +160,9 @@ function ExamCard({ exam, view }: { exam: CommunityExam; view: 'grid' | 'list' }
               Lớp {exam.grade}
             </span>
           ) : null}
+          <span className="ml-auto shrink-0 text-[11px] font-medium text-ink-3 tabular-nums">
+            {exam.questionCount} câu
+          </span>
         </div>
         <div className="mt-2.5 flex h-[18px] items-center gap-1.5 pr-2 text-xs text-ink-2">
           <span
@@ -182,6 +200,14 @@ export function ExamsBrowser({ exams }: { exams: CommunityExam[] }) {
     });
   }, [exams, query, subject, grade]);
 
+  const subjectCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const e of exams) {
+      map.set(e.subject, (map.get(e.subject) ?? 0) + 1);
+    }
+    return map;
+  }, [exams]);
+
   const visible = filtered.slice(0, limit);
 
   return (
@@ -198,7 +224,7 @@ export function ExamsBrowser({ exams }: { exams: CommunityExam[] }) {
               setQuery(e.target.value);
               setLimit(PAGE_SIZE);
             }}
-            className="flex h-11 w-full rounded-md border border-line-strong bg-white pr-3 pl-10 text-[15px] text-ink shadow-xs outline-none transition-colors placeholder:text-ink-4 focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/15"
+            className="flex h-11 w-full rounded-md border border-line-strong bg-surface pr-3 pl-10 text-[15px] text-ink shadow-xs outline-none transition-colors placeholder:text-ink-4 focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/15"
             placeholder="Tìm đề theo tên hoặc nội dung"
             aria-label="Tìm đề thi"
           />
@@ -210,7 +236,7 @@ export function ExamsBrowser({ exams }: { exams: CommunityExam[] }) {
             setLimit(PAGE_SIZE);
           }}
         />
-        <div role="group" aria-label="Cách xem" className="flex h-11 items-center rounded-md border border-line-strong p-1">
+        <div role="group" aria-label="Cách xem" className="flex h-11 items-center rounded-md border border-line-strong bg-surface p-1">
           <button
             type="button"
             aria-label="Dạng lưới"
@@ -241,28 +267,28 @@ export function ExamsBrowser({ exams }: { exams: CommunityExam[] }) {
       <div
         role="group"
         aria-label="Lọc theo môn học"
-        className="scrollbar-none mt-3 flex gap-2 overflow-x-auto pb-1 [&::-webkit-scrollbar]:hidden"
+        className="mt-3 flex flex-wrap gap-1.5"
       >
         <SubjectPill
           active={subject === null}
+          label="Tất cả môn"
+          count={exams.length}
           onClick={() => {
             setSubject(null);
             setLimit(PAGE_SIZE);
           }}
-        >
-          Tất cả môn
-        </SubjectPill>
+        />
         {SUBJECTS.map((s) => (
           <SubjectPill
             key={s.id}
             active={subject === s.id}
+            label={s.label}
+            count={subjectCounts.get(s.id) ?? 0}
             onClick={() => {
               setSubject(s.id);
               setLimit(PAGE_SIZE);
             }}
-          >
-            {s.label}
-          </SubjectPill>
+          />
         ))}
       </div>
 
@@ -270,12 +296,38 @@ export function ExamsBrowser({ exams }: { exams: CommunityExam[] }) {
         <p className="text-sm font-semibold text-ink" aria-live="polite">
           {filtered.length} đề
         </p>
+        {(subject !== null || grade !== null || query.trim() !== '') && (
+          <button
+            type="button"
+            onClick={() => {
+              setQuery('');
+              setSubject(null);
+              setGrade(null);
+              setLimit(PAGE_SIZE);
+            }}
+            className="text-xs font-medium text-accent hover:underline"
+          >
+            Xoá bộ lọc
+          </button>
+        )}
       </div>
 
       {visible.length === 0 ? (
         <div className="rounded-md border border-dashed border-line-strong bg-surface-2 py-16 text-center">
           <p className="text-[15px] font-medium text-ink">Không tìm thấy đề phù hợp</p>
           <p className="mt-1 text-[14px] text-ink-3">Thử bỏ bộ lọc môn hoặc lớp, hoặc tìm bằng từ khoá khác.</p>
+          <button
+            type="button"
+            onClick={() => {
+              setQuery('');
+              setSubject(null);
+              setGrade(null);
+              setLimit(PAGE_SIZE);
+            }}
+            className="mt-4 h-9 rounded-md border border-line-strong bg-surface px-3.5 text-[13px] font-medium text-ink hover:bg-surface-3"
+          >
+            Hiện tất cả {exams.length} đề
+          </button>
         </div>
       ) : (
         <div
@@ -296,9 +348,9 @@ export function ExamsBrowser({ exams }: { exams: CommunityExam[] }) {
           <button
             type="button"
             onClick={() => setLimit((l) => l + PAGE_SIZE)}
-            className="h-10 rounded-md border border-line-strong bg-white px-4 text-[14px] font-medium text-ink transition-colors hover:bg-surface-2"
+            className="h-10 rounded-md border border-line-strong bg-surface px-4 text-[14px] font-medium text-ink transition-colors hover:bg-surface-2"
           >
-            Xem thêm đề
+            Xem thêm đề ({filtered.length - limit} đề còn lại)
           </button>
         </div>
       )}

@@ -12,6 +12,7 @@
 import { compactHtmlForAi } from '@/lib/html-sanitize';
 import { complete } from './model';
 import type {
+  AgentTool,
   ChatExamAction,
   ChatExamPlan,
   ChatExamPlanRequest,
@@ -20,12 +21,14 @@ import type {
   TaskKind,
 } from './chat-exam-types';
 
-const SYSTEM = `Bạn là bước lập kế hoạch cho trợ lý soạn đề thi của giáo viên Việt Nam.
+const SYSTEM = `Bạn là bộ điều phối thông minh (Agent Router) của trợ lý AI dành cho giáo viên Việt Nam.
+Nhiệm vụ của bạn là hiểu ĐÚNG ý định giáo viên và chọn ĐÚNG công cụ (tool) phù hợp — KHÔNG ép mọi tin nhắn vào quy trình soạn đề cố định.
 
 Chỉ trả về JSON một dòng, không giải thích, đúng schema:
 {
   "decision": "proceed" | "clarify" | "confirm" | "reject",
   "task_kind": "generate" | "ui_action" | "direct_reply",
+  "tool": "chat" | "review_exam" | "patch_questions" | "generate_exam" | "generate_answer_key" | "open_release",
   "action": "replace" | "append",
   "template_prompt": string,
   "operations": string[],
@@ -37,23 +40,34 @@ Chỉ trả về JSON một dòng, không giải thích, đúng schema:
   "clarifications": [{"kind":"confirm"|"choice","question":string,"options":string[]}]
 }
 
-Quy tắc:
-- MẶC ĐỊNH là "proceed": tự chọn giả định hợp lý rồi soạn đề luôn, KHÔNG hỏi lại.
-  Thiếu môn/lớp/số câu/thời lượng thì tự điền theo ngữ cảnh (ưu tiên đề đang mở;
-  không có gì thì mặc định Toán – lớp 9 – 15 phút – 3 câu), ghi giả định vào "notes"
-  và nêu ngắn gọn trong "reply" để giáo viên biết mà chỉnh.
-- "action": chọn "append" CHỈ khi đề đang mở đã có nội dung và giáo viên yêu cầu thêm/chèn/nối tiếp câu mới vào cuối đề; chọn "replace" khi soạn mới hoàn toàn hoặc sửa/viết lại đề hiện tại.
-- Chỉ dùng "clarify" khi yêu cầu mơ hồ tới mức soạn ra chắc chắn sai hẳn
-  (ví dụ "làm đề đi" mà không nêu môn, và đề đang mở cũng trống).
-  Mỗi clarification phải có ít nhất 2 lựa chọn.
-- "reject" khi yêu cầu nằm ngoài phạm vi soạn/sửa đề thi.
-- Khi operations chứa "chat" thì bắt buộc có template_prompt, và template_prompt
-  phải ghi rõ các giả định đã chọn để bước soạn đề bám theo.
-- "ui_action" hoặc "direct_reply" thì template_prompt phải rỗng và operations phải rỗng.
-- "steps": 2 đến 4 dòng ngắn (mỗi dòng dưới 60 ký tự) mô tả việc bạn SẼ LÀM, ở thể
-  đang làm, để hiện cho giáo viên trong lúc chờ. Viết cụ thể theo yêu cầu này, ví dụ:
-  ["Đọc đề đang mở", "Soạn 6 câu tự luận", "Dựng 2 hình", "Trình bày theo mẫu A4"].
-  Không viết chung chung kiểu "Xử lý yêu cầu", không nhắc tới JSON hay mô hình.`;
+CÁCH CHỌN CÔNG CỤ (QUAN TRỌNG NHẤT):
+1. tool = "chat" (task_kind = "direct_reply", template_prompt = "", operations = []):
+   - Khi giáo viên chào hỏi, trò chuyện bình thường ("xin chào", "bạn làm được gì", "cảm ơn"), hỏi kiến thức chuyên môn, hỏi đáp án/cách giải 1 câu cụ thể trong đề ("câu 4 đáp án là gì?", "giải thích giúp tôi câu 2"), hoặc hỏi tư vấn sư phạm mà KHÔNG yêu cầu sửa/soạn file đề.
+   - KHÔNG BAO GIỜ reject lời chào hỏi hay câu hỏi trao đổi bình thường của giáo viên.
+   - steps = [].
+2. tool = "review_exam" (task_kind = "direct_reply", template_prompt = "", operations = []):
+   - Khi giáo viên yêu cầu đánh giá, nhận xét, rà soát, kiểm tra lỗi, kiểm tra độ khó/thang điểm/tính hợp lý của đề đang mở ("đánh giá lại toàn bộ đề xem có gì không ổn không", "soát lỗi đề này", "đề có lỗi toán học hay chính tả không", "tổng điểm đủ 10 chưa").
+   - steps: 2-3 bước ngắn cụ thể, ví dụ ["Đọc toàn bộ đề đang mở", "Kiểm tra logic toán học, chính tả và thang điểm", "Tổng hợp nhận xét và gợi ý chỉnh sửa"].
+3. tool = "generate_answer_key" (task_kind = "ui_action", template_prompt = "", operations = []):
+   - CHỈ dùng khi đề đang mở ĐÃ CÓ nội dung câu hỏi và giáo viên CHỈ yêu cầu tạo/cập nhật đáp án, lời giải, hướng dẫn chấm hoặc barem cho đề đó (không yêu cầu sửa/soạn lại đề bài).
+   - steps: ["Đọc các câu hỏi trong đề", "Tạo đáp án và barem chi tiết sang tab Đáp án"].
+4. tool = "open_release" (task_kind = "ui_action", template_prompt = "", operations = []):
+   - Khi giáo viên yêu cầu xuất file PDF/Word, trộn mã đề hoặc in phiếu tô trắc nghiệm OMR cho đề đang mở.
+   - steps: ["Mở Trung tâm Xuất đề & Bộ mã đề"].
+5. tool = "patch_questions" (task_kind = "generate", operations = ["chat"]):
+   - ƯU TIÊN DÙNG khi đề đang mở ĐÃ CÓ nội dung và giáo viên chỉ muốn sửa, hoàn thiện, bổ sung nội dung dở dang, đổi số liệu, hoặc tăng/giảm độ khó cho 1 đến 4 câu hỏi cụ thể (ví dụ: "câu 7 và 8 đang bị dở dang, bổ sung giúp tôi", "sửa câu 4 khó hơn", "đổi số liệu câu 2").
+   - Chỉ đụng đúng các câu được nêu, KHÔNG viết lại cả đề thi.
+   - template_prompt: ghi rõ câu nào cần sửa/bổ sung và sửa như thế nào.
+   - steps: 2–3 bước ngắn cụ thể, ví dụ ["Định vị Câu 7 và Câu 8 trong đề", "Bổ sung hoàn chỉnh nội dung & phương án chuẩn format", "Ghép lại vào đề giữ nguyên các câu khác"].
+6. tool = "generate_exam" (task_kind = "generate", operations = ["chat"]):
+   - Khi giáo viên muốn SOẠN ĐỀ MỚI hoàn toàn, VIẾT LẠI TOÀN BỘ đề thi, hoặc THÊM CÂU MỚI vào cuối đề ("thêm 2 câu tự luận mới").
+   - "action": chọn "append" CHỈ khi đề đang mở đã có nội dung và giáo viên muốn thêm/chèn/bổ sung câu mới vào cuối đề; chọn "replace" khi soạn mới hoặc viết lại toàn bộ đề hiện tại.
+   - template_prompt PHẢI có nội dung rõ ràng (nếu thiếu môn/lớp/số câu thì tự chọn giả định hợp lý theo đề đang mở hoặc mặc định Toán 9 – 15 phút – 3 câu).
+   - steps: 2 đến 4 dòng ngắn (<60 ký tự) mô tả cụ thể việc sẽ làm, ví dụ ["Đọc đề đang mở", "Soạn 6 câu trắc nghiệm và 3 câu tự luận", "Trình bày chuẩn A4"].
+
+Quy tắc khác:
+- Chỉ dùng "clarify" khi yêu cầu soạn đề quá mơ hồ (ví dụ "làm đề đi" khi đề trống hoàn toàn). Mỗi clarification phải có ít nhất 2 lựa chọn.
+- Chỉ dùng "reject" khi yêu cầu hoàn toàn độc hại hoặc không liên quan chút nào tới giáo dục/học tập/trò chuyện lịch sự.`;
 
 export async function plan(
   body: ChatExamPlanRequest,
@@ -74,7 +88,8 @@ export async function plan(
 
   const { text, model } = await complete({
     signal,
-    reasoning: body.reasoning,
+    reasoning: 'fast',
+    maxTokens: 1200,
     json: true,
     messages: [
       { role: 'system', content: SYSTEM },
@@ -141,16 +156,36 @@ function normalize(raw: Record<string, unknown>): ChatExamPlan {
         .filter((c) => c.question.trim())
     : [];
 
+  const rawTool = str(raw.tool);
+  const validTools: AgentTool[] = ['chat', 'review_exam', 'patch_questions', 'generate_exam', 'generate_answer_key', 'open_release'];
+  const tool: AgentTool = validTools.includes(rawTool as AgentTool)
+    ? (rawTool as AgentTool)
+    : taskKind === 'generate'
+      ? 'generate_exam'
+      : taskKind === 'ui_action'
+        ? 'generate_answer_key'
+        : 'chat';
+
+  const normalizedTaskKind: TaskKind =
+    tool === 'generate_exam' || tool === 'patch_questions'
+      ? 'generate'
+      : tool === 'generate_answer_key' || tool === 'open_release'
+        ? 'ui_action'
+        : 'direct_reply';
+
   const rawAction = str(raw.action);
   const action: ChatExamAction | undefined =
     rawAction === 'append' || rawAction === 'replace' ? rawAction : undefined;
 
+  const uiLike = normalizedTaskKind === 'ui_action' || normalizedTaskKind === 'direct_reply';
+
   return {
     decision,
-    taskKind,
+    taskKind: normalizedTaskKind,
+    tool,
     ...(action ? { action } : {}),
-    templatePrompt: str(raw.template_prompt),
-    operations: strArray(raw.operations),
+    templatePrompt: uiLike ? '' : str(raw.template_prompt),
+    operations: uiLike ? [] : strArray(raw.operations),
     reply: str(raw.reply),
     summary: str(raw.summary),
     steps: strArray(raw.steps).map((step) => step.trim().slice(0, 60)).filter(Boolean).slice(0, 4),
@@ -177,12 +212,6 @@ function validate(plan: ChatExamPlan) {
 
   const uiLike = plan.taskKind === 'ui_action' || plan.taskKind === 'direct_reply';
   if (uiLike) {
-    if (plan.templatePrompt.trim() || plan.operations.length) {
-      throw new PlanError(
-        'Kế hoạch thao tác giao diện không hợp lệ nên chưa được thực hiện.',
-        'plan_invalid_ui_action',
-      );
-    }
     return;
   }
 

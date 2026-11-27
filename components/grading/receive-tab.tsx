@@ -1,15 +1,15 @@
 'use client';
 
 /**
- * Receiving papers.
+ * Receiving student papers.
  *
- * A batch of photos becomes one paper, because a student's work is usually
- * several pages. The teacher can also add pages to an existing paper, re-run
- * grading, or delete a paper that was scanned by mistake.
+ * Supports multi-photo upload & drag-and-drop, student roster assignment,
+ * status filtering, and direct jump into MC / Essay review.
  */
-import { useEffect, useRef, useState } from 'react';
-import { ImagePlus, Loader2, RefreshCcw, Trash2, Upload } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowRight, ImagePlus, Loader2, RefreshCcw, Trash2, Upload } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { cn } from '@/lib/utils';
 import {
   STATUS_LABELS,
   formatMark,
@@ -22,19 +22,26 @@ import {
 import { OmrInspector } from './omr-inspector';
 import { describeOmr, readBestSheetFromFiles } from '@/lib/grading/omr-browser';
 import { shrinkForUpload } from '@/lib/image-client';
+import type { GradingTabId } from './workspace';
+
+type PaperFilter = 'all' | 'attention' | 'confirmed';
 
 export function ReceiveTab({
   session,
   submissions,
   onRefresh,
+  onOpenTab,
 }: {
   session: SessionDetail;
   submissions: SubmissionSummary[];
   onRefresh: () => void;
+  onOpenTab?: (tab: GradingTabId) => void;
 }) {
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [warnings, setWarnings] = useState<string[]>([]);
+  const [dragging, setDragging] = useState(false);
+  const [filter, setFilter] = useState<PaperFilter>('all');
   const batchInput = useRef<HTMLInputElement>(null);
   const [inspect, setInspect] = useState<{ url: string; title: string } | null>(null);
   const [roster, setRoster] = useState<Array<{ id: string; code: string | null; name: string }>>([]);
@@ -74,8 +81,9 @@ export function ReceiveTab({
     }
   }
 
-  async function uploadBatch(files: FileList) {
-    if (files.length === 0) return;
+  async function uploadBatch(files: FileList | File[]) {
+    const fileList = Array.from(files).filter((f) => f.type.startsWith('image/') || /\.(jpe?g|png|webp)$/i.test(f.name));
+    if (fileList.length === 0) return;
     setBusy('new');
     setError('');
     setWarnings([]);
@@ -86,7 +94,7 @@ export function ReceiveTab({
       );
       const collected: string[] = [];
 
-      for (const file of Array.from(files)) {
+      for (const file of fileList) {
         const form = new FormData();
         form.append('file', await shrinkForUpload(file));
         const result = await gradingApi.postForm<{ warnings: string[] }>(
@@ -96,9 +104,7 @@ export function ReceiveTab({
         collected.push(...(result.warnings ?? []));
       }
 
-      // Standard sheets are read on the device before anything is scored by AI.
       let omrNote = '';
-      const fileList = Array.from(files);
       if (session.sheetTemplate && session.mode !== 'essay-only' && fileList.length > 0) {
         const result = await readBestSheetFromFiles(fileList, session.sheetTemplate);
         if (result) {
@@ -172,8 +178,11 @@ export function ReceiveTab({
         try {
           await gradingApi.patch(`/api/grading/submissions/${submissionId}`, { regrade: 'mc' });
         } catch (err) {
-          // Published releases lock MC to OMR verification; still allow essay regrade in mixed mode.
-          if (!(err instanceof GradingApiError) || err.code !== 'published_omr_required' || session.mode !== 'mixed') {
+          if (
+            !(err instanceof GradingApiError) ||
+            err.code !== 'published_omr_required' ||
+            session.mode !== 'mixed'
+          ) {
             throw err;
           }
         }
@@ -189,24 +198,88 @@ export function ReceiveTab({
     }
   }
 
+  const attentionCount = useMemo(
+    () =>
+      submissions.filter(
+        (s) => s.status === 'needs-review' || s.identityStatus !== 'verified',
+      ).length,
+    [submissions],
+  );
+  const confirmedCount = useMemo(
+    () => submissions.filter((s) => s.status === 'confirmed').length,
+    [submissions],
+  );
+
+  const visibleSubmissions = useMemo(() => {
+    if (filter === 'attention') {
+      return submissions.filter((s) => s.status === 'needs-review' || s.identityStatus !== 'verified');
+    }
+    if (filter === 'confirmed') {
+      return submissions.filter((s) => s.status === 'confirmed');
+    }
+    return submissions;
+  }, [submissions, filter]);
+
   return (
     <div>
-      <div className="flex flex-wrap items-center gap-2">
-        <input
-          ref={batchInput}
-          type="file"
-          accept="image/*"
-          multiple
-          className="hidden"
-          onChange={(event) => event.target.files && void uploadBatch(event.target.files)}
-        />
-        <Button variant="blue" onClick={() => batchInput.current?.click()} disabled={busy === 'new'}>
-          {busy === 'new' ? <Loader2 className="size-4 animate-spin" /> : <Upload className="size-4" />}
-          Tải ảnh bài mới
-        </Button>
-        <span className="text-[12.5px] text-ink-4">
-          Chọn nhiều ảnh của cùng một học sinh để thành một bài nhiều trang.
-        </span>
+      {/* Drag-and-Drop + Primary Upload Bar */}
+      <div
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDragging(true);
+        }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragging(false);
+          if (e.dataTransfer.files?.length) void uploadBatch(e.dataTransfer.files);
+        }}
+        className={cn(
+          'flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3.5 transition-colors',
+          dragging ? 'border-accent bg-accent-soft' : 'border-line bg-surface',
+        )}
+      >
+        <div className="flex flex-wrap items-center gap-2.5">
+          <input
+            ref={batchInput}
+            type="file"
+            accept="image/*"
+            multiple
+            className="hidden"
+            onChange={(event) => event.target.files && void uploadBatch(event.target.files)}
+          />
+          <Button variant="blue" onClick={() => batchInput.current?.click()} disabled={busy === 'new'}>
+            {busy === 'new' ? <Loader2 className="size-4 animate-spin" /> : <Upload className="size-4" />}
+            Tải ảnh bài mới
+          </Button>
+          <span className="text-[12.5px] text-ink-3">
+            Kéo thả hoặc chọn nhiều ảnh của cùng 1 học sinh để ghép thành một bài nhiều trang.
+          </span>
+        </div>
+
+        {submissions.length > 0 ? (
+          <div className="inline-flex rounded-md border border-line bg-surface-2 p-0.5 text-[11.5px]">
+            {(
+              [
+                ['all', `Tất cả (${submissions.length})`],
+                ['attention', `Cần xem (${attentionCount})`],
+                ['confirmed', `Đã duyệt (${confirmedCount})`],
+              ] as Array<[PaperFilter, string]>
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setFilter(id)}
+                className={cn(
+                  'rounded-sm px-2 py-1 font-medium transition-colors',
+                  filter === id ? 'bg-surface text-ink shadow-[var(--shadow-xs)]' : 'text-ink-3 hover:text-ink',
+                )}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        ) : null}
       </div>
 
       {error ? (
@@ -224,25 +297,38 @@ export function ReceiveTab({
       ) : null}
 
       {submissions.length === 0 ? (
-        <div className="mt-6 rounded-md border border-dashed border-line-strong bg-surface-2 px-6 py-12 text-center">
+        <div className="mt-6 rounded-lg border border-dashed border-line-strong bg-surface p-12 text-center">
           <ImagePlus className="mx-auto size-8 text-ink-4" />
-          <p className="mt-3 text-[14px] text-ink-2">Chưa nhận được bài nào.</p>
-          <p className="mt-1 text-[13px] text-ink-4">
-            Tải ảnh lên từ máy này, hoặc bấm “Quét bằng điện thoại” để chụp trực tiếp.
+          <p className="mt-3 text-[14px] font-medium text-ink">Chưa nhận được bài nào</p>
+          <p className="mt-1 text-[13px] text-ink-3">
+            Kéo thả ảnh bài làm vào khung trên, hoặc bấm “Quét bằng điện thoại” ở góc phải để chụp trực tiếp.
           </p>
         </div>
+      ) : visibleSubmissions.length === 0 ? (
+        <p className="py-10 text-center text-[13px] text-ink-4">Không có bài nào trong bộ lọc này.</p>
       ) : (
-        <div className="mt-5 space-y-3">
-          {submissions.map((submission) => (
-            <div key={submission.id} className="rounded-md border border-line bg-white p-3">
+        <div className="mt-4 space-y-3">
+          {visibleSubmissions.map((submission) => (
+            <div key={submission.id} className="rounded-lg border border-line bg-surface p-3.5">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-[14px] font-medium text-ink">
+                <span className="text-[14px] font-semibold text-ink">
                   {submission.studentName || submission.label || 'Bài chưa gán'}
                 </span>
                 {submission.studentCode ? (
-                  <span className="text-[12px] text-ink-4">{submission.studentCode}</span>
+                  <span className="rounded-sm bg-surface-2 px-1.5 py-0.5 font-mono text-[11.5px] text-ink-3">
+                    {submission.studentCode}
+                  </span>
                 ) : null}
-                <span className="rounded-sm bg-surface-3 px-1.5 py-0.5 text-[11.5px] text-ink-2">
+                <span
+                  className={cn(
+                    'rounded-sm px-1.5 py-0.5 text-[11.5px] font-medium',
+                    submission.status === 'confirmed'
+                      ? 'bg-ok-soft text-ok'
+                      : submission.status === 'needs-review'
+                        ? 'bg-warn-soft text-warn'
+                        : 'bg-surface-3 text-ink-2',
+                  )}
+                >
                   {STATUS_LABELS[submission.status] ?? submission.status}
                 </span>
                 {submission.identityStatus === 'suggested' ? (
@@ -273,24 +359,35 @@ export function ReceiveTab({
                       const studentId = e.target.value;
                       if (studentId) void assignStudent(submission.id, { studentId });
                     }}
-                    className="h-7 rounded-sm border border-line bg-surface px-1.5 text-[11.5px] text-ink"
+                    className="h-7 rounded-sm border border-line-strong bg-surface-2 px-2 text-[11.5px] text-ink"
                   >
                     <option value="">Gán học sinh…</option>
                     {roster.map((st) => (
                       <option key={st.id} value={st.id}>
-                        {st.code ? `${st.code} · ` : ''}{st.name}
+                        {st.code ? `${st.code} · ` : ''}
+                        {st.name}
                       </option>
                     ))}
                   </select>
                 ) : null}
                 <span className="text-[12px] text-ink-4">{submission.pageCount} trang</span>
                 {submission.totalScore !== null ? (
-                  <span className="text-[12.5px] text-ink">
-                    Tổng {formatMark(submission.totalScore)}
+                  <span className="rounded-sm bg-surface-2 px-2 py-0.5 text-[12.5px] font-semibold text-ink">
+                    Tổng {formatMark(submission.totalScore)}đ
                   </span>
                 ) : null}
 
-                <div className="ml-auto flex items-center gap-1.5">
+                <div className="ml-auto flex flex-wrap items-center gap-1.5">
+                  {onOpenTab && submission.status !== 'processing' ? (
+                    <button
+                      type="button"
+                      onClick={() => onOpenTab(session.mode !== 'mc-only' ? 'essay' : 'mc')}
+                      className="inline-flex h-8 items-center gap-1 rounded-md border border-line bg-surface-2 px-2.5 text-[12px] font-medium text-accent transition-colors hover:border-accent hover:bg-accent-soft"
+                    >
+                      Xem chấm
+                      <ArrowRight className="size-3" />
+                    </button>
+                  ) : null}
                   <label className="cursor-pointer">
                     <input
                       type="file"
@@ -299,23 +396,38 @@ export function ReceiveTab({
                       className="hidden"
                       onChange={(event) => event.target.files && void addPages(submission.id, event.target.files)}
                     />
-                    <span className="inline-flex h-8 items-center gap-1.5 rounded-md border border-line-strong bg-white px-2.5 text-[12.5px] text-ink hover:bg-surface-2">
+                    <span className="inline-flex h-8 items-center gap-1.5 rounded-md border border-line bg-surface-2 px-2.5 text-[12px] font-medium text-ink-2 transition-colors hover:bg-surface-3 hover:text-ink">
                       <ImagePlus className="size-3.5" />
                       Thêm trang
                     </span>
                   </label>
-                  <Button variant="ghost" size="sm" onClick={() => void regrade(submission.id)} disabled={busy === submission.id}>
-                    {busy === submission.id ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCcw className="size-3.5" />}
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => void regrade(submission.id)}
+                    disabled={busy === submission.id}
+                  >
+                    {busy === submission.id ? (
+                      <Loader2 className="size-3.5 animate-spin" />
+                    ) : (
+                      <RefreshCcw className="size-3.5" />
+                    )}
                     Chấm lại
                   </Button>
-                  <Button variant="ghost" size="sm" onClick={() => void remove(submission.id)} aria-label="Xoá bài">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => void remove(submission.id)}
+                    aria-label="Xoá bài"
+                    className="ml-1"
+                  >
                     <Trash2 className="size-3.5 text-danger" />
                   </Button>
                 </div>
               </div>
 
               {submission.pages.length > 0 ? (
-                <div className="mt-2.5 flex gap-2 overflow-x-auto pb-1">
+                <div className="mt-3 flex gap-2 overflow-x-auto pb-1">
                   {submission.pages.map((page) => (
                     <button
                       key={page.id}
@@ -335,7 +447,7 @@ export function ReceiveTab({
                         alt={`Trang ${page.pageIndex + 1}`}
                         className="h-24 w-auto rounded-sm border border-line object-cover group-hover:border-accent"
                       />
-                      <span className="absolute inset-0 flex items-center justify-center rounded-sm bg-black/45 text-[11px] font-medium text-white opacity-0 transition-opacity group-hover:opacity-100">
+                      <span className="absolute inset-0 flex items-center justify-center rounded-sm bg-ink/55 text-[11px] font-medium text-white opacity-0 transition-opacity group-hover:opacity-100">
                         Xem máy đọc
                       </span>
                     </button>

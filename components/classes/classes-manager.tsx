@@ -1,7 +1,7 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
-import { Loader2, Pencil, Plus, Trash2, Upload, Users } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Download, FileSpreadsheet, Loader2, Pencil, Plus, Trash2, Upload, Users } from 'lucide-react';
 import { AppFrame } from '@/components/shell/app-frame';
 import { ShellHeader } from '@/components/shell/app-shell';
 import { Button } from '@/components/ui/button';
@@ -9,8 +9,15 @@ import { Input } from '@/components/ui/input';
 import { Dialog } from '@/components/ui/dialog';
 import { useAuth } from '@/lib/auth-context';
 import { basePath } from '@/lib/api-url';
-import { parseRosterLines } from '@/lib/roster';
-import { SUBJECTS } from '@/lib/site';
+import {
+  downloadClassRosterXlsx,
+  downloadRosterTemplateCsv,
+  downloadRosterTemplateXlsx,
+  formatRosterPreviewText,
+  parseRosterFile,
+  parseRosterLines,
+} from '@/lib/roster';
+import { SUBJECTS, subjectLabel } from '@/lib/site';
 
 type ClassSummary = {
   id: string;
@@ -41,9 +48,12 @@ export function ClassesManager() {
 
   const [createOpen, setCreateOpen] = useState(false);
   const [newName, setNewName] = useState('');
-  const [newSubject, setNewSubject] = useState('toan');
-  const [newGrade, setNewGrade] = useState('9');
+  const [newSubject, setNewSubject] = useState('');
+  const [newGrade, setNewGrade] = useState('');
   const [newRosterText, setNewRosterText] = useState('');
+  const [fileError, setFileError] = useState('');
+  const pasteFileRef = useRef<HTMLInputElement>(null);
+  const createFileRef = useRef<HTMLInputElement>(null);
 
   const [renameOpen, setRenameOpen] = useState(false);
   const [renameVal, setRenameVal] = useState('');
@@ -52,6 +62,25 @@ export function ClassesManager() {
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteText, setPasteText] = useState('');
   const [autoSbd, setAutoSbd] = useState(true);
+
+  const pastePreview = useMemo(() => parseRosterLines(pasteText), [pasteText]);
+  const createPreview = useMemo(() => parseRosterLines(newRosterText), [newRosterText]);
+
+  const handleRosterFile = async (file: File, target: 'paste' | 'create') => {
+    setFileError('');
+    try {
+      const parsed = await parseRosterFile(file);
+      if (!parsed.length) {
+        setFileError('Không tìm thấy dòng danh sách hợp lệ trong tệp vừa chọn.');
+        return;
+      }
+      const formatted = formatRosterPreviewText(parsed);
+      if (target === 'paste') setPasteText(formatted);
+      else setNewRosterText(formatted);
+    } catch (err) {
+      setFileError(err instanceof Error ? err.message : 'Không đọc được tệp Excel / CSV.');
+    }
+  };
 
   const [quickCode, setQuickCode] = useState('');
   const [quickName, setQuickName] = useState('');
@@ -182,7 +211,7 @@ export function ClassesManager() {
 
   return (
     <AppFrame>
-      <div className="flex h-full flex-col overflow-hidden bg-surface-2">
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-surface-2">
         <ShellHeader
           title="Quản lý lớp học"
           subtitle="Lưu danh sách lớp & SBD để in phiếu chuẩn có QR riêng từng học sinh"
@@ -203,10 +232,10 @@ export function ClassesManager() {
               <Loader2 className="size-5 animate-spin text-ink-4" />
             </div>
           ) : !user ? (
-            <section className="mx-auto max-w-md rounded-lg border border-line bg-white p-8 text-center">
+            <section className="mx-auto max-w-md rounded-lg border border-line bg-surface p-8 text-center">
               <h1 className="text-lg font-semibold text-ink">Quản lý lớp học</h1>
               <p className="mt-2 text-sm text-ink-3">
-                Đăng nhập để tạo và lưu danh sách lớp học, SBD phục vụ trộn mã đề và chấm OMR tự động.
+                Đăng nhập để tạo và lưu danh sách lớp học, SBD / mã sinh viên phục vụ trộn mã đề và chấm OMR tự động.
               </p>
               <Button variant="blue" className="mt-4" onClick={() => openDialog('Đăng nhập để quản lý lớp học')}>
                 Đăng nhập
@@ -221,7 +250,7 @@ export function ClassesManager() {
               ) : null}
 
               <div className="grid items-start gap-4 md:grid-cols-[260px_minmax(0,1fr)]">
-                <aside className="rounded-lg border border-line bg-white p-3">
+                <aside className="rounded-lg border border-line bg-surface p-3">
                   <div className="mb-2 flex items-center justify-between px-2">
                     <span className="text-xs font-semibold uppercase tracking-wide text-ink-4">
                       Các lớp ({classes.length})
@@ -252,27 +281,54 @@ export function ClassesManager() {
                   </div>
                 </aside>
 
-                <section className="rounded-lg border border-line bg-white p-4">
+                <section className="rounded-lg border border-line bg-surface p-4">
                   {!detail ? (
                     <div className="py-12 text-center text-sm text-ink-3">
-                      Chọn một lớp ở cột bên trái hoặc tạo lớp mới để quản lý danh sách học sinh.
+                      Chọn một lớp ở cột bên trái hoặc tạo lớp mới để quản lý danh sách học sinh / học viên.
                     </div>
                   ) : (
                     <div>
                       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-3">
                         <div>
                           <h1 className="text-lg font-semibold text-ink">Lớp {detail.name}</h1>
-                          <p className="text-xs text-ink-3">{detail.students.length} học sinh</p>
+                          <p className="text-xs text-ink-3">
+                            {detail.students.length} học sinh / học viên
+                            {detail.subject ? ` · ${subjectLabel(detail.subject)}` : ''}
+                            {detail.grade ? ` · Khối ${detail.grade}` : ''}
+                          </p>
                         </div>
                         <div className="flex flex-wrap gap-2">
                           <Button
                             variant="outline"
                             size="sm"
-                            onClick={() => setPasteOpen(true)}
+                            onClick={() => {
+                              setFileError('');
+                              setPasteOpen(true);
+                            }}
                           >
                             <Upload className="size-3.5" />
                             Nhập CSV / Excel
                           </Button>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => downloadRosterTemplateXlsx()}
+                            title="Tải tệp Excel mẫu gồm cột SBD / Mã SV và Họ và tên"
+                          >
+                            <FileSpreadsheet className="size-3.5 text-ok" />
+                            Tải mẫu Excel
+                          </Button>
+                          {detail.students.length > 0 ? (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => downloadClassRosterXlsx(detail.name, detail.students)}
+                              title="Xuất danh sách lớp hiện tại ra tệp Excel (.xlsx)"
+                            >
+                              <Download className="size-3.5" />
+                              Xuất Excel
+                            </Button>
+                          ) : null}
                           <Button
                             variant="outline"
                             size="sm"
@@ -449,46 +505,82 @@ export function ClassesManager() {
         </h2>
         <div className="mt-3 space-y-3 text-sm">
           <label className="block">
-            <span className="mb-1 block text-xs font-medium text-ink-2">Tên lớp</span>
-            <Input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="Ví dụ: 9A1" />
+            <span className="mb-1 block text-xs font-medium text-ink-2">Tên lớp / Nhóm học phần</span>
+            <Input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="Ví dụ: 9A1, K65-CNTT..." />
           </label>
           <div className="grid grid-cols-2 gap-3">
             <label className="block">
-              <span className="mb-1 block text-xs font-medium text-ink-2">Môn (tuỳ chọn)</span>
-              <select
+              <span className="mb-1 block text-xs font-medium text-ink-2">Môn / Học phần (tuỳ chọn)</span>
+              <input
+                list="class-subject-options"
                 value={newSubject}
                 onChange={(e) => setNewSubject(e.target.value)}
-                className="h-9 w-full rounded-md border border-line bg-white px-2 text-sm"
-              >
+                placeholder="VD: Toán, Kinh tế vi mô…"
+                className="h-9 w-full rounded-md border border-line bg-surface px-2.5 text-sm text-ink outline-none focus:border-accent"
+              />
+              <datalist id="class-subject-options">
                 {SUBJECTS.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.label}
-                  </option>
+                  <option key={s.id} value={s.label} />
                 ))}
-              </select>
+              </datalist>
             </label>
             <label className="block">
-              <span className="mb-1 block text-xs font-medium text-ink-2">Khối lớp</span>
+              <span className="mb-1 block text-xs font-medium text-ink-2">Khối lớp (tuỳ chọn)</span>
               <Input
                 value={newGrade}
                 onChange={(e) => setNewGrade(e.target.value.replace(/\D/g, '').slice(0, 2))}
-                placeholder="9"
+                placeholder="1–12 hoặc để trống"
               />
             </label>
           </div>
-          <label className="block">
-            <span className="mb-1 block text-xs font-medium text-ink-2">
-              Danh sách học sinh ban đầu (tuỳ chọn)
-            </span>
+          <div>
+            <div className="mb-1 flex flex-wrap items-center justify-between gap-1.5">
+              <span className="text-xs font-medium text-ink-2">
+                Danh sách ban đầu (tuỳ chọn)
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => downloadRosterTemplateXlsx()}
+                  className="inline-flex h-6 items-center gap-1 rounded-sm border border-line bg-surface-2 px-2 text-[11px] font-medium text-ink-2 hover:bg-surface-3 hover:text-ink"
+                >
+                  <FileSpreadsheet className="size-3 text-ok" /> Mẫu Excel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => createFileRef.current?.click()}
+                  className="inline-flex h-6 items-center gap-1 rounded-sm border border-line bg-surface-2 px-2 text-[11px] font-medium text-ink-2 hover:bg-surface-3 hover:text-ink"
+                >
+                  <Upload className="size-3" /> Chọn tệp
+                </button>
+                <input
+                  ref={createFileRef}
+                  type="file"
+                  accept=".xlsx,.csv,.tsv,.txt"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    e.target.value = '';
+                    if (f) void handleRosterFile(f, 'create');
+                  }}
+                />
+              </div>
+            </div>
             <textarea
               value={newRosterText}
               onChange={(e) => setNewRosterText(e.target.value)}
               rows={5}
               placeholder={'09001 Nguyễn Văn An\n09002 Trần Minh Anh'}
-              className="w-full rounded-md border border-line p-2 font-mono text-xs"
+              className="w-full rounded-md border border-line bg-surface p-2 font-mono text-xs text-ink outline-none focus:border-accent"
             />
-          </label>
+            {createPreview.length > 0 ? (
+              <p className="mt-1 text-[11.5px] text-ok">
+                Đã nhận diện {createPreview.length} học sinh / học viên (tự bỏ dòng tiêu đề nếu có).
+              </p>
+            ) : null}
+          </div>
         </div>
+        {fileError ? <p role="alert" className="mt-2 text-xs text-danger">{fileError}</p> : null}
         <div className="mt-4 flex justify-end gap-2">
           <Button variant="ghost" size="sm" onClick={() => setCreateOpen(false)}>
             Huỷ
@@ -499,27 +591,85 @@ export function ClassesManager() {
         </div>
       </Dialog>
 
-      <Dialog open={pasteOpen} onClose={() => setPasteOpen(false)} labelledBy="cls-paste-title" className="max-w-md p-5">
+      <Dialog open={pasteOpen} onClose={() => setPasteOpen(false)} labelledBy="cls-paste-title" className="max-w-lg p-5">
         <h2 id="cls-paste-title" className="text-base font-semibold text-ink">
-          Nhập danh sách từ CSV / Excel
+          Nhập danh sách từ Excel / CSV
         </h2>
+        <p className="mt-1 text-xs leading-relaxed text-ink-3">
+          Tải tệp mẫu để điền đúng cột (<b>SBD / Mã SV</b>, <b>Họ và tên</b>), chọn trực tiếp tệp <code>.xlsx</code> / <code>.csv</code> từ máy, hoặc sao chép và dán trực tiếp từ Excel.
+        </p>
+
+        <div className="mt-3 flex flex-wrap items-center gap-2 rounded-md border border-line bg-surface-2 p-2.5">
+          <input
+            ref={pasteFileRef}
+            type="file"
+            accept=".xlsx,.csv,.tsv,.txt"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              e.target.value = '';
+              if (f) void handleRosterFile(f, 'paste');
+            }}
+          />
+          <Button
+            variant="blue"
+            size="sm"
+            type="button"
+            onClick={() => pasteFileRef.current?.click()}
+          >
+            <Upload className="size-3.5" />
+            Chọn tệp .xlsx / .csv
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            type="button"
+            onClick={() => downloadRosterTemplateXlsx()}
+          >
+            <FileSpreadsheet className="size-3.5 text-ok" />
+            Tải mẫu Excel (.xlsx)
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            type="button"
+            onClick={() => downloadRosterTemplateCsv()}
+          >
+            <Download className="size-3.5" />
+            Mẫu CSV
+          </Button>
+        </div>
+
+        {fileError ? (
+          <p role="alert" className="mt-2 rounded-md bg-danger-soft px-2.5 py-1.5 text-xs text-danger">
+            {fileError}
+          </p>
+        ) : null}
+
         <textarea
           value={pasteText}
           onChange={(e) => setPasteText(e.target.value)}
           rows={7}
-          placeholder={'Dán từng dòng:\n09001\tNguyễn Văn An\n09002, Trần Minh Anh\nhoặc chỉ họ tên'}
-          className="mt-3 w-full rounded-md border border-line p-2.5 font-mono text-xs"
+          placeholder={'Hoặc dán trực tiếp từng dòng từ Excel:\n09001\tNguyễn Văn An\n09002, Trần Minh Anh\nhoặc chỉ họ tên (hỗ trợ cả 3 cột STT · Mã SV · Họ tên)'}
+          className="mt-3 w-full rounded-md border border-line bg-surface p-2.5 font-mono text-xs text-ink outline-none focus:border-accent"
         />
-        <label className="mt-2 flex items-center gap-2 text-xs text-ink-2">
-          <input type="checkbox" checked={autoSbd} onChange={(e) => setAutoSbd(e.target.checked)} />
-          Tự đánh SBD theo thứ tự cho dòng chưa có mã
-        </label>
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+          <label className="flex items-center gap-2 text-xs text-ink-2">
+            <input type="checkbox" checked={autoSbd} onChange={(e) => setAutoSbd(e.target.checked)} />
+            Tự đánh SBD theo thứ tự cho dòng chưa có mã
+          </label>
+          {pastePreview.length > 0 ? (
+            <span className="rounded-sm bg-ok-soft px-2 py-0.5 text-[11.5px] font-medium text-ok tabular-nums">
+              Nhận diện {pastePreview.length} người
+            </span>
+          ) : null}
+        </div>
         <div className="mt-4 flex justify-end gap-2">
           <Button variant="ghost" size="sm" onClick={() => setPasteOpen(false)}>
             Huỷ
           </Button>
-          <Button variant="blue" size="sm" disabled={busy || !pasteText.trim()} onClick={() => void importPaste()}>
-            Nhập vào lớp
+          <Button variant="blue" size="sm" disabled={busy || !pastePreview.length} onClick={() => void importPaste()}>
+            Nhập {pastePreview.length > 0 ? `${pastePreview.length} người ` : ''}vào lớp
           </Button>
         </div>
       </Dialog>

@@ -76,7 +76,7 @@ export function Dropdown({
             role="menu"
             style={{ position: 'fixed', top: pos?.top ?? -9999, left: pos?.left ?? -9999 }}
             className={cn(
-              'z-[100] rounded-md border border-line bg-white p-1 opacity-100 shadow-[var(--shadow-md)]',
+              'z-[100] rounded-md border border-line bg-surface p-1 opacity-100 shadow-[var(--shadow-md)]',
               className,
             )}
           >

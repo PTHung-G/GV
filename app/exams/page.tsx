@@ -10,7 +10,7 @@ export const metadata: Metadata = {
 
 export default function ExamsPage() {
   return (
-    <ExamsShell subtitle="Thư viện 12 đề mẫu K–12 hoàn chỉnh kèm đáp án">
+    <ExamsShell subtitle={`Thư viện ${COMMUNITY_EXAMS.length} đề mẫu K–12 hoàn chỉnh kèm đáp án`}>
       <div className="mx-auto w-full max-w-(--page-max) px-(--gutter) pt-8 pb-16 sm:pt-12">
         <div className="w-full min-[520px]:mx-auto min-[520px]:w-[calc(round(down,100%_+_20px,230px)_-_20px)]">
           <header className="flex flex-wrap items-end justify-between gap-x-8 gap-y-2">

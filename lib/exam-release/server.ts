@@ -11,6 +11,7 @@ import type { Rubric } from '@/lib/grading/rubric';
 import { buildSheetTemplate, renderSheetHtml, type SheetTemplate } from '@/lib/grading/sheet-template';
 import { authorizeRelease, verifyPublishedIdentity } from './access';
 import { releaseArtifact, escapeHtml } from './render-server';
+import { autoSyncExamToBank } from '@/lib/server/question-bank-store';
 const sha=(value:string)=>createHash('sha256').update(value).digest('hex');
 const canonical=(value:unknown):string=>JSON.stringify(value,(_key,item)=>item&&typeof item==='object'&&!Array.isArray(item)?Object.fromEntries(Object.keys(item).sort().map(key=>[key,item[key]])):item);
 export type ReleaseVariantDetail={id:string;code:string;sessionId:string;mapping:ReleaseBuild['variants'][number]['mapping'];rubric:Rubric;template:SheetTemplate;printUrls:{exam:string;key:string;sheet:string}};
@@ -60,17 +61,26 @@ export async function publishRelease(ownerId:string,input:ReleaseInput,idempoten
    const rubric=normalizeRubric(variant.rubric);const totals=rubricTotals(rubric);
    const mcCount=rubric.questions.filter(q=>q.type==='mc').length;if(mcCount>60)throw new HttpError(422,'Phiếu hỗ trợ tối đa 60 câu A–D.','too_many_mc');
    const examHtml=releaseArtifact(input.title,variant.code,releaseId,variant.examHtml);
-   const keyBody='<h1>HƯỚNG DẪN CHẤM VÀ THANG ĐIỂM</h1><table><thead><tr><th>Câu</th><th>Đáp án / hướng dẫn</th><th>Điểm</th></tr></thead><tbody>'+variant.answerKey.map(q=>`<tr><td>${escapeHtml(q.label)}</td><td>${escapeHtml(q.answer)}${(q.steps??[]).map(step=>`<p>${escapeHtml(step.text)} <b>${escapeHtml(step.points??'')}</b></p>`).join('')}</td><td>${escapeHtml(q.points??'')}</td></tr>`).join('')+'</tbody></table>';
+   const keyBody='<h1>HƯỚNG DẪN CHẤM VÀ THANG ĐIỂM</h1><table><thead><tr><th>Câu</th><th>Đáp án / hướng dẫn</th><th>Điểm</th></tr></thead><tbody>'+variant.answerKey.map(q=>{const displayLabel=q.sectionNo?`Phần ${q.sectionNo} · Câu ${q.displayNo??q.label}`:/^\d+$/.test(q.label.trim())?`Câu ${q.label.trim()}`:q.label;return `<tr><td><b>${escapeHtml(displayLabel)}</b></td><td>${escapeHtml(q.answer)}${(q.steps??[]).map(step=>`<p>${escapeHtml(step.text)} <b>(${escapeHtml(step.points??'')}đ)</b></p>`).join('')}</td><td>${escapeHtml(q.points??'')}</td></tr>`;}).join('')+'</tbody></table>';
    const keyHtml=releaseArtifact(input.title,variant.code,releaseId,keyBody);
    const options={title:input.title,examCode:variant.code,className,sessionId,publishedIdentity:{variantId,token},...(classStudents.length?{students:classStudents}:{}),note:`Bộ in ${releaseId}. Mã đề ${variant.code}. Không dùng phiếu của mã khác.`};
-   const template=buildSheetTemplate(rubric,options);const sheetHtml=await renderSheetHtml(rubric,options);
+   const objectiveQuestions=rubric.questions.filter((q)=>q.type!=='essay');
+   const sheetRubric:Rubric=objectiveQuestions.length>0?{...rubric,questions:objectiveQuestions}:rubric;
+   const template=buildSheetTemplate(sheetRubric,options);const sheetHtml=await renderSheetHtml(sheetRubric,options);
    await client.query('insert into exam_snapshots(id,owner_id,title,exam_html,answer_key_html,source_exam_id) values($1,$2,$3,$4,$5,$6)',[snapshotId,ownerId,input.title,examHtml,keyHtml,input.sourceExamId]);
    await client.query('insert into rubric_revisions(id,snapshot_id,total_points,mc_points,essay_points,payload) values($1,$2,$3,$4,$5,$6)',[rubricId,snapshotId,totals.total,totals.mc,totals.essay,JSON.stringify(rubric)]);
    await client.query("insert into grading_sessions(id,owner_id,snapshot_id,rubric_revision_id,release_id,class_id,class_name,title,mode,sheet_mode,sheet_template) values($1,$2,$3,$4,$5,$6,$7,$8,$9,'template',$10)",[sessionId,ownerId,snapshotId,rubricId,releaseId,classId,className,`${input.title} · Mã ${variant.code}`,rubricMode(rubric),JSON.stringify(template)]);
    await client.query('insert into exam_release_variants(id,release_id,code,session_id,snapshot_id,rubric_revision_id,qr_token,exam_html,key_html,sheet_html,template,template_sha256,rubric,mapping) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)',[variantId,releaseId,variant.code,sessionId,snapshotId,rubricId,token,examHtml,keyHtml,sheetHtml,JSON.stringify(template),sha(canonical(template)),JSON.stringify(rubric),JSON.stringify(variant.mapping)]);
   }
   return releaseId;
- });return (await getRelease(ownerId,id))!;
+ });
+ void autoSyncExamToBank(ownerId, {
+   docId: input.sourceExamId,
+   title: input.title,
+   rawHtml: input.content,
+   answerKeyQuestions: input.answerKey,
+ }).catch(() => {});
+ return (await getRelease(ownerId,id))!;
 }
 export async function resolveRelease(id:string,qr:string) {
  await authorizeRelease(id);let parsed:{sid?:unknown}={};try{parsed=JSON.parse(qr);}catch{}

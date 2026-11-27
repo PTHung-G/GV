@@ -90,6 +90,14 @@ export function ExamDetail({ exam }: { exam: CommunityExam }) {
                 Lớp {exam.grade}
               </span>
             ) : null}
+            <span className="rounded-md bg-accent-soft px-2 py-[3px] text-xs font-medium text-accent tabular-nums">
+              {exam.questionCount} câu{exam.durationMinutes ? ` · ${exam.durationMinutes} phút` : ''}
+            </span>
+            {exam.examStandard ? (
+              <span className="rounded-md bg-surface-3 px-2 py-[3px] text-xs font-medium text-ink-2">
+                {exam.examStandard}
+              </span>
+            ) : null}
             <span className="ml-1 flex items-center gap-1.5">
               <span
                 className="grid size-[18px] place-items-center rounded-full text-[9px] font-semibold text-white"

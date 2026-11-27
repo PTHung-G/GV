@@ -1,4 +1,4 @@
-import { parseFragment, type DefaultTreeAdapterMap } from "parse5";
+import { parseFragment, serialize, type DefaultTreeAdapterMap } from "parse5";
 import { examContentHash } from "../exam-revision";
 import {
   formatTfStatements,
@@ -354,6 +354,55 @@ function keyNo(q: AnswerKeyQuestion): number {
   if (!m) fail("Nhãn đáp án cần là số câu hoặc “Câu N”.");
   return Number(m[1]);
 }
+
+const PRESERVED_DIV_CLASSES = new Set(["doc-header", "doc-grid", "doc-tf-list"]);
+const BLOCK_TAGS = new Set(["p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "table", "figure", "blockquote"]);
+
+type ChildNode = DefaultTreeAdapterMap["childNode"];
+
+/** Unwraps generic wrapper `<div>`s and converts inline-only `<div>`s to `<p>` so contentEditable/AI markup shuffles cleanly. */
+function normalizeContainerDivs(rawHtml: string): string {
+  const frag = parseFragment(rawHtml);
+  const flatten = (nodes: ChildNode[]): ChildNode[] => {
+    const out: ChildNode[] = [];
+    for (const node of nodes) {
+      if ("tagName" in node && node.tagName === "div") {
+        const cls = attr(node, "class").split(/\s+/).filter(Boolean);
+        if (!cls.some((c) => PRESERVED_DIV_CLASSES.has(c))) {
+          const kids = node.childNodes;
+          const hasBlockChild = kids.some((k) => "tagName" in k && BLOCK_TAGS.has(k.tagName));
+          if (hasBlockChild) {
+            out.push(...flatten(kids));
+            continue;
+          }
+          (node as Element).tagName = "p";
+          (node as Element).nodeName = "p";
+        }
+      }
+      out.push(node);
+    }
+    return out;
+  };
+  const nextNodes = flatten(frag.childNodes);
+  for (const n of nextNodes) {
+    if ("parentNode" in n) n.parentNode = frag;
+  }
+  frag.childNodes = nextNodes;
+  return serialize(frag);
+}
+
+/** Updates any `Mã đề: XXX` badge inside the exam header slice so variant `102` never prints `Mã đề: 101`. */
+function syncHeaderExamCode(examHtml: string, code: string): string {
+  const firstPartIdx = examHtml.search(/<(?:h[2-6]|p)\b[^>]*>\s*(?:<(?:b|strong)>)?\s*(?:PHẦN|Phần|SECTION|Câu|Bài)\s+/u);
+  const cutoff = firstPartIdx > 0 ? firstPartIdx : Math.min(examHtml.length, 1600);
+  const head = examHtml.slice(0, cutoff);
+  const tail = examHtml.slice(cutoff);
+  const replaced = head.replace(
+    /(Mã\s*đề(?:\s*thi)?\s*[:]\s*)([A-Za-z0-9_-]{1,24})/giu,
+    `$1${code}`,
+  );
+  return replaced + tail;
+}
 export function buildReleaseVariants(input: ReleaseInput): ReleaseBuild {
   if (!input || !input.reviewed)
     throw new Error("Hãy rà soát đề và barem rồi xác nhận trước khi chốt.");
@@ -389,6 +438,7 @@ export function buildReleaseVariants(input: ReleaseInput): ReleaseBuild {
     throw new Error(
       "Đề đã thay đổi so với barem. Hãy cập nhật đáp án trước khi chốt.",
     );
+  const workingContent = normalizeContainerDivs(input.content);
   if (
     !Array.isArray(input.answerKey) ||
     !input.answerKey.length ||
@@ -473,7 +523,7 @@ export function buildReleaseVariants(input: ReleaseInput): ReleaseBuild {
       variants: [
         {
           code: input.codes[0],
-          examHtml: input.content,
+          examHtml: syncHeaderExamCode(workingContent, input.codes[0]),
           answerKey: key,
           rubric,
           mapping: nos.map((no) => ({ sourceNo: no, printedNo: no })),
@@ -482,12 +532,12 @@ export function buildReleaseVariants(input: ReleaseInput): ReleaseBuild {
     };
   }
   const questions = parse(
-    input.content,
+    workingContent,
     (input.groups ?? []).map((g) => g.questionNos[0]),
     input.shuffleQuestions,
   );
   if (input.shuffleQuestions) {
-    const ast = parseFragment(input.content, { sourceCodeLocationInfo: true });
+    const ast = parseFragment(workingContent, { sourceCodeLocationInfo: true });
     const firstSection = ast.childNodes.find((n) => isSectionHeaderNode(n));
     if (
       firstSection?.sourceCodeLocation &&
@@ -538,11 +588,18 @@ export function buildReleaseVariants(input: ReleaseInput): ReleaseBuild {
       }
     }
   }
+  // Only check cross-question references inside actual question stems/bodies,
+  // ignoring standard section instructions like "Thí sinh trả lời từ Câu 1 đến Câu 6."
   if (
     input.shuffleQuestions &&
-    /(?:theo|ở|tại|trong|của|xem|như|từ)\s+câu\s+\d+|câu\s+(?:trên|trước|sau)/iu.test(
-      text(parseFragment(input.content)),
-    )
+    questions.some((q) => {
+      const qBody = text(parseFragment(workingContent.slice(q.start, q.end)))
+        .replace(/^\s*(?:Câu|Bài)\s+\d+(?:\s*\([^)]*điểm\))?\s*[.:)]/iu, "")
+        .replace(/từ\s+câu\s+\d+\s+đến\s+câu\s+\d+/giu, "");
+      return /(?:theo|ở|tại|trong|của|xem|như|từ)\s+câu\s+\d+|câu\s+(?:trên|trước|sau)/iu.test(
+        qBody,
+      );
+    })
   )
     fail(
       "Có tham chiếu số/thứ tự câu trong nội dung; ghim riêng không thể bảo đảm tham chiếu sau đổi số. Hãy tắt trộn câu.",
@@ -635,7 +692,7 @@ export function buildReleaseVariants(input: ReleaseInput): ReleaseBuild {
         printedNo = slot.no,
         printedDisplayNo = slot.displayNo,
         original = key[nos.indexOf(q.no)];
-      let unit = input.content.slice(q.start, q.end);
+      let unit = workingContent.slice(q.start, q.end);
       const usesSectionMeta =
         slot.displayNo !== slot.no || typeof original.sectionNo === "number";
       let next: AnswerKeyQuestion = {
@@ -758,7 +815,7 @@ export function buildReleaseVariants(input: ReleaseInput): ReleaseBuild {
       fail("Tổng điểm thay đổi khi ánh xạ.");
     return {
       code,
-      examHtml: patch(input.content, replacements),
+      examHtml: syncHeaderExamCode(patch(workingContent, replacements), code),
       answerKey,
       rubric: nextRubric,
       mapping,

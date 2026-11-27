@@ -26,7 +26,7 @@ type Stats = {
 
 function StatCard({ label, value, hint }: { label: string; value: string; hint?: string }) {
   return (
-    <div className="rounded-md border border-line bg-white px-3 py-2.5">
+    <div className="rounded-md border border-line bg-surface px-3 py-2.5">
       <p className="text-[11.5px] tracking-wide text-ink-4 uppercase">{label}</p>
       <p className="mt-0.5 text-[19px] leading-tight font-medium text-ink">{value}</p>
       {hint ? <p className="text-[11.5px] text-ink-4">{hint}</p> : null}
@@ -95,14 +95,14 @@ export function StatsTab({ session }: { session: SessionDetail }) {
         <StatCard label="Dưới 5" value={String(stats.belowAverageCount)} hint="học sinh cần kèm" />
       </div>
 
-      <div className="rounded-md border border-line bg-white p-4">
+      <div className="rounded-md border border-line bg-surface p-4">
         <h3 className="text-[13.5px] font-medium text-ink">Phổ điểm</h3>
         <div className="mt-3 flex items-end gap-1.5">
           {stats.distribution.map((count, index) => (
             <div key={index} className="flex flex-1 flex-col items-center gap-1">
               <span className="text-[11px] text-ink-4">{count || ''}</span>
               <div
-                className="w-full rounded-t bg-accent"
+                className="w-full rounded-sm bg-accent"
                 style={{ height: `${Math.max(2, (count / maxBucket) * 96)}px` }}
                 title={`${index}–${index + 1} điểm: ${count} bài`}
               />
@@ -114,7 +114,7 @@ export function StatsTab({ session }: { session: SessionDetail }) {
       </div>
 
       {stats.perQuestion.length > 0 ? (
-        <div className="rounded-md border border-line bg-white p-4">
+        <div className="rounded-md border border-line bg-surface p-4">
           <h3 className="text-[13.5px] font-medium text-ink">Tỉ lệ đúng từng câu</h3>
           <div className="mt-3 space-y-1.5">
             {stats.perQuestion.map((question) => {
@@ -148,7 +148,7 @@ export function StatsTab({ session }: { session: SessionDetail }) {
       ) : null}
 
       {stats.distractors.length > 0 ? (
-        <div className="rounded-md border border-line bg-white p-4">
+        <div className="rounded-md border border-line bg-surface p-4">
           <h3 className="text-[13.5px] font-medium text-ink">Phân bố phương án đã chọn</h3>
           <p className="mt-1 text-[12px] text-ink-4">
             Đáp án đúng in đậm. Nhiều em cùng chọn một phương án sai thường là lỗi hệ thống của lớp.

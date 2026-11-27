@@ -750,6 +750,13 @@ export async function renderSheetHtml(rubric: Rubric, options: SheetOptions): Pr
     overflow: hidden;
   }
   .sheet:last-child { page-break-after: auto; }
+  @media screen {
+    body { background: #f3f4f6; padding: 14px 0; overflow-x: hidden; }
+    .sheet { margin: 0 auto 14px; background: #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12); }
+  }
+  @media screen and (max-width: 830px) {
+    .sheet { zoom: calc((100vw - 24px) / 794px); }
+  }
   .header { position: absolute; left: ${mm(CONTENT_LEFT + ANCHOR_SAFE)}; top: ${mm(CONTENT_TOP)}; width: ${mm(CONTENT_WIDTH - QR_SIZE - ANCHOR_SAFE - 6 * MM)}; }
   .school { font-size: 8.5pt; text-transform: uppercase; letter-spacing: 0.02em; }
   .title { font-size: 14pt; font-weight: 700; margin-top: 1mm; letter-spacing: 0.04em; }

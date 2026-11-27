@@ -155,14 +155,14 @@ export function AppShell({
             type="button"
             onClick={() => setDrawerOpen(false)}
             aria-label="Đóng thanh bên"
-            className="fixed top-3 right-3 z-50 grid size-9 place-items-center rounded-full bg-white text-ink shadow-[var(--shadow-md)] lg:hidden"
+            className="fixed top-3 right-3 z-50 grid size-9 place-items-center rounded-full bg-surface text-ink shadow-[var(--shadow-md)] lg:hidden"
           >
             <X className="size-4" />
           </button>
         ) : null}
 
-        <div className="flex min-w-0 flex-1 flex-col">
-          <main className="flex min-w-0 flex-1 flex-col bg-white">{children}</main>
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface">{children}</main>
         </div>
 
         {hasAside ? (
@@ -176,7 +176,7 @@ export function AppShell({
             aria-hidden={!rightOpen}
             aria-label={asideTitle}
           >
-            <div className="flex h-full w-[400px] flex-col xl:w-[440px]">
+            <div className="flex h-full min-h-0 w-[400px] flex-col overflow-hidden xl:w-[440px]">
               {rightOpen ? (
                 <>
               <div className="flex h-14 shrink-0 items-center gap-2 border-b border-line px-3">
@@ -246,7 +246,7 @@ export function ShellHeader({
   }, []);
 
   return (
-    <header className="flex h-14 shrink-0 items-center gap-2 border-b border-surface-3 bg-white px-2.5 sm:px-3.5">
+    <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line bg-surface px-2.5 sm:px-3.5">
       {/* One control per boundary: while the rail is open its own chevron closes
           it, so this one only appears when there is nothing else to click. */}
       {!wide || !leftOpen ? (

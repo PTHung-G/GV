@@ -6,6 +6,7 @@ import { useState } from 'react';
 import { ChevronDown, LayoutGrid, LogOut, Menu, UserRound, X } from 'lucide-react';
 import { useAuth } from '@/lib/auth-context';
 import { useDocs } from '@/lib/docs-store';
+import { ThemeSwitcher } from '@/lib/theme-context';
 import { cn } from '@/lib/utils';
 import { basePath } from '@/lib/api-url';
 import { APP_NAME } from '@/lib/site';
@@ -174,7 +175,7 @@ export function SiteHeader() {
   const [mobileOpen, setMobileOpen] = useState(false);
 
   return (
-    <header className="sticky top-0 z-30 border-b border-line bg-white">
+    <header className="sticky top-0 z-30 border-b border-line bg-surface">
       <div className="grid h-14 grid-cols-[1fr_auto_1fr] items-center gap-2 px-(--gutter)">
         <div className="flex items-center justify-start gap-1">
           <button
@@ -189,14 +190,15 @@ export function SiteHeader() {
           <BrandLink className="-ml-1" />
         </div>
         <MainNav className="hidden items-center gap-1 xl:flex" />
-        <div className="col-start-3 flex justify-end">
+        <div className="col-start-3 flex items-center justify-end gap-2">
+          <ThemeSwitcher compact className="hidden sm:inline-flex" />
           <AccountMenu />
         </div>
       </div>
       {mobileOpen ? (
         <nav
           aria-label="Điều hướng di động"
-          className="border-t border-line bg-white px-(--gutter) py-3 xl:hidden"
+          className="border-t border-line bg-surface px-(--gutter) py-3 xl:hidden"
         >
           <div className="grid gap-1 sm:grid-cols-2">
             {MOBILE_LINKS.map((item) => (
@@ -209,6 +211,9 @@ export function SiteHeader() {
                 {item.label}
               </Link>
             ))}
+          </div>
+          <div className="mt-2 border-t border-line pt-2 sm:hidden">
+            <ThemeSwitcher className="w-full" />
           </div>
         </nav>
       ) : null}

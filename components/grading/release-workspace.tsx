@@ -163,7 +163,7 @@ export function ReleaseWorkspace({ releaseId }: { releaseId: string }) {
                           if (activeTab === "gradebook") loadGradebook();
                         });
                     }}
-                    className="rounded-md border border-line bg-white px-2 py-1 text-xs text-ink"
+                    className="rounded-md border border-line bg-surface px-2 py-1 text-xs text-ink"
                   >
                     <option value="">Chưa gắn lớp</option>
                     {savedClasses.map((c) => (
@@ -173,7 +173,7 @@ export function ReleaseWorkspace({ releaseId }: { releaseId: string }) {
                     ))}
                   </select>
                 </label>
-                <div className="inline-flex rounded-md border border-line bg-white p-0.5 text-xs">
+                <div className="inline-flex rounded-md border border-line bg-surface p-0.5 text-xs">
                   <button
                     type="button"
                     onClick={() => setActiveTab("overview")}
@@ -214,7 +214,7 @@ export function ReleaseWorkspace({ releaseId }: { releaseId: string }) {
       ) : null}
       {!release && !error ? <Loader2 className="size-5 animate-spin" /> : null}
       {release && activeTab === "gradebook" ? (
-        <section className="rounded-lg border border-line bg-white p-4">
+        <section className="rounded-lg border border-line bg-surface p-4">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="font-semibold">Bảng điểm hợp nhất theo lớp</h2>
@@ -297,9 +297,9 @@ export function ReleaseWorkspace({ releaseId }: { releaseId: string }) {
       ) : null}
       {release && activeTab === "overview" ? (
         <>
-          <section className="rounded-lg border border-line bg-white p-4">
+          <section className="rounded-lg border border-line bg-surface p-4">
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="mr-auto font-semibold">In / Lưu PDF</h2>
+              <h2 className="mr-auto font-semibold text-ink">In / Lưu PDF</h2>
               <select
                 aria-label="Loại bản in"
                 value={kind}
@@ -307,7 +307,7 @@ export function ReleaseWorkspace({ releaseId }: { releaseId: string }) {
                   setKind(e.target.value as typeof kind);
                   setReady(false);
                 }}
-                className="rounded-md border border-line px-2 py-2 text-sm"
+                className="rounded-md border border-line bg-surface-2 px-2 py-2 text-sm text-ink"
               >
                 <option value="exam">Đề thi</option>
                 <option value="key">Đáp án & barem</option>
@@ -320,7 +320,7 @@ export function ReleaseWorkspace({ releaseId }: { releaseId: string }) {
                   setCode(e.target.value);
                   setReady(false);
                 }}
-                className="rounded-md border border-line px-2 py-2 text-sm"
+                className="rounded-md border border-line bg-surface-2 px-2 py-2 text-sm text-ink"
               >
                 <option value="">Tất cả mã</option>
                 {release.variants.map((v) => (
@@ -365,8 +365,8 @@ export function ReleaseWorkspace({ releaseId }: { releaseId: string }) {
           <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_280px]">
             <ReleaseScan releaseId={releaseId} />
             <aside className="space-y-4">
-              <section className="rounded-lg border border-line bg-white p-4">
-                <h2 className="font-semibold">Dùng điện thoại chụp</h2>
+              <section className="rounded-lg border border-line bg-surface p-4">
+                <h2 className="font-semibold text-ink">Dùng điện thoại chụp</h2>
                 <p className="mt-1 text-xs text-ink-3">
                   Kết nối chỉ được gửi bài cho bộ in này, không mở barem hay các
                   bộ khác.
@@ -374,7 +374,7 @@ export function ReleaseWorkspace({ releaseId }: { releaseId: string }) {
                 <button
                   disabled={pairBusy}
                   onClick={() => void pairing()}
-                  className="mt-3 rounded-md border border-line px-3 py-2 text-sm hover:bg-surface-2"
+                  className="mt-3 rounded-md border border-line bg-surface-2 px-3 py-2 text-sm text-ink hover:bg-surface-3"
                 >
                   {pairBusy ? "Đang tạo…" : "Tạo mã kết nối"}
                 </button>
@@ -423,8 +423,8 @@ export function ReleaseWorkspace({ releaseId }: { releaseId: string }) {
                   </div>
                 ) : null}
               </section>
-              <section className="rounded-lg border border-line bg-white p-4">
-                <h2 className="font-semibold">Kết quả theo mã</h2>
+              <section className="rounded-lg border border-line bg-surface p-4">
+                <h2 className="font-semibold text-ink">Kết quả theo mã</h2>
                 <ul className="mt-2 space-y-2 text-sm">
                   {release.variants.map((v) => (
                     <li key={v.id}>
@@ -486,7 +486,7 @@ export function ReleasePair({ code }: { code: string }) {
       <button
         disabled={busy}
         onClick={() => void claim()}
-        className="mt-4 rounded bg-accent px-4 py-2 text-white"
+        className="mt-4 rounded-md bg-accent px-4 py-2 text-white"
       >
         {busy ? "Đang kết nối…" : "Kết nối thiết bị này"}
       </button>

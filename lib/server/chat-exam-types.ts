@@ -22,6 +22,15 @@ export type PlanDecision = 'proceed' | 'clarify' | 'confirm' | 'reject';
 /** `task_kind` short-circuits planning: answer or drive the UI without touching the exam. */
 export type TaskKind = 'generate' | 'ui_action' | 'direct_reply';
 
+/** Dynamic tool selected by the agent router for this turn. */
+export type AgentTool =
+  | 'chat'
+  | 'review_exam'
+  | 'patch_questions'
+  | 'generate_exam'
+  | 'generate_answer_key'
+  | 'open_release';
+
 export type Clarification = {
   kind: 'confirm' | 'choice';
   question: string;
@@ -34,6 +43,7 @@ export type ChatExamAction = 'replace' | 'append';
 export type ChatExamPlan = {
   decision: PlanDecision;
   taskKind: TaskKind;
+  tool?: AgentTool;
   action?: ChatExamAction;
   /** Prompt handed to the generator when decision === 'proceed'. */
   templatePrompt: string;

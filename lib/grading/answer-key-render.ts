@@ -14,18 +14,22 @@ export function renderAnswerKeyHtml(questions: AnswerKeyQuestion[], document: Do
   const shortQuestions = questions.filter((q) => isShort(q));
   const essayQuestions = questions.filter((q) => isEssay(q));
 
-  const boldCell = (txt: string) => {
+  const boldCell = (txt: string, center = false) => {
     const td = document.createElement('td');
+    if (center) td.style.textAlign = 'center';
     const p = document.createElement('p');
+    if (center) p.style.textAlign = 'center';
     const b = document.createElement('b');
     b.textContent = txt;
     p.appendChild(b);
     td.appendChild(p);
     return td;
   };
-  const textCell = (txt: string) => {
+  const textCell = (txt: string, center = false) => {
     const td = document.createElement('td');
+    if (center) td.style.textAlign = 'center';
     const p = document.createElement('p');
+    if (center) p.style.textAlign = 'center';
     p.textContent = txt;
     td.appendChild(p);
     return td;
@@ -45,7 +49,8 @@ export function renderAnswerKeyHtml(questions: AnswerKeyQuestion[], document: Do
   generalTitle.textContent = 'A. HƯỚNG DẪN CHUNG';
   section.appendChild(generalTitle);
   const generalText = document.createElement('p');
-  generalText.textContent = 'Học sinh làm theo cách khác, nếu đúng vẫn cho điểm tối đa.';
+  generalText.textContent =
+    'Học sinh trình bày theo cách khác, nếu hợp lý và đúng kết quả vẫn đạt điểm tối đa của phần đó.';
   section.appendChild(generalText);
 
   const keyTitle = document.createElement('h3');
@@ -54,7 +59,9 @@ export function renderAnswerKeyHtml(questions: AnswerKeyQuestion[], document: Do
 
   if (choiceQuestions.length) {
     const label = document.createElement('p');
-    label.textContent = 'I. Trắc nghiệm nhiều lựa chọn';
+    const b = document.createElement('b');
+    b.textContent = 'I. Phần trắc nghiệm nhiều phương án lựa chọn';
+    label.appendChild(b);
     section.appendChild(label);
 
     const table = document.createElement('table');
@@ -62,33 +69,36 @@ export function renderAnswerKeyHtml(questions: AnswerKeyQuestion[], document: Do
     table.setAttribute('data-answer-grid', '');
     table.style.borderCollapse = 'collapse';
     table.style.width = '100%';
+    const tbody = document.createElement('tbody');
 
     const rowLabels = document.createElement('tr');
-    rowLabels.appendChild(boldCell('Câu'));
+    rowLabels.appendChild(boldCell('Câu', true));
     const rowAnswers = document.createElement('tr');
-    rowAnswers.appendChild(boldCell('Đáp án'));
+    rowAnswers.appendChild(boldCell('Đáp án', true));
 
     for (const q of choiceQuestions) {
       const n = /(\d+)/.exec(q.label)?.[1] ?? q.label;
-      rowLabels.appendChild(boldCell(n));
-      rowAnswers.appendChild(textCell(q.answer));
+      rowLabels.appendChild(boldCell(n, true));
+      rowAnswers.appendChild(boldCell(q.answer, true));
     }
 
-    table.appendChild(rowLabels);
-    table.appendChild(rowAnswers);
+    tbody.appendChild(rowLabels);
+    tbody.appendChild(rowAnswers);
     const rowPoints = document.createElement('tr');
-    for (const value of ['Điểm', ...choiceQuestions.map((q) => q.points ?? '')]) {
-      const cell = document.createElement('td');
-      cell.textContent = value;
-      rowPoints.appendChild(cell);
+    rowPoints.appendChild(boldCell('Điểm', true));
+    for (const q of choiceQuestions) {
+      rowPoints.appendChild(textCell(q.points ?? '', true));
     }
-    table.appendChild(rowPoints);
+    tbody.appendChild(rowPoints);
+    table.appendChild(tbody);
     section.appendChild(table);
   }
 
   if (tfQuestions.length) {
     const label = document.createElement('p');
-    label.textContent = 'II. Trắc nghiệm Đúng/Sai';
+    const b = document.createElement('b');
+    b.textContent = 'II. Phần trắc nghiệm Đúng/Sai';
+    label.appendChild(b);
     section.appendChild(label);
 
     const table = document.createElement('table');
@@ -96,28 +106,42 @@ export function renderAnswerKeyHtml(questions: AnswerKeyQuestion[], document: Do
     table.setAttribute('data-tf-grid', '');
     table.style.borderCollapse = 'collapse';
     table.style.width = '100%';
+    const tbody = document.createElement('tbody');
 
     const head = document.createElement('tr');
-    for (const col of ['Câu', 'a', 'b', 'c', 'd', 'Điểm']) head.appendChild(boldCell(col));
-    table.appendChild(head);
+    for (const col of ['Câu', 'a', 'b', 'c', 'd', 'Điểm']) head.appendChild(boldCell(col, true));
+    tbody.appendChild(head);
 
     for (const q of tfQuestions) {
       const tr = document.createElement('tr');
       const n = /(\d+)/.exec(q.label)?.[1] ?? q.label;
-      tr.appendChild(boldCell(`Câu ${n}`));
+      tr.appendChild(boldCell(`Câu ${n}`, true));
       const flags = q.statements
-        ? [q.statements.a ? 'Đ' : 'S', q.statements.b ? 'Đ' : 'S', q.statements.c ? 'Đ' : 'S', q.statements.d ? 'Đ' : 'S']
-        : (q.answer || 'ĐSĐS').toUpperCase().replace(/[^ĐDSTF]/g, '').slice(0, 4).split('').map((c) => (c === 'Đ' || c === 'D' || c === 'T' ? 'Đ' : 'S'));
-      for (let i = 0; i < 4; i += 1) tr.appendChild(textCell(flags[i] ?? 'S'));
-      tr.appendChild(textCell(q.points ?? ''));
-      table.appendChild(tr);
+        ? [
+            q.statements.a ? 'Đ' : 'S',
+            q.statements.b ? 'Đ' : 'S',
+            q.statements.c ? 'Đ' : 'S',
+            q.statements.d ? 'Đ' : 'S',
+          ]
+        : (q.answer || 'ĐSĐS')
+            .toUpperCase()
+            .replace(/[^ĐDSTF]/g, '')
+            .slice(0, 4)
+            .split('')
+            .map((c) => (c === 'Đ' || c === 'D' || c === 'T' ? 'Đ' : 'S'));
+      for (let i = 0; i < 4; i += 1) tr.appendChild(boldCell(flags[i] ?? 'S', true));
+      tr.appendChild(textCell(q.points ?? '', true));
+      tbody.appendChild(tr);
     }
+    table.appendChild(tbody);
     section.appendChild(table);
   }
 
   if (shortQuestions.length) {
     const label = document.createElement('p');
-    label.textContent = 'III. Trắc nghiệm trả lời ngắn';
+    const b = document.createElement('b');
+    b.textContent = 'III. Phần trắc nghiệm trả lời ngắn';
+    label.appendChild(b);
     section.appendChild(label);
 
     const table = document.createElement('table');
@@ -125,48 +149,58 @@ export function renderAnswerKeyHtml(questions: AnswerKeyQuestion[], document: Do
     table.setAttribute('data-short-grid', '');
     table.style.borderCollapse = 'collapse';
     table.style.width = '100%';
+    const tbody = document.createElement('tbody');
 
     const head = document.createElement('tr');
-    for (const col of ['Câu', 'Đáp án', 'Điểm']) head.appendChild(boldCell(col));
-    table.appendChild(head);
+    for (const col of ['Câu', 'Đáp án', 'Điểm']) head.appendChild(boldCell(col, true));
+    tbody.appendChild(head);
 
     for (const q of shortQuestions) {
       const tr = document.createElement('tr');
       const n = /(\d+)/.exec(q.label)?.[1] ?? q.label;
-      tr.appendChild(boldCell(`Câu ${n}`));
-      tr.appendChild(textCell(q.answer));
-      tr.appendChild(textCell(q.points ?? ''));
-      table.appendChild(tr);
+      tr.appendChild(boldCell(`Câu ${n}`, true));
+      tr.appendChild(boldCell(q.answer, true));
+      tr.appendChild(textCell(q.points ?? '', true));
+      tbody.appendChild(tr);
     }
+    table.appendChild(tbody);
     section.appendChild(table);
   }
 
   if (essayQuestions.length) {
-    const sub = document.createElement('h3');
-    sub.textContent = 'Hướng dẫn chấm phần tự luận';
-    section.appendChild(sub);
+    const label = document.createElement('p');
+    const b = document.createElement('b');
+    b.textContent = 'Phần tự luận — Hướng dẫn chấm chi tiết';
+    label.appendChild(b);
+    section.appendChild(label);
 
     const table = document.createElement('table');
     table.setAttribute('border', '1');
     table.setAttribute('data-rubric', '');
     table.style.borderCollapse = 'collapse';
     table.style.width = '100%';
+    const tbody = document.createElement('tbody');
 
     const head = document.createElement('tr');
-    for (const text of ['Câu', 'Ý', 'Nội dung', 'Điểm']) head.appendChild(boldCell(text));
-    table.appendChild(head);
+    for (const text of ['Câu', 'Ý', 'Nội dung trình bày', 'Điểm']) head.appendChild(boldCell(text, true));
+    tbody.appendChild(head);
 
     for (const q of essayQuestions) {
-      const steps = q.steps ?? [];
+      const steps = q.steps?.length
+        ? q.steps
+        : [{ text: q.answer || 'Trình bày đúng phương pháp và kết quả', points: q.points }];
       steps.forEach((step, i) => {
         const tr = document.createElement('tr');
 
         const cLabel = document.createElement('td');
+        cLabel.style.textAlign = 'center';
         if (i === 0) {
           const p = document.createElement('p');
-          const b = document.createElement('b');
-          b.textContent = q.label;
-          p.appendChild(b);
+          p.style.textAlign = 'center';
+          const bEl = document.createElement('b');
+          const cleanLbl = /^\d+$/.test(q.label.trim()) ? `Câu ${q.label.trim()}` : q.label;
+          bEl.textContent = cleanLbl;
+          p.appendChild(bEl);
           if (q.points) {
             p.appendChild(document.createElement('br'));
             const it = document.createElement('i');
@@ -177,15 +211,17 @@ export function renderAnswerKeyHtml(questions: AnswerKeyQuestion[], document: Do
         }
         tr.appendChild(cLabel);
 
-        const cY = document.createElement('td');
-        cY.appendChild(document.createElement('p'));
-        tr.appendChild(cY);
+        const subMatch = /^\s*([a-dA-D]|\d+)\s*[.)]\s*([\s\S]+)$/.exec(step.text);
+        const yText = subMatch ? `${subMatch[1]})` : '';
+        const bodyText = subMatch ? subMatch[2].trim() : step.text;
 
-        tr.appendChild(textCell(step.text));
-        tr.appendChild(textCell(step.points ?? ''));
-        table.appendChild(tr);
+        tr.appendChild(textCell(yText, true));
+        tr.appendChild(textCell(bodyText, false));
+        tr.appendChild(textCell(step.points ?? '', true));
+        tbody.appendChild(tr);
       });
     }
+    table.appendChild(tbody);
     section.appendChild(table);
   }
 

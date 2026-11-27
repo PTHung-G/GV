@@ -39,8 +39,8 @@ export function SettingsTab({ session }: { session: SessionDetail }) {
 
   return (
     <div className="grid gap-4 lg:grid-cols-2">
-      <div className="rounded-md border border-line bg-white p-4">
-        <h3 className="text-[14px] font-medium text-ink">Thông tin đợt chấm</h3>
+      <div className="rounded-lg border border-line bg-surface p-4">
+        <h3 className="text-[14px] font-semibold text-ink">Thông tin đợt chấm</h3>
         <dl className="mt-3 space-y-1.5 text-[13px]">
           {[
             ['Đề', session.title],
@@ -86,11 +86,11 @@ export function SettingsTab({ session }: { session: SessionDetail }) {
         ) : null}
       </div>
 
-      <div className="rounded-md border border-line bg-white p-4">
-        <h3 className="text-[14px] font-medium text-ink">Đáp án & barem</h3>
+      <div className="rounded-lg border border-line bg-surface p-4">
+        <h3 className="text-[14px] font-semibold text-ink">Đáp án &amp; barem</h3>
         <div className="mt-2 max-h-[420px] space-y-1.5 overflow-y-auto">
           {session.rubric.questions.map((question) => (
-            <div key={question.no} className="rounded-sm border border-surface-3 px-2.5 py-1.5">
+            <div key={question.no} className="rounded-sm border border-surface-3 bg-surface-2 px-2.5 py-1.5">
               <div className="flex items-center justify-between text-[12.5px]">
                 <span className="text-ink">Câu {question.no}</span>
                 <span className="text-ink-4">{formatMark(question.points)} điểm</span>
@@ -117,7 +117,7 @@ export function SettingsTab({ session }: { session: SessionDetail }) {
           ))}
         </div>
       </div>
-        <div className="rounded-md border border-danger/20 bg-white p-4 lg:col-span-2">
+        <div className="rounded-lg border border-danger/25 bg-surface p-4 lg:col-span-2">
           <p className="text-[12px] leading-relaxed text-ink-4">
             Xoá đợt chấm sẽ xoá luôn ảnh bài làm, điểm và lịch sử sửa điểm.
           </p>

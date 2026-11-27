@@ -61,8 +61,8 @@ export async function POST(req: NextRequest) {
     if (/\*\*[^*]+\*\*/.test(content)) {
       issues.push({ code: 'markdown_leftover', message: 'Còn ký hiệu Markdown (**) chưa chuyển sang thẻ.' });
     }
-    if (body.mode !== 'append' && !/<h1/i.test(content)) {
-      issues.push({ code: 'missing_title', message: 'Thiếu tiêu đề <h1> của đề.' });
+    if (body.mode !== 'append' && !/<h1/i.test(content) && !/class\s*=\s*["'][^"']*doc-header/i.test(content)) {
+      issues.push({ code: 'missing_title', message: 'Thiếu tiêu đề đầu trang của đề.' });
     }
 
     const questionCount = (content.match(/<b>\s*Câu\s+\d+/gi) ?? []).length;
