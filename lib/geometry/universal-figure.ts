@@ -284,6 +284,39 @@ export async function renderVegaLiteChart(vegaLiteSpec: Record<string, unknown>)
   return svg;
 }
 
+const MERMAID_VAR_COLORS: Record<string, string> = {
+  '--bg': '#ffffff',
+  '--fg': '#111827',
+  '--accent': '#2563eb',
+  '--_text': '#111827',
+  '--_text-sec': '#4b5563',
+  '--_text-muted': '#6b7280',
+  '--_text-faint': '#9ca3af',
+  '--_line': '#475569',
+  '--_arrow': '#1e293b',
+  '--_node-fill': '#f8fafc',
+  '--_node-stroke': '#334155',
+  '--_group-fill': '#ffffff',
+  '--_group-hdr': '#f1f5f9',
+  '--_inner-stroke': '#cbd5e1',
+  '--_key-badge': '#e2e8f0',
+};
+
+function inlineMermaidSvgStyles(svg: string): string {
+  return svg
+    .replace(/<style\b[\s\S]*?<\/style>/gi, '')
+    .replace(/\sstyle="[^"]*--(?:bg|fg|accent)[^"]*"/gi, '')
+    .replace(/var\(\s*(--[a-z0-9_-]+)\s*\)/gi, (_m, varName: string) => {
+      return MERMAID_VAR_COLORS[varName] ?? '#111827';
+    })
+    .replace(/<svg\b([^>]*)>/i, (_m, attrs: string) => {
+      const hasFont = /\bfont-family\s*=/i.test(attrs);
+      return hasFont
+        ? `<svg${attrs}>`
+        : `<svg${attrs} font-family="'Inter', system-ui, -apple-system, sans-serif">`;
+    });
+}
+
 /**
  * Renders Mermaid diagram (flowchart, mindmap, sequence, state) into crisp SVG.
  */
@@ -300,7 +333,7 @@ export async function renderMermaidDiagram(code: string): Promise<string> {
   if (!svg || !/<svg\b/i.test(svg)) {
     throw new Error('Không dựng được sơ đồ Mermaid.');
   }
-  return svg;
+  return inlineMermaidSvgStyles(svg);
 }
 
 /**

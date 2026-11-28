@@ -44,8 +44,28 @@ const DROP_SUBTREE = new Set([
 ]);
 
 const ATTRS = new Set(
-  'class id viewbox xmlns d x y x1 y1 x2 y2 cx cy r rx ry points fill stroke stroke-width stroke-dasharray stroke-linecap stroke-linejoin transform text-anchor dominant-baseline markerwidth markerheight refx refy orient markerunits preserveaspectratio colspan rowspan width height alt display mathvariant encoding columnalign rowspacing columnspacing stretchy fence separator accent accentunder notation scriptlevel data-page-break data-columns data-bank-uid data-bank-subject data-bank-node data-fig-scale data-fig-rotate data-fig-align style'.split(' '),
+  'class id viewbox xmlns d x y x1 y1 x2 y2 cx cy r rx ry points fill stroke stroke-width stroke-dasharray stroke-linecap stroke-linejoin transform text-anchor dominant-baseline markerwidth markerheight refx refy orient markerunits marker-end marker-start marker-mid font-size font-weight font-family font-style dy dx opacity fill-opacity stroke-opacity preserveaspectratio colspan rowspan width height alt display mathvariant encoding columnalign rowspacing columnspacing stretchy fence separator accent accentunder notation scriptlevel data-page-break data-columns data-bank-uid data-bank-subject data-bank-node data-fig-scale data-fig-rotate data-fig-align style'.split(' '),
 );
+
+const SVG_VAR_FALLBACKS: Record<string, string> = {
+  '--bg': '#ffffff',
+  '--fg': '#111827',
+  '--accent': '#2563eb',
+  '--_text': '#111827',
+  '--_text-sec': '#4b5563',
+  '--_text-muted': '#6b7280',
+  '--_text-faint': '#9ca3af',
+  '--_line': '#475569',
+  '--_arrow': '#1e293b',
+  '--_node-fill': '#f8fafc',
+  '--_node-stroke': '#334155',
+  '--_group-fill': '#ffffff',
+  '--_group-hdr': '#f1f5f9',
+  '--_inner-stroke': '#cbd5e1',
+  '--_key-badge': '#e2e8f0',
+};
+
+const LOCAL_URL_FRAGMENT_REF = /^url\(\s*#([A-Za-z0-9_.:-]+)\s*\)$/;
 
 const SAFE_STYLES = new Set(
   'color background-color text-align font-size font-family font-weight font-style text-decoration line-height vertical-align break-after page-break-after break-inside grid-template-columns column-gap row-gap width max-width height margin margin-left margin-right display transform transform-origin --header-columns --header-space-after --header-line-height --header-column-gap'.split(' '),
@@ -165,6 +185,20 @@ function sanitizeAttrs(el: Element, origin?: string): void {
       if (LOCAL_FRAGMENT_REF.test(ref)) {
         nextAttrs.push({ ...attr, value: ref });
       }
+      continue;
+    }
+
+    if (lower === 'marker-end' || lower === 'marker-start' || lower === 'marker-mid') {
+      const m = LOCAL_URL_FRAGMENT_REF.exec(attr.value.trim());
+      if (m) nextAttrs.push({ ...attr, value: `url(#${m[1]})` });
+      continue;
+    }
+
+    if ((lower === 'fill' || lower === 'stroke') && /var\(--/i.test(attr.value)) {
+      const resolved = attr.value.replace(/var\(\s*(--[a-z0-9_-]+)\s*\)/gi, (_m, v: string) => {
+        return SVG_VAR_FALLBACKS[v] ?? '#111827';
+      });
+      nextAttrs.push({ ...attr, value: resolved });
       continue;
     }
 
