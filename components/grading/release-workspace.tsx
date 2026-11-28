@@ -64,7 +64,34 @@ export function ReleaseWorkspace({ releaseId }: { releaseId: string }) {
     [savedClasses, setSavedClasses] = useState<Array<{ id: string; name: string; studentCount: number }>>([]),
     [gradebook, setGradebook] = useState<GradebookPayload | null>(null),
     [gbBusy, setGbBusy] = useState(false);
+  const [printHtml, setPrintHtml] = useState("");
+  const [printPending, setPrintPending] = useState(false);
   const frame = useRef<HTMLIFrameElement>(null);
+  // Gateways/CDNs may force X-Frame-Options on frame-navigations, so the
+  // immutable print preview is fetched with the session and rendered via
+  // srcDoc instead of an iframe src navigation.
+  useEffect(() => {
+    let active = true;
+    setPrintPending(true);
+    fetch(
+      basePath(
+        `/api/exam-releases/${releaseId}/print?kind=${kind}${code ? `&code=${encodeURIComponent(code)}` : ""}`,
+      ),
+    )
+      .then(async (r) => {
+        const html = r.ok ? await r.text() : "";
+        if (active) setPrintHtml(html);
+      })
+      .catch(() => {
+        if (active) setPrintHtml("");
+      })
+      .finally(() => {
+        if (active) setPrintPending(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [releaseId, kind, code]);
   const loadGradebook = useCallback(() => {
     setGbBusy(true);
     fetch(basePath(`/api/exam-releases/${releaseId}/gradebook`), { cache: "no-store" })
@@ -347,16 +374,20 @@ export function ReleaseWorkspace({ releaseId }: { releaseId: string }) {
                 In / Lưu PDF
               </button>
             </div>
-            <iframe
-              ref={frame}
-              title="Bản in bất biến"
-              sandbox="allow-same-origin allow-modals"
-              src={basePath(
-                `/api/exam-releases/${releaseId}/print?kind=${kind}${code ? `&code=${encodeURIComponent(code)}` : ""}`,
-              )}
-              onLoad={() => setReady(true)}
-              className="mt-3 h-[48dvh] w-full rounded-md border border-line"
-            />
+            {printPending ? (
+              <div className="mt-3 grid h-[48dvh] w-full place-items-center rounded-md border border-line bg-surface-2 text-sm text-ink-3">
+                Đang tải bản in…
+              </div>
+            ) : (
+              <iframe
+                ref={frame}
+                title="Bản in bất biến"
+                sandbox="allow-same-origin allow-modals"
+                srcDoc={printHtml}
+                onLoad={() => setReady(true)}
+                className="mt-3 h-[48dvh] w-full rounded-md border border-line"
+              />
+            )}
             <p className="mt-2 text-xs text-ink-3">
               A4, tỷ lệ 100%, tắt đầu/chân trang. Barem là tài liệu giáo viên,
               in riêng với đề và phiếu.
