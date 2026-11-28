@@ -67,7 +67,9 @@ const DEFAULT_PARAMS: Record<FigureKind, Record<string, number | boolean>> = {
   'triangle-right': { ab: 6, ac: 8, altitude: true },
   'triangle-sides': { a: 5, b: 6, c: 7 },
   'circle-tangents': { r: 2, d: 4 },
+  'semicircle-tangents': { r: 2.5, angle: 55, showIJ: true },
   parabola: { a: 1, b: -2, c: -1 },
+  'geometry-2d': {},
 };
 
 /** Resizes oversized raster images on a canvas so documents stay crisp and lightweight. */
@@ -151,7 +153,10 @@ export function FigureDialog({ open, initialSpec, onClose, onInsert }: Props) {
     if (initialSpec && FIGURE_KINDS.includes(initialSpec.kind)) {
       setTab('parametric');
       setKind(initialSpec.kind);
-      setParams({ ...DEFAULT_PARAMS[initialSpec.kind], ...(initialSpec.params ?? {}) });
+      setParams({
+        ...DEFAULT_PARAMS[initialSpec.kind],
+        ...((initialSpec.params ?? {}) as Record<string, number | boolean>),
+      });
       setCaption(initialSpec.caption ?? '');
       setSize('65%');
     } else if (!initialSpec) {

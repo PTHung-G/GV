@@ -538,7 +538,7 @@ export function QuestionBank() {
                 </div>
                 <p className="text-xs text-ink-3">
                   {tab === "system"
-                    ? "Cây kiến thức 24 môn (Lớp 8–9) kèm chỉ mục đổi câu tức thì không cần AI."
+                    ? "Cây kiến thức 24 môn (Lớp 8–9) hỗ trợ đổi câu tương tự và tạo đề theo ma trận tức thì."
                     : "Câu hỏi tự động đồng bộ vào kho khi bạn xuất đề hoặc phát hành bộ in."}
                 </p>
               </div>

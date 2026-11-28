@@ -6,9 +6,21 @@
  * Shows the student's scanned paper alongside the frozen rubric steps, quoted AI evidence,
  * 1-click quick mark chips (0 / ½ / Đủ), and rapid paper-to-paper navigation.
  */
-import { useCallback, useEffect, useState } from 'react';
-import { ArrowLeft, ArrowRight, Check, Loader2 } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  AlertCircle,
+  ArrowLeft,
+  ArrowRight,
+  Check,
+  Loader2,
+  Maximize2,
+  RotateCw,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { renderMathInHtml } from '@/lib/math';
 import { cn } from '@/lib/utils';
 import {
   formatMark,
@@ -18,6 +30,34 @@ import {
   type SessionDetail,
   type SubmissionSummary,
 } from '@/lib/grading-client';
+
+function escapeHtmlText(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function MathInline({ text, className }: { text: string; className?: string }) {
+  const html = useMemo(() => {
+    const escaped = escapeHtmlText(text).replace(/\r?\n/g, '<br />');
+    return /\$|\\\[|\\\(|\\begin\{/.test(text) ? renderMathInHtml(escaped) : escaped;
+  }, [text]);
+  return <span className={className} dangerouslySetInnerHTML={{ __html: html }} />;
+}
+
+function extractFailureReasons(flags: string[] | undefined): string[] {
+  if (!Array.isArray(flags)) return [];
+  const out: string[] = [];
+  for (const f of flags) {
+    if (f.startsWith('grading-failed:')) {
+      const msg = f.slice('grading-failed:'.length).trim();
+      if (msg && !out.includes(msg)) out.push(msg);
+    }
+  }
+  return out;
+}
 
 type EssayRow = {
   submissionId: string;
@@ -52,6 +92,12 @@ export function EssayTab({
   const [activeId, setActiveId] = useState<string | null>(null);
   const [view, setView] = useState<'paper' | 'question'>('paper');
   const [questionNo, setQuestionNo] = useState<number | null>(null);
+  const [rotations, setRotations] = useState<Record<string, number>>({});
+  const [lightbox, setLightbox] = useState<{ url: string; title: string; pageId: string; zoom: number } | null>(null);
+
+  const rotatePage = (pageId: string) => {
+    setRotations((prev) => ({ ...prev, [pageId]: ((prev[pageId] ?? 0) + 90) % 360 }));
+  };
 
   const essayQuestions = session.rubric.questions.filter((question) => question.type === 'essay');
 
@@ -206,22 +252,62 @@ export function EssayTab({
       </div>
 
       {view === 'paper' && active ? (
-        <div className="mt-3 grid gap-4 lg:grid-cols-[300px_1fr]">
+        <div className="mt-3 grid gap-4 lg:grid-cols-[320px_1fr]">
           <div>
-            <div className="max-h-[480px] space-y-2 overflow-y-auto rounded-lg border border-line bg-surface-2 p-2">
+            <div className="max-h-[520px] space-y-2.5 overflow-y-auto rounded-lg border border-line bg-surface-2 p-2">
               {active.pages.length === 0 ? (
                 <p className="py-12 text-center text-[12px] text-ink-4">Bài này chưa có ảnh trang làm bài.</p>
               ) : (
-                active.pages.map((page) => (
-                  <a key={page.id} href={pageUrl(page.id)} target="_blank" rel="noreferrer" className="block">
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={pageUrl(page.id)}
-                      alt={`Trang ${page.pageIndex + 1}`}
-                      className="w-full rounded-sm border border-line"
-                    />
-                  </a>
-                ))
+                active.pages.map((page) => {
+                  const deg = rotations[page.id] ?? 0;
+                  const title = `${active.studentName || active.label || 'Bài'} · Trang ${page.pageIndex + 1}`;
+                  return (
+                    <div key={page.id} className="overflow-hidden rounded-sm border border-line bg-surface">
+                      <div className="flex items-center justify-between border-b border-line bg-surface-2 px-2 py-1 text-[11px] text-ink-3">
+                        <span>Trang {page.pageIndex + 1}</span>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => rotatePage(page.id)}
+                            title="Xoay ảnh 90°"
+                            aria-label={`Xoay trang ${page.pageIndex + 1}`}
+                            className="inline-flex h-6 items-center gap-1 rounded-sm px-1.5 text-ink-2 hover:bg-surface-3 hover:text-ink"
+                          >
+                            <RotateCw className="size-3" />
+                            Xoay
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setLightbox({ url: pageUrl(page.id), title, pageId: page.id, zoom: 1 })
+                            }
+                            title="Phóng to toàn màn hình"
+                            aria-label={`Phóng to trang ${page.pageIndex + 1}`}
+                            className="inline-flex h-6 items-center gap-1 rounded-sm px-1.5 text-accent hover:bg-accent-soft"
+                          >
+                            <Maximize2 className="size-3" />
+                            Phóng to
+                          </button>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setLightbox({ url: pageUrl(page.id), title, pageId: page.id, zoom: 1 })
+                        }
+                        className="block w-full overflow-hidden p-1 text-left"
+                      >
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={pageUrl(page.id)}
+                          alt={`Trang ${page.pageIndex + 1}`}
+                          style={deg ? { transform: `rotate(${deg}deg)` } : undefined}
+                          className="w-full rounded-sm transition-transform"
+                        />
+                      </button>
+                    </div>
+                  );
+                })
               )}
             </div>
 
@@ -266,6 +352,17 @@ export function EssayTab({
           </div>
 
           <div className="space-y-3">
+            {active.essayStatus === 'failed' || extractFailureReasons(active.flags).length > 0 ? (
+              <div className="flex items-start gap-2 rounded-md border border-danger/35 bg-danger-soft px-3.5 py-2.5 text-[12.5px] text-danger">
+                <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden />
+                <div className="space-y-0.5">
+                  <p className="font-semibold">AI không chấm tự động được bài này — thầy/cô có thể nhập điểm thủ công ngay bên dưới:</p>
+                  {extractFailureReasons(active.flags).map((reason) => (
+                    <p key={reason}>{reason}</p>
+                  ))}
+                </div>
+              </div>
+            ) : null}
             {essayQuestions.map((question) => {
               const questionRows = rows.filter(
                 (row) => row.submissionId === active.id && row.questionNo === question.no,
@@ -303,10 +400,12 @@ export function EssayTab({
                         <div key={step.key} className="rounded-md border border-surface-3 bg-surface-2 p-2.5">
                           <div className="flex flex-wrap items-start justify-between gap-2">
                             <div className="min-w-0 flex-1">
-                              <p className="text-[13px] font-medium text-ink">{step.text}</p>
+                              <p className="text-[13px] font-medium text-ink">
+                                <MathInline text={step.text} />
+                              </p>
                               {row?.evidence ? (
                                 <p className="mt-1 border-l-2 border-line pl-2 text-[12px] text-ink-3 italic">
-                                  “{row.evidence}”
+                                  “<MathInline text={row.evidence} />”
                                 </p>
                               ) : (
                                 <p className="mt-1 text-[12px] text-ink-4">Chưa có căn cứ trích dẫn.</p>
@@ -392,14 +491,21 @@ export function EssayTab({
                         {formatMark(submission.essayScore)} điểm tự luận
                       </span>
                       {submission.pages[0] ? (
-                        <a
-                          href={pageUrl(submission.pages[0].id)}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="ml-auto text-[12px] font-medium text-accent hover:underline"
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setLightbox({
+                              url: pageUrl(submission.pages[0].id),
+                              title: `${submission.studentName || submission.label || 'Bài'} · Trang 1`,
+                              pageId: submission.pages[0].id,
+                              zoom: 1,
+                            })
+                          }
+                          className="ml-auto inline-flex items-center gap-1 text-[12px] font-medium text-accent hover:underline"
                         >
+                          <Maximize2 className="size-3" />
                           Xem ảnh bài làm
-                        </a>
+                        </button>
                       ) : null}
                     </div>
 
@@ -429,10 +535,12 @@ export function EssayTab({
                         return (
                           <div key={step.key} className="flex flex-wrap items-start gap-2 rounded-sm bg-surface-2 p-2">
                             <div className="min-w-0 flex-1">
-                              <p className="text-[12.5px] text-ink">{step.text}</p>
+                              <p className="text-[12.5px] text-ink">
+                                <MathInline text={step.text} />
+                              </p>
                               {row?.evidence ? (
                                 <p className="mt-0.5 border-l-2 border-line pl-2 text-[11.5px] text-ink-3 italic">
-                                  “{row.evidence}”
+                                  “<MathInline text={row.evidence} />”
                                 </p>
                               ) : null}
                             </div>
@@ -484,6 +592,77 @@ export function EssayTab({
               </div>
             ))
         : null}
+
+      {/* Inline Zoom & Rotate Lightbox for scanned essay pages */}
+      {lightbox ? (
+        <div
+          className="fixed inset-0 z-50 flex flex-col bg-ink/80 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={lightbox.title}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-t-lg border border-line bg-surface px-4 py-2.5">
+            <span className="text-[13.5px] font-semibold text-ink">{lightbox.title}</span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => rotatePage(lightbox.pageId)}
+                className="inline-flex h-8 items-center gap-1 rounded-sm border border-line bg-surface-2 px-2.5 text-[12px] font-medium text-ink hover:bg-surface-3"
+              >
+                <RotateCw className="size-3.5" /> Xoay 90°
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setLightbox((prev) => (prev ? { ...prev, zoom: Math.max(0.5, Number((prev.zoom - 0.25).toFixed(2))) } : null))
+                }
+                aria-label="Thu nhỏ"
+                className="grid size-8 place-items-center rounded-sm border border-line bg-surface-2 text-ink hover:bg-surface-3"
+              >
+                <ZoomOut className="size-4" />
+              </button>
+              <span className="w-12 text-center font-mono text-[12px] tabular-nums text-ink-2">
+                {Math.round(lightbox.zoom * 100)}%
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  setLightbox((prev) => (prev ? { ...prev, zoom: Math.min(3, Number((prev.zoom + 0.25).toFixed(2))) } : null))
+                }
+                aria-label="Phóng to"
+                className="grid size-8 place-items-center rounded-sm border border-line bg-surface-2 text-ink hover:bg-surface-3"
+              >
+                <ZoomIn className="size-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setLightbox(null)}
+                aria-label="Đóng xem ảnh"
+                className="ml-1 grid size-8 place-items-center rounded-sm bg-surface-3 text-ink hover:bg-danger-soft hover:text-danger"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+          </div>
+          <div
+            className="flex min-h-0 flex-1 items-center justify-center overflow-auto rounded-b-lg border-x border-b border-line bg-surface-2 p-6"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setLightbox(null);
+            }}
+          >
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={lightbox.url}
+              alt={lightbox.title}
+              style={{
+                transform: `scale(${lightbox.zoom}) rotate(${rotations[lightbox.pageId] ?? 0}deg)`,
+                transformOrigin: 'center center',
+              }}
+              className="max-h-full max-w-full rounded-sm border border-line bg-surface transition-transform"
+            />
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

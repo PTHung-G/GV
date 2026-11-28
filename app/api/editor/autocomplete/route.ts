@@ -5,6 +5,7 @@ import { jsonError } from '@/lib/server/http';
 import { enforceRateLimit } from '@/lib/server/rate-limit';
 import { complete } from '@/lib/server/model';
 import { errorBody, newRequestId } from '@/lib/server/chat-exam-types';
+import { withAiUsageContext } from '@/lib/server/credits';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -22,8 +23,10 @@ Chỉ trả về JSON một dòng: {"suggestion":"..."}`;
 export async function POST(req: NextRequest) {
   const requestId = newRequestId();
   try {
+    let userId: string | null = null;
     if (isDatabaseConfigured()) {
       const user = await requireUser();
+      userId = user.id;
       enforceRateLimit('editor-autocomplete', user.id, 60, 60_000);
     }
 
@@ -56,16 +59,20 @@ export async function POST(req: NextRequest) {
       .filter(Boolean)
       .join('\n');
 
-    const { text } = await complete({
-      signal: req.signal,
-      maxTokens: 600,
-      reasoning: 'fast',
-      json: true,
-      messages: [
-        { role: 'system', content: SYSTEM },
-        { role: 'user', content: prompt },
-      ],
-    });
+    const { text } = await withAiUsageContext(
+      { userId, feature: 'autocomplete', endpoint: '/api/editor/autocomplete' },
+      () =>
+        complete({
+          signal: req.signal,
+          maxTokens: 600,
+          reasoning: 'fast',
+          json: true,
+          messages: [
+            { role: 'system', content: SYSTEM },
+            { role: 'user', content: prompt },
+          ],
+        }),
+    );
 
     const suggestion = parseSuggestion(text);
     return NextResponse.json({ suggestion });

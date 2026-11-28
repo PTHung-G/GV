@@ -1,0 +1,338 @@
+/**
+ * Universal Multi-Subject Figure Engine.
+ *
+ * Routes each diagram to the right deterministic engine instead of letting
+ * LLMs guess raw SVG coordinates:
+ *   - 'script'    : Sandboxed JS (@mathigon/euclid + 3D projection + function plotter) -> Scene -> SVG
+ *   - 'chemistry' : SMILES -> OpenChemLib -> SVG
+ *   - 'chart'     : Vega-Lite JSON -> Vega -> SVG
+ *   - 'mermaid'   : Mermaid DSL -> beautiful-mermaid -> SVG
+ */
+import vm from 'node:vm';
+import {
+  Angle,
+  Arc,
+  Circle,
+  Line,
+  Point as EuclidPoint,
+  Polygon,
+  Ray,
+  Segment,
+  Triangle,
+  intersections,
+} from '@mathigon/euclid';
+import type { Anchor, RightAngle, Scene } from './spec';
+import { sceneToSvg } from './svg';
+
+export type UniversalFigureSpec =
+  | { kind: 'script'; code: string; caption?: string }
+  | { kind: 'chemistry'; smiles: string; caption?: string }
+  | { kind: 'chart'; vegaLite: Record<string, unknown>; caption?: string }
+  | { kind: 'mermaid'; code: string; caption?: string }
+  | { kind: 'svg'; svg?: string; code?: string; content?: string; caption?: string };
+
+const VALID_ANCHORS = new Set<Anchor>([
+  'above',
+  'below',
+  'left',
+  'right',
+  'above left',
+  'above right',
+  'below left',
+  'below right',
+]);
+
+function normalizeAnchor(anchor?: string): Anchor {
+  if (anchor && VALID_ANCHORS.has(anchor as Anchor)) return anchor as Anchor;
+  return 'above right';
+}
+
+/**
+ * Executes LLM-generated geometry/math/physics JavaScript in a strict `node:vm`
+ * sandbox (250ms timeout, no filesystem/network/process access) and renders to SVG.
+ */
+export function runGeometryScript(code: string): string {
+  const cleanCode = typeof code === 'string' ? code.trim() : '';
+  if (!cleanCode) {
+    throw new Error('Thiếu mã JavaScript trong trường "code" của kind="script" (ví dụ {"kind":"script","code":"const O=pt(\'O\',0,0); ..."}).');
+  }
+  const scene: Scene = {
+    points: {},
+    labels: [],
+    segments: [],
+    dashed: [],
+    circles: [],
+    rightAngles: [],
+    polylines: [],
+    axes: null,
+  };
+
+  let customSvg: string | null = null;
+  let seq = 0;
+
+  const ensurePoint = (pOrName: string | { x: number; y: number }): string => {
+    if (typeof pOrName === 'string') {
+      if (!scene.points[pOrName]) {
+        throw new Error(`Điểm "${pOrName}" chưa được đăng ký qua pt("${pOrName}", ...).`);
+      }
+      return pOrName;
+    }
+    if (pOrName && typeof pOrName === 'object' && Number.isFinite(pOrName.x) && Number.isFinite(pOrName.y)) {
+      seq += 1;
+      const autoName = `__p${seq}`;
+      scene.points[autoName] = { x: pOrName.x, y: pOrName.y };
+      return autoName;
+    }
+    throw new Error('Tọa độ điểm không hợp lệ.');
+  };
+
+  const pt = (name: string, xOrPoint: number | { x: number; y: number }, y?: number, anchor?: Anchor) => {
+    const coords =
+      typeof xOrPoint === 'object' && xOrPoint !== null
+        ? { x: Number(xOrPoint.x), y: Number(xOrPoint.y) }
+        : { x: Number(xOrPoint), y: Number(y) };
+    if (!Number.isFinite(coords.x) || !Number.isFinite(coords.y)) {
+      throw new Error(`Tọa độ điểm "${name}" không hợp lệ (NaN/Infinity).`);
+    }
+    scene.points[name] = coords;
+    if (anchor) {
+      scene.labels.push({ name, anchor: normalizeAnchor(anchor) });
+    }
+    return new EuclidPoint(coords.x, coords.y);
+  };
+
+  const label = (name: string, anchor?: Anchor, text?: string) => {
+    ensurePoint(name);
+    const existing = scene.labels.find((l) => l.name === name);
+    if (existing) {
+      existing.anchor = normalizeAnchor(anchor);
+      if (text !== undefined) existing.text = text;
+    } else {
+      scene.labels.push({ name, anchor: normalizeAnchor(anchor), text });
+    }
+  };
+
+  const seg = (...names: Array<string | { x: number; y: number }>) => {
+    for (let i = 0; i < names.length - 1; i += 1) {
+      scene.segments.push([ensurePoint(names[i]), ensurePoint(names[i + 1])]);
+    }
+  };
+
+  const dashed = (...names: Array<string | { x: number; y: number }>) => {
+    for (let i = 0; i < names.length - 1; i += 1) {
+      scene.dashed.push([ensurePoint(names[i]), ensurePoint(names[i + 1])]);
+    }
+  };
+
+  const circle = (center: string, radiusOrThrough: number | string | { x: number; y: number }) => {
+    const cName = ensurePoint(center);
+    const cPt = scene.points[cName];
+    let r: number;
+    if (typeof radiusOrThrough === 'number') {
+      r = radiusOrThrough;
+    } else {
+      const otherName = ensurePoint(radiusOrThrough);
+      const otherPt = scene.points[otherName];
+      r = Math.hypot(otherPt.x - cPt.x, otherPt.y - cPt.y);
+    }
+    if (!Number.isFinite(r) || r <= 0) {
+      throw new Error(`Bán kính đường tròn tâm "${cName}" phải > 0.`);
+    }
+    scene.circles.push({ center: cName, radius: r });
+  };
+
+  const rightAngle = (at: string, from: string, to: string, size?: number) => {
+    const item: RightAngle = {
+      at: ensurePoint(at),
+      from: ensurePoint(from),
+      to: ensurePoint(to),
+      ...(typeof size === 'number' && Number.isFinite(size) ? { size } : {}),
+    };
+    scene.rightAngles.push(item);
+  };
+
+  const polyline = (points: Array<[number, number] | { x: number; y: number }>) => {
+    const clean: Array<[number, number]> = [];
+    for (const item of points) {
+      const x = Array.isArray(item) ? Number(item[0]) : Number(item?.x);
+      const y = Array.isArray(item) ? Number(item[1]) : Number(item?.y);
+      if (Number.isFinite(x) && Number.isFinite(y)) clean.push([x, y]);
+    }
+    if (clean.length >= 2) scene.polylines.push({ points: clean });
+  };
+
+  const plot = (fn: (x: number) => number, xMin: number, xMax: number, samples = 96) => {
+    const pts: Array<[number, number]> = [];
+    const step = (xMax - xMin) / Math.max(12, samples);
+    for (let x = xMin; x <= xMax + step * 0.25; x += step) {
+      const y = fn(x);
+      if (Number.isFinite(y) && Math.abs(y) < 1e4) {
+        pts.push([x, y]);
+      } else if (pts.length >= 2) {
+        scene.polylines.push({ points: [...pts] });
+        pts.length = 0;
+      } else {
+        pts.length = 0;
+      }
+    }
+    if (pts.length >= 2) scene.polylines.push({ points: pts });
+  };
+
+  const axes = (xMin: number, xMax: number, yAt = 0) => {
+    scene.axes = { xRange: [xMin, xMax], yAt };
+  };
+
+  /** Standard Vietnamese textbook oblique projection (3D -> 2D). */
+  const project3D = (x: number, y: number, z: number) => {
+    // x comes forward-left at ~215 deg scaled by 0.55, y goes right, z goes up
+    const angle = (215 * Math.PI) / 180;
+    const scaleX = 0.55;
+    return new EuclidPoint(y + x * scaleX * Math.cos(angle), z + x * scaleX * Math.sin(angle));
+  };
+
+  const setSvg = (svg: string) => {
+    if (typeof svg === 'string' && /<svg\b/i.test(svg)) {
+      customSvg = svg;
+    }
+  };
+
+  const sandbox = {
+    Math,
+    Number,
+    Array,
+    Object,
+    JSON,
+    Point: EuclidPoint,
+    Line,
+    Ray,
+    Segment,
+    Circle,
+    Arc,
+    Triangle,
+    Polygon,
+    Angle,
+    intersections,
+    pt,
+    label,
+    seg,
+    dashed,
+    circle,
+    rightAngle,
+    polyline,
+    plot,
+    axes,
+    project3D,
+    setSvg,
+    deg: (d: number) => (d * Math.PI) / 180,
+  };
+
+  const wrapped = `(function(){\n${cleanCode}\n})()`;
+  const result = vm.runInNewContext(wrapped, sandbox, { timeout: 250 });
+  if (typeof result === 'string' && /<svg\b/i.test(result)) {
+    return result;
+  }
+  if (customSvg) return customSvg;
+
+  if (
+    !Object.keys(scene.points).length &&
+    !scene.polylines.length &&
+    !scene.circles.length
+  ) {
+    throw new Error('Script không tạo ra điểm, đường tròn hay đồ thị nào.');
+  }
+
+  return sceneToSvg(scene);
+}
+
+/**
+ * Renders SMILES chemical formula into crisp SVG via OpenChemLib (pure Node.js).
+ */
+export async function renderChemistrySmiles(smiles: string): Promise<string> {
+  const clean = smiles.trim();
+  if (!clean) throw new Error('Thiếu chuỗi SMILES hóa học.');
+  const OCL = await import('openchemlib');
+  const mol = OCL.Molecule.fromSmiles(clean);
+  if (!mol || mol.getAllAtoms() === 0) {
+    throw new Error(`Không phân tích được chuỗi SMILES "${clean}".`);
+  }
+  return mol.toSVG(280, 180, undefined, {
+    autoCrop: true,
+    autoCropMargin: 12,
+    noStereoProblem: true,
+  });
+}
+
+/**
+ * Renders Vega-Lite chart JSON (bar, pie, line, area, scatter) into crisp SVG.
+ */
+export async function renderVegaLiteChart(vegaLiteSpec: Record<string, unknown>): Promise<string> {
+  if (!vegaLiteSpec || typeof vegaLiteSpec !== 'object') {
+    throw new Error('Đặc tả biểu đồ Vega-Lite không hợp lệ.');
+  }
+  const vega = await import('vega');
+  const vl = await import('vega-lite');
+  const withDefaults: Record<string, unknown> = {
+    width: 340,
+    height: 220,
+    background: 'transparent',
+    ...vegaLiteSpec,
+  };
+  const compiled = vl.compile(withDefaults as unknown as Parameters<typeof vl.compile>[0]).spec;
+  const view = new vega.View(vega.parse(compiled), { renderer: 'none' });
+  const svg = await view.toSVG();
+  view.finalize();
+  return svg;
+}
+
+/**
+ * Renders Mermaid diagram (flowchart, mindmap, sequence, state) into crisp SVG.
+ */
+export async function renderMermaidDiagram(code: string): Promise<string> {
+  const clean = code.trim();
+  if (!clean) throw new Error('Thiếu mã sơ đồ Mermaid.');
+  const bm = await import('beautiful-mermaid');
+  const svg = await bm.renderMermaid(clean, {
+    bg: '#ffffff',
+    fg: '#111827',
+    accent: '#2563eb',
+    transparent: true,
+  });
+  if (!svg || !/<svg\b/i.test(svg)) {
+    throw new Error('Không dựng được sơ đồ Mermaid.');
+  }
+  return svg;
+}
+
+/**
+ * Dispatches any universal figure spec to its deterministic engine and returns SVG.
+ */
+export async function renderUniversalFigure(spec: UniversalFigureSpec): Promise<string> {
+  const raw = spec as unknown as Record<string, unknown>;
+  const params = (raw.params && typeof raw.params === 'object' ? raw.params : {}) as Record<string, unknown>;
+  switch (spec.kind) {
+    case 'script': {
+      const code = String(raw.code ?? raw.script ?? params.code ?? params.script ?? '');
+      return runGeometryScript(code);
+    }
+    case 'chemistry': {
+      const smiles = String(raw.smiles ?? params.smiles ?? '');
+      return renderChemistrySmiles(smiles);
+    }
+    case 'chart': {
+      const vl = (raw.vegaLite ?? raw.spec ?? params.vegaLite ?? params.spec ?? raw) as Record<string, unknown>;
+      return renderVegaLiteChart(vl);
+    }
+    case 'mermaid': {
+      const code = String(raw.code ?? raw.mermaid ?? params.code ?? params.mermaid ?? '');
+      return renderMermaidDiagram(code);
+    }
+    case 'svg': {
+      const svgText = String(raw.svg ?? raw.code ?? raw.content ?? params.svg ?? params.code ?? params.content ?? '').trim();
+      const match = /<svg\b[\s\S]*?<\/svg>/i.exec(svgText);
+      if (!match) throw new Error('Thiếu thẻ <svg>...</svg> hợp lệ trong đặc tả kind="svg".');
+      return match[0];
+    }
+    default:
+      throw new Error(`Chưa hỗ trợ loại hình "${String((spec as { kind?: unknown }).kind)}".`);
+  }
+}

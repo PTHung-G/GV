@@ -10,7 +10,7 @@
  *   ui_action / direct_reply -> must NOT carry template_prompt, agents or operations
  */
 import { compactHtmlForAi } from '@/lib/html-sanitize';
-import { complete } from './model';
+import { buildModelRetryFeedback, complete, safeParseModelJson } from './model';
 import type {
   AgentTool,
   ChatExamAction,
@@ -86,28 +86,44 @@ export async function plan(
     .filter(Boolean)
     .join('\n\n');
 
-  const { text, model } = await complete({
-    signal,
-    reasoning: 'fast',
-    maxTokens: 1200,
-    json: true,
-    messages: [
-      { role: 'system', content: SYSTEM },
-      ...(body.plannerHistory ?? []),
-      { role: 'user', content: context ? `${message}\n\n---\n${context}` : message },
-    ],
-  });
+  const attemptMessages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
+    { role: 'system', content: SYSTEM },
+    ...(body.plannerHistory ?? []),
+    { role: 'user', content: context ? `${message}\n\n---\n${context}` : message },
+  ];
 
-  let raw: Record<string, unknown>;
-  try {
-    raw = JSON.parse(extractJson(text)) as Record<string, unknown>;
-  } catch {
-    throw new PlanError('Bước lập kế hoạch trả về dữ liệu không đọc được.', 'planner_parse');
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= 1; attempt += 1) {
+    signal?.throwIfAborted();
+    let rawText = '';
+    try {
+      const { text, model } = await complete({
+        signal,
+        reasoning: 'fast',
+        maxTokens: 1200,
+        json: true,
+        messages: attemptMessages,
+      });
+      rawText = text;
+      const raw = safeParseModelJson<Record<string, unknown>>(rawText);
+      const parsed = normalize(raw);
+      validate(parsed);
+      return { plan: parsed, model };
+    } catch (err) {
+      lastErr = err;
+      if (signal?.aborted || attempt >= 1) break;
+      if (rawText.trim()) {
+        attemptMessages.push({ role: 'assistant', content: rawText.slice(0, 1500) });
+      }
+      attemptMessages.push({
+        role: 'user',
+        content: buildModelRetryFeedback(err, 'Chỉ trả về đúng 1 dòng JSON hợp lệ theo schema planner.'),
+      });
+    }
   }
 
-  const parsed = normalize(raw);
-  validate(parsed);
-  return { plan: parsed, model };
+  if (lastErr instanceof PlanError) throw lastErr;
+  throw new PlanError('Bước lập kế hoạch trả về dữ liệu không đọc được.', 'planner_parse');
 }
 
 export class PlanError extends Error {

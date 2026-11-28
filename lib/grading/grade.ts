@@ -6,6 +6,7 @@
  * always recomputed by `computeSectionScores` — the model proposes, the code
  * decides what the marks add up to.
  */
+import { assertSufficientCredits, withAiUsageContext } from '@/lib/server/credits';
 import { query, queryOne, withTransaction } from '@/lib/server/db';
 import type { PoolClient } from 'pg';
 import { HttpError } from '@/lib/server/http';
@@ -40,6 +41,7 @@ const MAX_PAGES_PER_CALL = 4;
 type SubmissionContext = {
   submissionId: string;
   sessionId: string;
+  ownerId: string | null;
   subject: string | null;
   className: string | null;
   mode: string;
@@ -51,6 +53,7 @@ type SubmissionContext = {
 async function loadContext(submissionId: string): Promise<SubmissionContext> {
   const row = await queryOne<{
     session_id: string;
+    owner_id: string | null;
     subject: string | null;
     class_name: string | null;
     mode: string;
@@ -59,7 +62,7 @@ async function loadContext(submissionId: string): Promise<SubmissionContext> {
     exam_html: string | null;
     status: string;
   }>(
-    `select s.id as session_id, snap.subject, s.class_name, s.mode, r.payload, sub.identity_status, snap.exam_html, s.status
+    `select s.id as session_id, s.owner_id, snap.subject, s.class_name, s.mode, r.payload, sub.identity_status, snap.exam_html, s.status
        from submissions sub
        join grading_sessions s on s.id = sub.session_id
        join exam_snapshots snap on snap.id = s.snapshot_id
@@ -73,6 +76,7 @@ async function loadContext(submissionId: string): Promise<SubmissionContext> {
   return {
     submissionId,
     sessionId: row.session_id,
+    ownerId: row.owner_id ?? null,
     subject: row.subject,
     className: row.class_name,
     mode: row.mode,
@@ -119,10 +123,20 @@ export async function runMcGrading(submissionId: string, fence: GradeFence): Pro
   }
 
   const pages = await loadPages(submissionId);
-  const { readings, warning, student } = await readMultipleChoice(pages, questions, {
-    subject: context.subject,
-    className: context.className,
-  });
+  await assertSufficientCredits(context.ownerId, 'grading', '/worker/grading/mc');
+  const { readings, warning, student } = await withAiUsageContext(
+    {
+      userId: context.ownerId,
+      feature: 'grading',
+      endpoint: '/worker/grading/mc',
+      meta: { sessionId: context.sessionId, submissionId, pageCount: pages.length, questionCount: questions.length },
+    },
+    () =>
+      readMultipleChoice(pages, questions, {
+        subject: context.subject,
+        className: context.className,
+      }),
+  );
 
   const questionByNo = new Map(questions.map((question) => [question.no, question]));
   let needsReview = Boolean(warning);
@@ -192,12 +206,22 @@ export async function runEssayGrading(submissionId: string, fence: GradeFence): 
   }
 
   const pages = await loadPages(submissionId);
+  await assertSufficientCredits(context.ownerId, 'grading', '/worker/grading/essay');
   // One batched Vision call scores all essay questions together before opening any DB write lock.
-  const { byQuestion, warning } = await gradeEssayBatch(pages, questions, {
-    subject: context.subject,
-    className: context.className,
-    examHtml: context.examHtml,
-  });
+  const { byQuestion, warning } = await withAiUsageContext(
+    {
+      userId: context.ownerId,
+      feature: 'grading',
+      endpoint: '/worker/grading/essay',
+      meta: { sessionId: context.sessionId, submissionId, pageCount: pages.length, questionCount: questions.length },
+    },
+    () =>
+      gradeEssayBatch(pages, questions, {
+        subject: context.subject,
+        className: context.className,
+        examHtml: context.examHtml,
+      }),
+  );
   if (warning) throw new Error(warning);
 
   const results = questions.map((question) => ({

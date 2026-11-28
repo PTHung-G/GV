@@ -109,7 +109,7 @@ test.describe('Curated 15k Question Bank & 0ms Swap Similar', () => {
 
     const popover = page.locator('[data-similar-swap-popover]');
     await expect(popover).toBeVisible();
-    await expect(popover).toContainText('Không tốn AI');
+    await expect(popover).toContainText('Tức thì');
     const replaceBtn = popover.getByRole('button', { name: 'Thay câu này' }).first();
     await expect(replaceBtn).toBeVisible({ timeout: 8000 });
     await replaceBtn.click();
@@ -120,7 +120,28 @@ test.describe('Curated 15k Question Bank & 0ms Swap Similar', () => {
     expect(afterUid).not.toBe(beforeUid);
     await expect(surface.locator('[data-bank-uid]').first()).toContainText(/Câu 1/);
 
+    // 3b. Auto-sync a private question into the user's personal bank, then switch Swap Similar -> Kho cá nhân
+    const syncRes = await page.request.post('/api/question-bank/auto-sync', {
+      data: {
+        docId: 'private-doc-1',
+        title: 'Đề riêng của tôi',
+        rawHtml: '<p><b>Câu 1.</b> Tìm $x$ biết $3x + 6 = 0$ (câu từ kho cá nhân).</p>',
+      },
+    });
+    expect(syncRes.ok(), await syncRes.text()).toBe(true);
+    expect(((await syncRes.json()) as { syncedCount?: number }).syncedCount).toBeGreaterThanOrEqual(1);
+
+    await surface.locator('[data-bank-uid]').first().hover();
+    await page.locator('[data-swap-similar-btn]').click();
+    const swapPop = page.locator('[data-similar-swap-popover]');
+    await expect(swapPop).toBeVisible();
+    await swapPop.getByRole('tab', { name: 'Kho cá nhân' }).click();
+    await expect(swapPop).toContainText('câu từ kho cá nhân', { timeout: 8000 });
+    await swapPop.getByRole('button', { name: 'Thay câu này' }).first().click();
+    await expect(surface).toContainText('câu từ kho cá nhân');
+
     // 4. Insert a curated question from Editor left sidebar ("Kho câu" -> "Kho 15k câu")
+    const countBeforeInsert = await surface.locator('[data-bank-uid]').count();
     await page.getByRole('button', { name: 'Kho câu', exact: true }).click();
     await page.getByRole('button', { name: /Kho 15k câu/ }).click();
     const insertBtn = page.getByRole('button', { name: /Chèn vào đề/ }).first();
@@ -129,6 +150,6 @@ test.describe('Curated 15k Question Bank & 0ms Swap Similar', () => {
 
     await expect
       .poll(async () => surface.locator('[data-bank-uid]').count(), { timeout: 8000 })
-      .toBeGreaterThan(initialCount);
+      .toBeGreaterThan(countBeforeInsert);
   });
 });

@@ -1,6 +1,16 @@
 import { NextResponse } from 'next/server';
-import { createSession, findUserByEmail, setSessionCookie, toUser, verifyPassword, sessionToken, revokeSession } from '@/lib/server/auth';
+import {
+  createSession,
+  findUserByEmail,
+  setSessionCookie,
+  toUser,
+  touchUserLogin,
+  verifyPassword,
+  sessionToken,
+  revokeSession,
+} from '@/lib/server/auth';
 import { credentials, throttleAuth, validateAuthRequest } from '@/lib/server/auth-input';
+import { logAuditEvent } from '@/lib/server/credits';
 import { HttpError, jsonError, readJson, requireDatabase } from '@/lib/server/http';
 
 export const runtime = 'nodejs';
@@ -16,10 +26,23 @@ export async function POST(req: Request) {
     const row = await findUserByEmail(email);
     const valid = await verifyPassword(password, row?.password_hash ?? DUMMY_HASH);
     if (!row || !valid) throw new HttpError(401, 'Email hoặc mật khẩu không đúng.', 'bad_credentials');
+    if (row.status === 'suspended') {
+      throw new HttpError(403, 'Tài khoản này đang bị tạm khóa. Vui lòng liên hệ quản trị viên.', 'account_suspended');
+    }
     const previous = await sessionToken();
     const token = await createSession(row.id);
     if (previous) await revokeSession(previous);
     await setSessionCookie(token);
+    await touchUserLogin(row.id);
+    await logAuditEvent({
+      userId: row.id,
+      actorId: row.id,
+      action: 'auth.login',
+      targetType: 'user',
+      targetId: row.id,
+      detail: { email: row.email },
+      ip: req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ?? null,
+    });
     return NextResponse.json({ success: true, user: toUser(row) }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) { return jsonError(error); }
 }

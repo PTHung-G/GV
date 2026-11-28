@@ -352,15 +352,26 @@ export function SystemBankExplorer() {
     });
   };
 
-  const grade9Subjects = (catalog?.subjects ?? []).filter((s) => s.grade === 9);
-  const grade8Subjects = (catalog?.subjects ?? []).filter((s) => s.grade === 8);
+  const subjectGroups = useMemo(() => {
+    const all = catalog?.subjects ?? [];
+    const groups: Array<{ label: string; items: typeof all }> = [
+      { label: 'Lớp 9', items: all.filter((s) => s.grade === 9) },
+      { label: 'Lớp 8', items: all.filter((s) => s.grade === 8) },
+      { label: 'Lớp 7', items: all.filter((s) => s.grade === 7) },
+      { label: 'Lớp 6', items: all.filter((s) => s.grade === 6) },
+      { label: 'Tiểu học (Lớp 1–5)', items: all.filter((s) => typeof s.grade === 'number' && s.grade >= 1 && s.grade <= 5) },
+      { label: 'Đại học — CNTT', items: all.filter((s) => s.slug.startsWith('cs_')) },
+      { label: 'Đại học — Kinh tế & Quản trị', items: all.filter((s) => s.slug.startsWith('biz_')) },
+    ];
+    return groups.filter((g) => g.items.length > 0);
+  }, [catalog]);
   const matrixTotal = matrixRows.reduce((sum, r) => sum + r.count, 0);
   const totalPages = Math.max(1, Math.ceil(total / 18));
 
   if (catalog && !catalog.available) {
     return (
       <div className="rounded-lg border border-dashed border-line-strong bg-surface p-8 text-center text-sm text-ink-3">
-        Kho hệ thống chưa được nạp dữ liệu. Chạy <code>node scripts/ingest-curated-bank.mjs</code> để nạp 15.000+ câu hỏi.
+        Kho hệ thống chưa được nạp dữ liệu. Chạy <code>node scripts/ingest-curated-bank.mjs</code> để nạp 35.000+ câu hỏi.
       </div>
     );
   }
@@ -378,26 +389,21 @@ export function SystemBankExplorer() {
               onChange={(e) => setSubjectSlug(e.target.value)}
               className="h-8.5 rounded-md border border-line-strong bg-surface px-2.5 text-sm font-semibold text-ink outline-none focus:border-accent"
             >
-              <optgroup label="Lớp 9 (12 môn)">
-                {grade9Subjects.map((s) => (
-                  <option key={s.slug} value={s.slug}>
-                    {s.name} ({s.questionCount.toLocaleString('vi-VN')} câu)
-                  </option>
-                ))}
-              </optgroup>
-              <optgroup label="Lớp 8 (12 môn)">
-                {grade8Subjects.map((s) => (
-                  <option key={s.slug} value={s.slug}>
-                    {s.name} ({s.questionCount.toLocaleString('vi-VN')} câu)
-                  </option>
-                ))}
-              </optgroup>
+              {subjectGroups.map((grp) => (
+                <optgroup key={grp.label} label={`${grp.label} (${grp.items.length} môn)`}>
+                  {grp.items.map((s) => (
+                    <option key={s.slug} value={s.slug}>
+                      {s.name} ({s.questionCount.toLocaleString('vi-VN')} câu)
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
             </select>
           </label>
           {catalog ? (
             <span className="hidden text-xs text-ink-3 md:inline">
               Toàn kho: <strong className="text-ink">{catalog.stats.questionCount.toLocaleString('vi-VN')}</strong> câu ·{' '}
-              <strong className="text-ink">{catalog.stats.l3NodeCount}</strong> chủ đề L3 · đổi câu tức thì 0ms
+              <strong className="text-ink">{catalog.stats.l3NodeCount}</strong> chủ đề kiến thức · hỗ trợ đổi câu tức thì
             </span>
           ) : null}
         </div>
@@ -423,7 +429,7 @@ export function SystemBankExplorer() {
         <aside className="max-h-[68vh] overflow-y-auto rounded-lg border border-line bg-surface p-3 shadow-[var(--shadow-xs)]">
           <div className="mb-2 flex items-center justify-between px-1.5">
             <h2 className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-ink-4 uppercase">
-              <Layers className="size-3.5 text-accent" /> Cây kiến thức L1–L2–L3
+              <Layers className="size-3.5 text-accent" /> Cây kiến thức
             </h2>
             {selectedNode ? (
               <button
@@ -650,7 +656,7 @@ export function SystemBankExplorer() {
                         </p>
                         {similarLoadingUid === q.uid ? (
                           <p className="flex items-center gap-1.5 py-2 text-xs text-ink-3">
-                            <Loader2 className="size-3.5 animate-spin" /> Đang tra chỉ mục…
+                            <Loader2 className="size-3.5 animate-spin" /> Đang tìm câu tương tự…
                           </p>
                         ) : simList.length === 0 ? (
                           <p className="text-xs text-ink-3">Chưa có câu thay thế phù hợp.</p>
@@ -665,7 +671,7 @@ export function SystemBankExplorer() {
                                 >
                                   <div className="min-w-0 flex-1">
                                     <span className="mr-1.5 rounded-sm bg-accent-soft px-1 py-0.2 text-[10px] font-semibold text-accent">
-                                      {cand.matchTier === 'L3-exact' ? 'L3 chính xác' : 'Cùng nhánh'}
+                                      {cand.matchTier === 'L3-exact' ? 'Cùng dạng bài' : 'Cùng chủ đề'}
                                     </span>
                                     <MathText text={cand.stem.slice(0, 180)} className="text-ink" />
                                   </div>

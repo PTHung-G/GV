@@ -240,6 +240,8 @@ function expandToQuestionUnitBlocks(
 
 export function InlineAiMenu({
   surfaceRef,
+  sheetRef,
+  zoom = 100,
   examTitle,
   aiInstructions,
   externalTarget,
@@ -250,6 +252,8 @@ export function InlineAiMenu({
   onApplyEdit,
 }: {
   surfaceRef: RefObject<HTMLDivElement | null>;
+  sheetRef?: RefObject<HTMLDivElement | null>;
+  zoom?: number;
   examTitle: string;
   aiInstructions?: string;
   externalTarget: InlineAiTarget | null;
@@ -281,6 +285,7 @@ export function InlineAiMenu({
   const [askAnswerHtml, setAskAnswerHtml] = useState<string | null>(null);
   const [previewMode, setPreviewMode] = useState<'clean' | 'diff'>('clean');
   const [minimized, setMinimized] = useState(false);
+  const [popoverTop, setPopoverTop] = useState<number | null>(null);
 
   const barRef = useRef<HTMLDivElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
@@ -289,6 +294,26 @@ export function InlineAiMenu({
   useEffect(() => {
     setMounted(true);
   }, []);
+
+  // Re-clamp popover vertical position whenever its content height changes so the bottom buttons are never clipped off-screen.
+  useEffect(() => {
+    if (!aiTarget || minimized) {
+      setPopoverTop(null);
+      return;
+    }
+    const clamp = () => {
+      const el = popoverRef.current;
+      const height = el ? el.offsetHeight : 410;
+      const next = Math.max(56, Math.min(aiTarget.top, window.innerHeight - height - 16));
+      setPopoverTop(next);
+    };
+    const raf = requestAnimationFrame(clamp);
+    window.addEventListener('resize', clamp);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('resize', clamp);
+    };
+  }, [aiTarget, minimized, result, askAnswerHtml, error, busy, mode, previewMode]);
 
   useEffect(() => {
     if (!externalTarget) return;
@@ -303,46 +328,51 @@ export function InlineAiMenu({
     setInstruction('');
   }, [externalTarget]);
 
-  // Keep a persistent Jenni-style translucent blue highlight box over the targeted block/selection
+  // Keep a persistent Jenni-style translucent blue highlight box locked inside `.doc-sheet`
   useEffect(() => {
     if (!aiTarget) {
       setHighlightBox(null);
       return;
     }
     const updateHighlight = () => {
+      const sheet = sheetRef?.current;
+      const scale = sheet ? Math.max(0.25, zoom / 100) : 1;
+      const sheetRect = sheet ? sheet.getBoundingClientRect() : null;
+      const toBox = (top: number, left: number, right: number, bottom: number) => {
+        if (sheetRect) {
+          return {
+            top: (top - sheetRect.top) / scale - 3,
+            left: (left - sheetRect.left) / scale - 4,
+            width: Math.max(24, (right - left) / scale + 8),
+            height: Math.max(20, (bottom - top) / scale + 6),
+          };
+        }
+        return {
+          top: top - 3,
+          left: left - 4,
+          width: Math.max(24, right - left + 8),
+          height: Math.max(20, bottom - top + 6),
+        };
+      };
+
       const validUnit = (aiTarget.unitBlocks ?? []).filter((b) => b.isConnected);
       if (validUnit.length > 0) {
         const first = validUnit[0].getBoundingClientRect();
         const last = validUnit[validUnit.length - 1].getBoundingClientRect();
         const minLeft = Math.min(...validUnit.map((b) => b.getBoundingClientRect().left));
         const maxRight = Math.max(...validUnit.map((b) => b.getBoundingClientRect().right));
-        setHighlightBox({
-          top: first.top - 3,
-          left: minLeft - 4,
-          width: Math.max(24, maxRight - minLeft + 8),
-          height: Math.max(20, last.bottom - first.top + 6),
-        });
+        setHighlightBox(toBox(first.top, minLeft, maxRight, last.bottom));
         return;
       }
       if (aiTarget.blockEl && aiTarget.blockEl.isConnected) {
         const r = aiTarget.blockEl.getBoundingClientRect();
-        setHighlightBox({
-          top: r.top - 3,
-          left: r.left - 4,
-          width: Math.max(24, r.width + 8),
-          height: Math.max(20, r.height + 6),
-        });
+        setHighlightBox(toBox(r.top, r.left, r.right, r.bottom));
         return;
       }
       if (aiTarget.range) {
         const r = aiTarget.range.getBoundingClientRect();
         if (r.width > 0 && r.height > 0) {
-          setHighlightBox({
-            top: r.top - 2,
-            left: r.left - 3,
-            width: r.width + 6,
-            height: r.height + 4,
-          });
+          setHighlightBox(toBox(r.top, r.left, r.right, r.bottom));
           return;
         }
       }
@@ -350,13 +380,17 @@ export function InlineAiMenu({
     };
 
     updateHighlight();
+    if (sheetRef?.current) {
+      window.addEventListener('resize', updateHighlight);
+      return () => window.removeEventListener('resize', updateHighlight);
+    }
     window.addEventListener('scroll', updateHighlight, true);
     window.addEventListener('resize', updateHighlight);
     return () => {
       window.removeEventListener('scroll', updateHighlight, true);
       window.removeEventListener('resize', updateHighlight);
     };
-  }, [aiTarget]);
+  }, [aiTarget, sheetRef, zoom]);
 
   const readCurrentSelection = useCallback((): InlineAiTarget | null => {
     const surface = surfaceRef.current;
@@ -442,6 +476,14 @@ export function InlineAiMenu({
     onClearExternalTarget();
   }, [onClearExternalTarget]);
 
+  const dismissOrMinimize = useCallback(() => {
+    if (busy || result || askAnswerHtml || error) {
+      setMinimized(true);
+    } else {
+      closePopover();
+    }
+  }, [askAnswerHtml, busy, closePopover, error, result]);
+
   useEffect(() => {
     const surface = surfaceRef.current;
     if (!surface) return;
@@ -479,11 +521,7 @@ export function InlineAiMenu({
         return;
       }
       if (aiTarget && !minimized) {
-        if (busy || result || askAnswerHtml || error) {
-          setMinimized(true);
-        } else {
-          closePopover();
-        }
+        dismissOrMinimize();
       }
       if (!surface.contains(node)) {
         setSelectionBar(null);
@@ -606,7 +644,7 @@ export function InlineAiMenu({
 
   return (
     <>
-      {/* Persistent Target Highlight Overlay: pulses while running in background, turns green when ready */}
+      {/* Persistent Target Highlight Overlay: locked to `.doc-sheet` so it never drifts on scroll */}
       {aiTarget && highlightBox
         ? createPortal(
             <>
@@ -614,14 +652,14 @@ export function InlineAiMenu({
                 aria-hidden
                 data-inline-ai-highlight=""
                 style={{
-                  position: 'fixed',
+                  position: sheetRef?.current ? 'absolute' : 'fixed',
                   top: highlightBox.top,
                   left: highlightBox.left,
                   width: highlightBox.width,
                   height: highlightBox.height,
                 }}
                 className={cn(
-                  'no-print pointer-events-none z-40 rounded-md transition-all',
+                  'no-print pointer-events-none z-20 rounded-md transition-colors',
                   busy
                     ? 'animate-pulse bg-accent/10 ring-1 ring-accent/55'
                     : hasReadyResult
@@ -635,12 +673,23 @@ export function InlineAiMenu({
                 <div
                   ref={pillRef}
                   data-inline-ai-status-pill=""
-                  style={{
-                    position: 'fixed',
-                    top: Math.max(52, highlightBox.top - 15),
-                    left: Math.max(12, Math.min(highlightBox.left + highlightBox.width - 210, window.innerWidth - 224)),
-                  }}
-                  className="no-print pointer-events-auto z-50 flex items-center gap-1"
+                  style={
+                    sheetRef?.current
+                      ? {
+                          position: 'absolute',
+                          top: Math.max(8, highlightBox.top - 15),
+                          left: Math.max(12, highlightBox.left + highlightBox.width - 210),
+                        }
+                      : {
+                          position: 'fixed',
+                          top: Math.max(52, highlightBox.top - 15),
+                          left: Math.max(
+                            12,
+                            Math.min(highlightBox.left + highlightBox.width - 210, window.innerWidth - 224),
+                          ),
+                        }
+                  }
+                  className="no-print pointer-events-auto z-30 flex items-center gap-1"
                 >
                   <button
                     type="button"
@@ -682,7 +731,7 @@ export function InlineAiMenu({
                 </div>
               ) : null}
             </>,
-            document.body,
+            sheetRef?.current ?? document.body,
           )
         : null}
 
@@ -803,10 +852,11 @@ export function InlineAiMenu({
               data-inline-ai-popover=""
               role="dialog"
               aria-label="Sửa với AI"
-              className="no-print fixed z-50 w-[416px] max-w-[calc(100vw-24px)] rounded-lg border border-line-strong bg-surface p-3 shadow-[var(--shadow-lg)]"
+              className="no-print fixed z-50 w-[416px] max-w-[calc(100vw-24px)] overflow-y-auto rounded-lg border border-line-strong bg-surface p-3 shadow-[var(--shadow-lg)]"
               style={{
-                top: Math.max(56, Math.min(aiTarget.top, window.innerHeight - 410)),
+                top: popoverTop ?? Math.max(56, Math.min(aiTarget.top, window.innerHeight - 410)),
                 left: Math.max(12, Math.min(aiTarget.left, window.innerWidth - 428)),
+                maxHeight: 'calc(100dvh - 72px)',
               }}
             >
               <div className="flex items-center justify-between gap-2 pb-2">
@@ -850,8 +900,9 @@ export function InlineAiMenu({
                   </span>
                   <button
                     type="button"
-                    aria-label="Đóng sửa với AI"
-                    onClick={closePopover}
+                    aria-label={busy || result || askAnswerHtml || error ? 'Thu gọn sửa với AI' : 'Đóng sửa với AI'}
+                    title={busy || result || askAnswerHtml || error ? 'Ẩn xuống (vẫn giữ tiến trình AI)' : 'Đóng'}
+                    onClick={dismissOrMinimize}
                     className="grid size-6 place-items-center rounded-sm text-ink-3 hover:bg-surface-3 hover:text-ink"
                   >
                     <X className="size-3.5" />
@@ -870,7 +921,7 @@ export function InlineAiMenu({
                       if (mode === 'ask') void runAsk(instruction);
                       else void runEdit(instruction);
                     } else if (e.key === 'Escape') {
-                      closePopover();
+                      dismissOrMinimize();
                     }
                   }}
                   aria-label={

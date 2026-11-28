@@ -19,6 +19,7 @@ import { createSseWriter } from '@/lib/server/sse';
 import { errorBody, newRequestId, type ReasoningLevel } from '@/lib/server/chat-exam-types';
 import { compactHtmlForAi } from '@/lib/html-sanitize';
 import { memoryPrompt, readMemory } from '@/lib/server/memory';
+import { assertSufficientCredits, markAiUsageFailed, withAiUsageContext } from '@/lib/server/credits';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -84,6 +85,7 @@ export async function POST(req: NextRequest) {
   const mode = body.mode === 'review_exam' ? 'review_exam' : 'chat';
   let history: Array<{ role: 'user' | 'assistant'; content: string }> = [];
   try {
+    await assertSufficientCredits(user.id, 'chat-exam-reply', '/api/chat-exam/reply');
     if (body.conversationId) {
       if (!body.turnId) {
         return new Response(
@@ -100,7 +102,14 @@ export async function POST(req: NextRequest) {
 
   const sse = createSseWriter();
 
-  void (async () => {
+  void withAiUsageContext(
+    {
+      userId: user.id,
+      feature: 'chat-exam-reply',
+      endpoint: '/api/chat-exam/reply',
+      meta: { mode, promptPreview: (body.prompt ?? '').slice(0, 140) },
+    },
+    async () => {
     let cancelled: ReturnType<typeof setInterval> | undefined;
     try {
       const controller = new AbortController();
@@ -191,6 +200,7 @@ export async function POST(req: NextRequest) {
         reply: finalText,
       });
     } catch (err) {
+      markAiUsageFailed();
       if (body.conversationId && body.turnId) {
         await patchConversationTurn(user.id, body.conversationId, body.turnId, {
           status: req.signal.aborted ? 'cancelled' : 'failed',
@@ -210,7 +220,7 @@ export async function POST(req: NextRequest) {
     } finally {
       if (cancelled) clearInterval(cancelled);
     }
-  })();
+  });
 
   return new Response(sse.stream, { headers: sse.headers });
 }

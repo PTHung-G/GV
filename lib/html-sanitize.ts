@@ -44,11 +44,11 @@ const DROP_SUBTREE = new Set([
 ]);
 
 const ATTRS = new Set(
-  'class id viewbox xmlns d x y x1 y1 x2 y2 cx cy r rx ry points fill stroke stroke-width stroke-dasharray stroke-linecap stroke-linejoin transform text-anchor dominant-baseline markerwidth markerheight refx refy orient markerunits preserveaspectratio colspan rowspan width height alt display mathvariant encoding columnalign rowspacing columnspacing stretchy fence separator accent accentunder notation scriptlevel data-page-break data-columns data-bank-uid data-bank-subject data-bank-node style'.split(' '),
+  'class id viewbox xmlns d x y x1 y1 x2 y2 cx cy r rx ry points fill stroke stroke-width stroke-dasharray stroke-linecap stroke-linejoin transform text-anchor dominant-baseline markerwidth markerheight refx refy orient markerunits preserveaspectratio colspan rowspan width height alt display mathvariant encoding columnalign rowspacing columnspacing stretchy fence separator accent accentunder notation scriptlevel data-page-break data-columns data-bank-uid data-bank-subject data-bank-node data-fig-scale data-fig-rotate data-fig-align style'.split(' '),
 );
 
 const SAFE_STYLES = new Set(
-  'color background-color text-align font-size font-family font-weight font-style text-decoration line-height vertical-align break-after page-break-after break-inside grid-template-columns column-gap row-gap --header-columns --header-space-after --header-line-height --header-column-gap'.split(' '),
+  'color background-color text-align font-size font-family font-weight font-style text-decoration line-height vertical-align break-after page-break-after break-inside grid-template-columns column-gap row-gap width max-width height margin margin-left margin-right display transform transform-origin --header-columns --header-space-after --header-line-height --header-column-gap'.split(' '),
 );
 
 const FONT_SIZE_MAP: Record<string, string> = {

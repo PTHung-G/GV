@@ -215,22 +215,25 @@ function inferSubjectSlugs(input: {
 
   const combined = normalizeVi(`${input.subjectHint ?? ''} ${input.docTitle ?? ''} ${input.text ?? ''}`);
   const grade =
-    input.gradeHint === 8 || input.gradeHint === 9
+    typeof input.gradeHint === 'number' && input.gradeHint >= 1 && input.gradeHint <= 9
       ? input.gradeHint
-      : /\blop\s*8\b|\b8\b/.test(normalizeVi(input.docTitle ?? ''))
-        ? 8
+      : /\blop\s*([1-9])\b/.test(normalizeVi(input.docTitle ?? ''))
+        ? Number(RegExp.$1)
         : 9;
 
-  const primaryOrder = grade === 8 ? [8, 9] : [9, 8];
+  const primaryOrder = [grade, 9, 8, 7, 6, 5, 4, 3, 2, 1].filter((v, idx, arr) => arr.indexOf(v) === idx);
 
   const subjectKeyMap: Array<{ re: RegExp; prefix: string }> = [
     { re: /\btoan\b|phuong trinh|ham so|parabol|duong tron|tam giac|can bac|he phuong trinh|da thuc|hang dang thuc|sqrt|dfrac/, prefix: 'toan' },
     { re: /\btieng anh\b|\benglish\b|choose the|underline|pronunciation|passage|grammar|word whose|complete the sentence/, prefix: 'anh' },
     { re: /\bngu van\b|doan trich|tac gia|bien phap tu tu|nghi luan|doc hieu|bai tho|nhan vat/, prefix: 'van' },
+    { re: /\btieng viet\b/, prefix: 'tv' },
     { re: /\bvat li\b|\bvat ly\b|dien tro|dinh luat om|cong suat dien|thau kinh|khuc xa|ap suat|khoi luong rieng/, prefix: 'li' },
     { re: /\bhoa hoc\b|axit|acid|bazo|base|muoi|kim loai|phi kim|phan ung hoa hoc|este|ester|ruou etylic|mol\b|hcl|naoh/, prefix: 'hoa' },
     { re: /\bsinh hoc\b|nhiem sac the|di truyen|gen\b|dna|arn|rna|te bao|nguyen phan|giam phan|he tuan hoan/, prefix: 'sinh' },
     { re: /\bkhtn\b|khoa hoc tu nhien/, prefix: 'khtn' },
+    { re: /\bkhoa hoc\b/, prefix: 'kh' },
+    { re: /\bcong nghe\b/, prefix: 'cn' },
     { re: /\blich su va dia li\b/, prefix: 'sudia' },
     { re: /\blich su\b|cach mang|khang chien|chien tranh|the chien|asean|lien hop quoc|nha nguyen|phap thuoc/, prefix: 'su' },
     { re: /\bdia li\b|\bdia ly\b|dong bang|khi hau|dan so|cong nghiep|nong nghiep|vung kinh te|song hong|cuu long/, prefix: 'dia' },
@@ -326,7 +329,7 @@ export function findSimilarCuratedQuestions(input: {
           ...stripInternal(cand),
           matchTier: entry.matchTier,
           score: entry.score,
-          reason: entry.matchTier === 'L3-exact' ? 'Cùng dạng & nút kiến thức L3' : 'Cùng nhánh kiến thức L2',
+          reason: entry.matchTier === 'L3-exact' ? 'Cùng dạng bài & chủ đề' : 'Cùng chương / chủ đề',
         });
         if (candidates.length >= limit) break;
       }
@@ -352,8 +355,8 @@ export function findSimilarCuratedQuestions(input: {
                 : diffMode === 'harder'
                   ? 'Câu nâng cao hơn cùng chủ đề'
                   : sameL3
-                    ? 'Cùng nút kiến thức L3'
-                    : 'Cùng nhánh kiến thức L2',
+                    ? 'Cùng dạng bài'
+                    : 'Cùng chủ đề',
           });
           picked.add(cand.uid);
           if (candidates.length >= limit) break;
@@ -594,11 +597,12 @@ export async function generateExamFromCuratedMatrix(
   const now = new Date().toISOString();
   const docId = `doc-${randomUUID().slice(0, 12)}`;
 
+  const docGrade = typeof subjectMeta.grade === 'number' ? subjectMeta.grade : null;
   const examDoc: ExamDoc = {
     id: docId,
     title,
     subject: subjectMeta.subjectId,
-    grade: subjectMeta.grade,
+    grade: docGrade,
     content: examContent,
     createdAt: now,
     updatedAt: now,
@@ -615,7 +619,7 @@ export async function generateExamFromCuratedMatrix(
       parentId: docId,
       title: `Đáp án – ${title}`,
       subject: subjectMeta.subjectId,
-      grade: subjectMeta.grade,
+      grade: docGrade,
       content: keyLines.join('\n'),
       answerKeyQuestions: keyQuestions,
       sourceContentHash: examContentHash(examContent),

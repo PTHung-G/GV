@@ -232,3 +232,23 @@ test('statistics on an empty class do not divide by zero', () => {
   expect(stats.median).toBeNull();
   expect(stats.perQuestion[0].correctRate).toBe(0);
 });
+
+test('statistics bucket scores proportionally on non-10 scales (e.g. 20-point exam)', () => {
+  const TWENTY_POINT: Rubric = {
+    version: 1,
+    totalPoints: 20,
+    questions: [
+      { no: 1, type: 'mc', points: 10, answer: 'A' },
+      { no: 2, type: 'mc', points: 10, answer: 'B' },
+    ],
+  };
+  const stats = scoreStatistics(TWENTY_POINT, [
+    { mcAnswers: [], total: 4 }, // 20% -> bucket 2
+    { mcAnswers: [], total: 10 }, // 50% -> bucket 5
+    { mcAnswers: [], total: 20 }, // 100% -> bucket 9
+  ]);
+  expect(stats.belowAverageCount).toBe(1);
+  expect(stats.distribution[2]).toBe(1);
+  expect(stats.distribution[5]).toBe(1);
+  expect(stats.distribution[9]).toBe(1);
+});

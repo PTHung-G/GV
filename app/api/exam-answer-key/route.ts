@@ -9,7 +9,8 @@
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { parseFragment, type DefaultTreeAdapterMap } from 'parse5';
-import { complete, providerKind } from '@/lib/server/model';
+import { completeWithRetry, providerKind } from '@/lib/server/model';
+import { assertSufficientCredits, withAiUsageContext } from '@/lib/server/credits';
 import { errorBody, newRequestId } from '@/lib/server/chat-exam-types';
 import { requireUser } from '@/lib/server/auth';
 import { jsonError } from '@/lib/server/http';
@@ -132,7 +133,13 @@ function buildOfflineDraftKey(content: string): Question[] {
 
 export async function POST(req: NextRequest) {
   const requestId = newRequestId();
-  try { await requireUser(); } catch (error) { return jsonError(error); }
+  let user;
+  try {
+    user = await requireUser();
+    await assertSufficientCredits(user.id, 'answer-key', '/api/exam-answer-key');
+  } catch (error) {
+    return jsonError(error);
+  }
 
   let body: { exam?: { title?: string; content?: string } };
   try {
@@ -172,26 +179,45 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const { text, model } = await complete({
-      maxTokens: 6000,
-      reasoning: 'fast',
-      json: true,
-      messages: [
-        { role: 'system', content: SYSTEM },
-        {
-          role: 'user',
-          content: `Đề: ${typeof body.exam?.title === 'string' ? body.exam.title.slice(0, 500) : '(không tên)'}\n\n${compacted}`,
-        },
-      ],
-    });
-
-    const questions = parseQuestions(text);
-    if (!questions.length) throw new Error('AI chưa trả về đáp án đầy đủ, hợp lệ. Hãy thử lại hoặc nhập thủ công.');
     const expectedCount = countTopLevelQuestions(content);
-    const keys = questions.map((q, idx) => `${q.sectionNo ?? 0}:${q.displayNo ?? (/(\d+)/.exec(q.label)?.[1] ?? idx + 1)}`);
-    if (new Set(keys).size !== keys.length || (expectedCount > 0 && questions.length < expectedCount)) {
-      throw new Error('Đáp án AI bị thiếu hoặc trùng số câu. Chưa sử dụng kết quả này; hãy kiểm tra đề hoặc nhập thủ công.');
-    }
+    const { result: questions, model } = await withAiUsageContext(
+      { userId: user.id, feature: 'answer-key', endpoint: '/api/exam-answer-key', meta: { expectedCount } },
+      () =>
+        completeWithRetry(
+      {
+        maxTokens: 6000,
+        reasoning: 'fast',
+        json: true,
+        messages: [
+          { role: 'system', content: SYSTEM },
+          {
+            role: 'user',
+            content: `Đề: ${typeof body.exam?.title === 'string' ? body.exam.title.slice(0, 500) : '(không tên)'}\n\n${compacted}`,
+          },
+        ],
+      },
+      (text) => {
+        const parsed = parseQuestions(text);
+        if (!parsed.length) {
+          throw new Error('Mảng questions trống hoặc không đọc được JSON đáp án.');
+        }
+        const keys = parsed.map(
+          (q, idx) => `${q.sectionNo ?? 0}:${q.displayNo ?? (/(\d+)/.exec(q.label)?.[1] ?? idx + 1)}`,
+        );
+        if (new Set(keys).size !== keys.length) {
+          throw new Error('Đáp án bị trùng số câu trong cùng một phần.');
+        }
+        if (expectedCount > 0 && parsed.length < expectedCount) {
+          throw new Error(`Thiếu đáp án: đề có ${expectedCount} câu nhưng mới trả ${parsed.length} câu.`);
+        }
+        return parsed;
+      },
+      {
+        maxRetries: 2,
+        hint: `Phải trả đủ ${expectedCount || 'tất cả'} câu hỏi theo đúng sectionNo và displayNo, không trùng và không bỏ sót câu nào.`,
+      },
+    ),
+    );
     // Ensure every question has explicit points so OMR & rubric builders can grade immediately.
     const ensured = questions.map((q): Question => {
       if (q.points && (parsePoints(q.points) ?? 0) > 0) {

@@ -62,7 +62,7 @@ import type { FigureSpec } from '@/lib/geometry/spec';
 import { Dialog } from '@/components/ui/dialog';
 import { Dropdown } from '@/components/ui/dropdown';
 import { renderMath, renderMathInHtml } from '@/lib/math';
-import { CONTENT_HEIGHT, layoutChoiceGrids } from '@/lib/layout';
+import { CONTENT_HEIGHT, PAGE, layoutChoiceGrids } from '@/lib/layout';
 import { splitAcrossPages, unsplitText } from '@/lib/split-text';
 import { EditorToolbar } from './editor-toolbar';
 import { EditorOutline } from './editor-outline';
@@ -73,6 +73,7 @@ import { EmptyDocPromptCard } from './empty-doc-prompt-card';
 import { GhostAutocompleteOverlay } from './ghost-autocomplete';
 import { InlineAiMenu, type InlineAiTarget } from './inline-ai-menu';
 import { BlockGutterHandle, type SwapSimilarTarget } from './block-gutter-handle';
+import { FigureInspectorOverlay } from './figure-inspector-overlay';
 import { SimilarSwapPopover } from './similar-swap-popover';
 import { QuickBankPopover } from './quick-bank-popover';
 import { SlashCommandPopover, type CanvasSlashActionKind } from './slash-command-popover';
@@ -96,6 +97,7 @@ type SaveState = 'idle' | 'saving' | 'saved';
 
 const A4_WIDTH = 793.7; // 210mm at 96dpi
 const A4_HEIGHT = 1122.5; // 297mm at 96dpi
+const A4_PAGE_GAP = 24; // visual desk gap separating physical A4 sheets on screen
 
 export function EditorWorkspace({ docId }: { docId: string }) {
   const { doc, ready, update } = useDoc(docId);
@@ -161,6 +163,7 @@ export function EditorWorkspace({ docId }: { docId: string }) {
   const [editingFigure, setEditingFigure] = useState<{ el: HTMLElement; spec: FigureSpec } | null>(
     null,
   );
+  const [selectedFigureEl, setSelectedFigureEl] = useState<HTMLElement | null>(null);
   const [rubricOpen, setRubricOpen] = useState(false);
   const [bankPickerOpen, setBankPickerOpen] = useState(false);
   const [bankNotes, setBankNotes] = useState<PickedBankNote[]>([]);
@@ -315,51 +318,85 @@ export function EditorWorkspace({ docId }: { docId: string }) {
     [reviewReport.issues],
   );
 
-  const paginate = useCallback((target: HTMLElement) => {
-    target.querySelectorAll('[data-page-spacer]').forEach((el) => el.remove());
-    unsplitText(target);
+  const paginate = useCallback(
+    (target: HTMLElement) => {
+      target.querySelectorAll('[data-page-spacer]').forEach((el) => el.remove());
+      unsplitText(target);
 
-    const budget = CONTENT_HEIGHT;
-
-    splitAcrossPages(target, budget, (block, text) => {
-      const clone = block.cloneNode(false) as HTMLElement;
-      clone.textContent = text;
-      return clone;
-    });
-
-    const blocks = Array.from(target.children) as HTMLElement[];
-    if (!blocks.length) return;
-
-    void target.offsetHeight;
-    const heights = blocks.map((b) => b.getBoundingClientRect().height);
-    let used = 0;
-
-    for (let i = 0; i < blocks.length; i++) {
-      const h = heights[i];
-      if (used > 0 && used + h > budget) {
-        let start = i;
-        if (blocks[i].matches('figure.doc-figure')) {
-          let j = i - 1;
-          while (j >= 0 && blocks[j].hasAttribute('data-page-spacer')) j -= 1;
-          const lead = j >= 0 ? blocks[j] : null;
-          if (lead && lead.tagName === 'P' && heights[j] <= budget * 0.3 && heights[j] + h <= budget) {
-            start = j;
-          }
-        }
-
-        const spacer = document.createElement('div');
-        spacer.setAttribute('data-page-spacer', '');
-        spacer.setAttribute('aria-hidden', 'true');
-        spacer.style.height = `${Math.max(1, budget - used)}px`;
-        blocks[start].before(spacer);
-
-        used = 0;
-        for (let k = start; k < i; k += 1) used += heights[k];
+      if (canvasMode === 'focus') {
+        setSpacerCount(0);
+        return;
       }
-      used += h;
-    }
-    setSpacerCount(target.querySelectorAll('[data-page-spacer]').length);
-  }, []);
+
+      const budget = CONTENT_HEIGHT;
+
+      splitAcrossPages(target, budget, (block, text) => {
+        const clone = block.cloneNode(false) as HTMLElement;
+        clone.textContent = text;
+        return clone;
+      });
+
+      const blocks = Array.from(target.children) as HTMLElement[];
+      if (!blocks.length) {
+        setSpacerCount(0);
+        return;
+      }
+
+      void target.offsetHeight;
+      const heights = blocks.map((b) => b.getBoundingClientRect().height);
+      let used = 0;
+      let pageNum = 1;
+      const createdSpacers: HTMLElement[] = [];
+
+      for (let i = 0; i < blocks.length; i++) {
+        const isManualBreak = blocks[i].classList.contains('page-break');
+        const h = heights[i];
+        if (isManualBreak || (used > 0 && used + h > budget)) {
+          let start = i;
+          if (!isManualBreak && blocks[i].matches('figure.doc-figure')) {
+            let j = i - 1;
+            while (j >= 0 && blocks[j].hasAttribute('data-page-spacer')) j -= 1;
+            const lead = j >= 0 ? blocks[j] : null;
+            if (lead && lead.tagName === 'P' && heights[j] <= budget * 0.3 && heights[j] + h <= budget) {
+              start = j;
+            }
+          }
+
+          // Subtract any kept-with-figure lead blocks so the spacer fills the true remainder of the previous page.
+          let keptHeight = 0;
+          for (let k = start; k < i; k += 1) keptHeight += heights[k];
+          const usedBeforeStart = Math.max(0, used - keptHeight);
+          const remainder = Math.max(0, budget - usedBeforeStart);
+
+          const prevPage = pageNum;
+          pageNum += 1;
+
+          const spacer = document.createElement('div');
+          spacer.setAttribute('data-page-spacer', String(pageNum));
+          spacer.setAttribute('data-page-prev', String(prevPage));
+          spacer.setAttribute('contenteditable', 'false');
+          spacer.setAttribute('aria-hidden', 'true');
+          spacer.style.setProperty('--spacer-rem', `${remainder.toFixed(2)}px`);
+          spacer.style.setProperty('--spacer-pad-bottom', `${PAGE.padBottom}px`);
+          spacer.style.setProperty('--spacer-gap', `${A4_PAGE_GAP}px`);
+          spacer.style.setProperty('--spacer-pad-top', `${PAGE.padTop}px`);
+          spacer.style.height = `${(remainder + PAGE.padBottom + A4_PAGE_GAP + PAGE.padTop).toFixed(2)}px`;
+          blocks[start].before(spacer);
+          createdSpacers.push(spacer);
+
+          used = isManualBreak ? 0 : keptHeight;
+        }
+        if (!isManualBreak) used += h;
+      }
+
+      const totalPages = pageNum;
+      for (const sp of createdSpacers) {
+        sp.setAttribute('data-page-total', String(totalPages));
+      }
+      setSpacerCount(createdSpacers.length);
+    },
+    [canvasMode],
+  );
 
   const paint = useCallback((target: HTMLElement, stored: string) => {
     target.innerHTML = stored;
@@ -375,6 +412,11 @@ export function EditorWorkspace({ docId }: { docId: string }) {
     }
     for (const fig of Array.from(target.querySelectorAll<HTMLElement>('figure.doc-figure'))) {
       fig.setAttribute('contenteditable', 'false');
+      const cap = fig.querySelector<HTMLElement>('figcaption');
+      if (cap) {
+        cap.setAttribute('contenteditable', 'true');
+        cap.setAttribute('spellcheck', 'false');
+      }
     }
     layoutChoiceGrids(target);
   }, []);
@@ -393,6 +435,10 @@ export function EditorWorkspace({ docId }: { docId: string }) {
     unsplitText(clone);
     for (const el of Array.from(clone.querySelectorAll<HTMLElement>('span.doc-math'))) {
       if (el.dataset.latex) el.outerHTML = el.dataset.latex;
+    }
+    for (const el of Array.from(clone.querySelectorAll<HTMLElement>('figure.doc-figure, figure.doc-figure figcaption'))) {
+      el.removeAttribute('contenteditable');
+      el.removeAttribute('spellcheck');
     }
     clone.normalize();
     return clone.innerHTML;
@@ -2112,9 +2158,30 @@ export function EditorWorkspace({ docId }: { docId: string }) {
                 className="print-plain shrink-0"
                 style={{
                   width: Math.round(A4_WIDTH * effectiveScale),
-                  minHeight: Math.round(Math.max(A4_HEIGHT, sheetHeight) * effectiveScale),
+                  minHeight: Math.round(
+                    Math.max(
+                      canvasMode === 'a4'
+                        ? (spacerCount + 1) * A4_HEIGHT + spacerCount * A4_PAGE_GAP
+                        : A4_HEIGHT,
+                      sheetHeight,
+                    ) * effectiveScale,
+                  ),
                 }}
               >
+              {canvasMode === 'a4' ? (
+                <div
+                  data-a4-dimensions-bar=""
+                  className="no-print mb-2.5 flex items-center justify-between gap-2 px-0.5 text-[11px] text-ink-4 select-none"
+                >
+                  <span className="font-medium text-ink-3">
+                    Khổ A4 · 210 × 297 mm
+                  </span>
+                  <span>
+                    Lề: Trên/Dưới/Trái 20 mm · Phải 15 mm ·{' '}
+                    <b className="font-semibold text-ink-2">{spacerCount + 1} trang</b>
+                  </span>
+                </div>
+              ) : null}
               <div
                 ref={sheetRef}
                 data-canvas-mode={canvasMode}
@@ -2128,7 +2195,10 @@ export function EditorWorkspace({ docId }: { docId: string }) {
                   {
                     width: A4_WIDTH,
                     minWidth: A4_WIDTH,
-                    minHeight: A4_HEIGHT,
+                    minHeight:
+                      canvasMode === 'a4'
+                        ? (spacerCount + 1) * A4_HEIGHT + spacerCount * A4_PAGE_GAP
+                        : A4_HEIGHT,
                     transform: `scale(${effectiveScale})`,
                     transformOrigin: 'top left',
                     '--doc-font': fontStackForChoice(docSettings.font),
@@ -2185,6 +2255,34 @@ export function EditorWorkspace({ docId }: { docId: string }) {
                   onRenumber={handleRenumberAll}
                 />
 
+                <FigureInspectorOverlay
+                  surfaceRef={pageRef}
+                  sheetRef={sheetRef}
+                  zoom={effectiveZoom}
+                  selectedFigure={selectedFigureEl}
+                  onClearSelection={() => setSelectedFigureEl(null)}
+                  onEditSpec={(figEl) => {
+                    try {
+                      const spec = JSON.parse(figEl.getAttribute('data-figure') ?? '') as FigureSpec;
+                      setEditingFigure({ el: figEl, spec });
+                      setFigureOpen(true);
+                    } catch {
+                      /* ignore malformed spec */
+                    }
+                  }}
+                  onBeforeMutate={() =>
+                    history.pushSnapshot({ html: capture(), structure: artifactRef.current })
+                  }
+                  onCommitChange={() => {
+                    if (!pageRef.current) return;
+                    const saved = capture();
+                    setHtml(saved);
+                    history.pushSnapshot({ html: saved, structure: artifactRef.current });
+                    scheduleSave();
+                    relayout();
+                  }}
+                />
+
                 <GhostAutocompleteOverlay
                   enabled={autocompleteOn && !isAnswerKeyDoc}
                   surfaceRef={pageRef}
@@ -2208,6 +2306,11 @@ export function EditorWorkspace({ docId }: { docId: string }) {
                   aria-label="Nội dung đề"
                   data-placeholder="Bắt đầu soạn đề (hoặc gõ / để chèn nhanh câu hỏi, công thức)…"
                   onKeyDown={(e) => {
+                    if (e.key === 'Enter' && (e.target as HTMLElement | null)?.closest?.('figcaption')) {
+                      e.preventDefault();
+                      (e.target as HTMLElement).blur();
+                      return;
+                    }
                     if (e.altKey && e.key === 'Enter' && !isAnswerKeyDoc) {
                       e.preventDefault();
                       handleSmartAddQuestion();
@@ -2285,23 +2388,20 @@ export function EditorWorkspace({ docId }: { docId: string }) {
                     const target = e.target as HTMLElement | null;
                     const mathEl = target?.closest?.('span.doc-math') as HTMLElement | null;
                     if (mathEl && pageRef.current?.contains(mathEl)) {
+                      setSelectedFigureEl(null);
                       openMathEditor(mathEl);
                       return;
                     }
-                    const figEl = target?.closest?.(
-                      'figure.doc-figure[data-figure]',
-                    ) as HTMLElement | null;
-                    if (figEl && pageRef.current?.contains(figEl)) {
-                      try {
-                        const spec = JSON.parse(
-                          figEl.getAttribute('data-figure') ?? '',
-                        ) as FigureSpec;
-                        setEditingFigure({ el: figEl, spec });
-                        setFigureOpen(true);
-                      } catch {
-                        /* ignore malformed figure attr */
-                      }
+                    if (target?.closest?.('figcaption')) {
+                      setSelectedFigureEl(null);
+                      return;
                     }
+                    const figEl = target?.closest?.('figure.doc-figure, figure') as HTMLElement | null;
+                    if (figEl && pageRef.current?.contains(figEl)) {
+                      setSelectedFigureEl(figEl);
+                      return;
+                    }
+                    setSelectedFigureEl(null);
                   }}
                   onInput={(e) => {
                     if (isComposingRef.current) return;
@@ -2364,6 +2464,14 @@ export function EditorWorkspace({ docId }: { docId: string }) {
                   className="doc-page doc-surface min-h-[1122px] outline-none"
                   style={{ padding: '75.59px 56.69px 75.59px 75.59px' }}
                 />
+                {canvasMode === 'a4' ? (
+                  <div
+                    aria-hidden
+                    className="no-print pointer-events-none absolute right-0 bottom-5 left-0 text-center font-sans text-[11px] font-medium text-ink-4 select-none"
+                  >
+                    Trang {spacerCount + 1} / {spacerCount + 1}
+                  </div>
+                ) : null}
               </div>
               </div>
             </div>
@@ -2572,6 +2680,8 @@ export function EditorWorkspace({ docId }: { docId: string }) {
 
       <InlineAiMenu
         surfaceRef={pageRef}
+        sheetRef={sheetRef}
+        zoom={effectiveZoom}
         examTitle={title}
         aiInstructions={docSettings.aiInstructions}
         externalTarget={externalAiTarget}

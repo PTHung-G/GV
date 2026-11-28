@@ -9,6 +9,7 @@
 import { FigureError, solve, type FigureSpec } from '@/lib/geometry/spec';
 import { sceneToSvg } from '@/lib/geometry/svg';
 import { tikzDocument } from '@/lib/geometry/tikz';
+import { renderUniversalFigure, type UniversalFigureSpec } from '@/lib/geometry/universal-figure';
 import { LatexUnavailableError, compileTikz, figurePrefix, namespaceSvgIds } from '@/lib/server/latex';
 
 const MAX_FIGURES = 8;
@@ -51,15 +52,28 @@ export async function embedFigures(
     }
 
     try {
-      const scene = solve({ ...spec, params: spec.params ?? {} });
+      const kind = (spec as { kind?: string }).kind;
       let rawSvg: string;
-      try {
-        rawSvg = await compileTikz(tikzDocument(scene));
-      } catch (compileErr) {
-        if (compileErr instanceof LatexUnavailableError) {
+      if (
+        kind === 'script' ||
+        kind === 'chemistry' ||
+        kind === 'chart' ||
+        kind === 'mermaid' ||
+        kind === 'svg' ||
+        typeof (spec as { svg?: unknown }).svg === 'string'
+      ) {
+        const normalized =
+          kind === 'script' || kind === 'chemistry' || kind === 'chart' || kind === 'mermaid' || kind === 'svg'
+            ? (spec as unknown as UniversalFigureSpec)
+            : ({ kind: 'svg', svg: (spec as { svg?: string }).svg } as UniversalFigureSpec);
+        rawSvg = await renderUniversalFigure(normalized);
+      } else {
+        const scene = solve({ ...spec, params: spec.params ?? {} });
+        try {
+          rawSvg = await compileTikz(tikzDocument(scene));
+        } catch {
+          // Fall back to the deterministic TypeScript SVG renderer whenever TikZ/LaTeX is unavailable or fails.
           rawSvg = sceneToSvg(scene);
-        } else {
-          throw compileErr;
         }
       }
       const svg = namespaceSvgIds(rawSvg, figurePrefix());
@@ -70,10 +84,11 @@ export async function embedFigures(
         to: `<figure class="doc-figure"${blockAttr} contenteditable="false" data-figure="${specAttr}">${svg}${caption}</figure>`,
       });
     } catch (err) {
+      console.error('[embedFigures] error:', err);
       const message =
         err instanceof FigureError
           ? err.message
-          : 'Không dựng được hình này (máy chủ chưa cấu hình LaTeX).';
+          : `Không dựng được hình này (${err instanceof Error ? err.message : 'lỗi dựng SVG'}).`;
       warnings.push(message);
       replacements.push({ from: whole, to: failedFigure(message, blockAttr) });
     }

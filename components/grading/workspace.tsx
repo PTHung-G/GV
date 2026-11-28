@@ -45,6 +45,7 @@ type Progress = {
   needsReview: number;
   confirmed: number;
   processing: number;
+  failed?: number;
   pages: number;
 };
 
@@ -53,6 +54,7 @@ const EMPTY_PROGRESS: Progress = {
   needsReview: 0,
   confirmed: 0,
   processing: 0,
+  failed: 0,
   pages: 0,
 };
 
@@ -186,6 +188,7 @@ export function GradingWorkspace({ sessionId }: { sessionId: string }) {
           {[
             ['Bài đã nhận', progress.submissions],
             ['Đang xử lý', progress.processing],
+            ...((progress.failed ?? 0) > 0 ? [['Chấm AI lỗi', progress.failed ?? 0] as [string, number]] : []),
             ['Cần duyệt', progress.needsReview],
             ['Đã duyệt', progress.confirmed],
             ['Trang ảnh', progress.pages],
@@ -195,7 +198,11 @@ export function GradingWorkspace({ sessionId }: { sessionId: string }) {
               <dd
                 className={cn(
                   'text-[12.5px] font-semibold tabular-nums',
-                  label === 'Cần duyệt' && Number(value) > 0 ? 'text-warn' : 'text-ink',
+                  label === 'Chấm AI lỗi'
+                    ? 'text-danger'
+                    : label === 'Cần duyệt' && Number(value) > 0
+                      ? 'text-warn'
+                      : 'text-ink',
                 )}
               >
                 {value}
@@ -304,6 +311,27 @@ export function GradingWorkspace({ sessionId }: { sessionId: string }) {
       </nav>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5">
+        {/* Failed Grading Alert Banner */}
+        {(progress.failed ?? 0) > 0 ? (
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-danger/35 bg-danger-soft px-3.5 py-2.5 text-[12.5px] text-danger">
+            <span className="flex items-center gap-2">
+              <AlertCircle className="size-4 shrink-0" aria-hidden />
+              <span>
+                Có <strong className="font-semibold">{progress.failed} bài</strong> chấm tự động gặp lỗi. Mở mục <strong>Nhận bài</strong> để xem lý do chi tiết (quá 4 trang, thiếu credit, hoặc lỗi AI) và bấm <strong>Chấm lại</strong>.
+              </span>
+            </span>
+            {tab !== 'receive' ? (
+              <button
+                type="button"
+                onClick={() => selectTab('receive')}
+                className="inline-flex h-7 items-center gap-1 rounded-sm border border-danger/40 bg-surface px-2.5 text-[12px] font-semibold text-danger hover:bg-danger hover:text-white"
+              >
+                Xem lỗi chi tiết
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+
         {/* Guided Next-Step Banner */}
         {progress.submissions > 0 && progress.needsReview > 0 && tab === 'receive' ? (
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-warn-line bg-warn-soft px-3.5 py-2.5 text-[12.5px] text-ink">

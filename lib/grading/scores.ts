@@ -507,8 +507,10 @@ export function scoreStatistics(
 
   const count = totals.length;
   const distribution = new Array(10).fill(0);
+  const scale = rubric.totalPoints > 0 ? rubric.totalPoints : 10;
   for (const total of totals) {
-    const bucket = Math.min(9, Math.max(0, Math.floor(total)));
+    const normalized = (total / scale) * 10;
+    const bucket = Math.min(9, Math.max(0, Math.floor(normalized)));
     distribution[bucket] += 1;
   }
 

@@ -72,7 +72,9 @@ async function executeClaimedJob(job: JobRow): Promise<{ ran: boolean; jobId?: s
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Lỗi không xác định.';
     const code = (error as { code?: string })?.code;
-    const exhausted = job.attempts >= job.max_attempts || ['too_many_pages','no_pages'].includes(code ?? '');
+    const exhausted =
+      job.attempts >= job.max_attempts ||
+      ['too_many_pages', 'no_pages', 'insufficient_credits', 'account_suspended'].includes(code ?? '');
     try {
       await withTransaction(async client => {
         if (!job.submission_id) throw error;

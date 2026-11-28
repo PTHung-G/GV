@@ -11,6 +11,7 @@
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { requireUser } from '@/lib/server/auth';
+import { withAiUsageContext } from '@/lib/server/credits';
 import { isDatabaseConfigured } from '@/lib/server/db';
 import { jsonError } from '@/lib/server/http';
 import { enforceRateLimit } from '@/lib/server/rate-limit';
@@ -48,8 +49,10 @@ const FALLBACK = [
 export async function POST(req: NextRequest) {
   const requestId = newRequestId();
   try {
+    let userId: string | null = null;
     if (isDatabaseConfigured()) {
       const user = await requireUser();
+      userId = user.id;
       enforceRateLimit('suggestions', user.id, 30, 60_000);
     }
 
@@ -74,17 +77,25 @@ export async function POST(req: NextRequest) {
       .join('\n');
 
     try {
-      const { text } = await complete({
-        signal: req.signal,
-        maxTokens: 300,
-        // Without this the provider returns prose around the JSON and every call
-        // silently degrades to the hardcoded fallback.
-        json: true,
-        messages: [
-          { role: 'system', content: SYSTEM },
-          { role: 'user', content: state },
-        ],
-      });
+      const { text } = await withAiUsageContext(
+        {
+          userId,
+          feature: 'autocomplete',
+          endpoint: '/api/suggestions',
+        },
+        () =>
+          complete({
+            signal: req.signal,
+            maxTokens: 300,
+            // Without this the provider returns prose around the JSON and every call
+            // silently degrades to the hardcoded fallback.
+            json: true,
+            messages: [
+              { role: 'system', content: SYSTEM },
+              { role: 'user', content: state },
+            ],
+          }),
+      );
       const suggestions = parseSuggestions(text);
       // Never leave the panel empty — the caller hides the list on an empty array.
       return NextResponse.json({ suggestions: suggestions.length ? suggestions : FALLBACK });

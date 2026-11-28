@@ -138,7 +138,7 @@ function guessInitialCuratedSlug(
   docGrade?: number | null,
   docTitle?: string,
 ): string {
-  const grade = docGrade === 8 ? 8 : 9;
+  const grade = typeof docGrade === 'number' && docGrade >= 1 && docGrade <= 9 ? docGrade : 9;
   const hay = `${docSubject ?? ''} ${docTitle ?? ''}`
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
@@ -147,14 +147,19 @@ function guessInitialCuratedSlug(
   const pick = (prefix: string) => {
     const exact = `${prefix}${grade}`;
     if (catalog.subjects.some((s) => s.slug === exact)) return exact;
-    const alt = `${prefix}${grade === 8 ? 9 : 8}`;
-    if (catalog.subjects.some((s) => s.slug === alt)) return alt;
+    for (const g of [9, 8, 7, 6, 5, 4, 3, 2, 1]) {
+      const alt = `${prefix}${g}`;
+      if (catalog.subjects.some((s) => s.slug === alt)) return alt;
+    }
     return null;
   };
   if (/\btoan\b/.test(hay)) return pick('toan') ?? catalog.subjects[0]?.slug ?? 'toan9';
   if (/tieng anh|\banh\b|english/.test(hay)) return pick('anh') ?? 'anh9';
   if (/ngu van|\bvan\b/.test(hay)) return pick('van') ?? 'van9';
+  if (/tieng viet/.test(hay)) return pick('tv') ?? 'tv1';
   if (/khtn|khoa hoc tu nhien/.test(hay)) return pick('khtn') ?? 'khtn9';
+  if (/khoa hoc/.test(hay)) return pick('kh') ?? 'kh5';
+  if (/cong nghe/.test(hay)) return pick('cn') ?? 'cn7';
   if (/vat l[iy]/.test(hay)) return pick('li') ?? 'li9';
   if (/hoa/.test(hay)) return pick('hoa') ?? 'hoa9';
   if (/sinh/.test(hay)) return pick('sinh') ?? 'sinh9';

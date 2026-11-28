@@ -7,7 +7,7 @@
  * status filtering, and direct jump into MC / Essay review.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, ImagePlus, Loader2, RefreshCcw, Trash2, Upload } from 'lucide-react';
+import { AlertCircle, ArrowRight, ImagePlus, Loader2, RefreshCcw, Trash2, Upload } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import {
@@ -20,11 +20,23 @@ import {
   type SubmissionSummary,
 } from '@/lib/grading-client';
 import { OmrInspector } from './omr-inspector';
-import { describeOmr, readBestSheetFromFiles } from '@/lib/grading/omr-browser';
+import { describeOmr, readBestSheetFromFiles, readBestSheetFromSources } from '@/lib/grading/omr-browser';
 import { shrinkForUpload } from '@/lib/image-client';
 import type { GradingTabId } from './workspace';
 
 type PaperFilter = 'all' | 'attention' | 'confirmed';
+
+function extractFailureReasons(flags: string[] | undefined): string[] {
+  if (!Array.isArray(flags)) return [];
+  const reasons: string[] = [];
+  for (const flag of flags) {
+    if (flag.startsWith('grading-failed:')) {
+      const msg = flag.slice('grading-failed:'.length).trim();
+      if (msg && !reasons.includes(msg)) reasons.push(msg);
+    }
+  }
+  return reasons;
+}
 
 export function ReceiveTab({
   session,
@@ -134,16 +146,49 @@ export function ReceiveTab({
     }
   }
 
-  async function addPages(submissionId: string, files: FileList) {
-    setBusy(submissionId);
+  async function addPages(submission: SubmissionSummary, files: FileList) {
+    const fileList = Array.from(files).filter(
+      (f) => f.type.startsWith('image/') || /\.(jpe?g|png|webp)$/i.test(f.name),
+    );
+    if (fileList.length === 0) return;
+    setBusy(submission.id);
     setError('');
+    setWarnings([]);
     try {
-      for (const file of Array.from(files)) {
+      const collected: string[] = [];
+      for (const file of fileList) {
         const form = new FormData();
         form.append('file', await shrinkForUpload(file));
-        await gradingApi.postForm(`/api/grading/submissions/${submissionId}/pages`, form);
+        const res = await gradingApi.postForm<{ warnings?: string[] }>(
+          `/api/grading/submissions/${submission.id}/pages`,
+          form,
+        );
+        collected.push(...(res.warnings ?? []));
       }
-      await gradingApi.post(`/api/grading/submissions/${submissionId}/complete`);
+
+      // Adding a page clears previous mc_answers server-side to prevent drift,
+      // so re-run OMR across both existing and newly added pages before completing.
+      if (session.sheetTemplate && session.mode !== 'essay-only') {
+        const existingUrls = submission.pages.map((p) => pageUrl(p.id));
+        const result = await readBestSheetFromSources([...fileList, ...existingUrls], session.sheetTemplate);
+        if (result) {
+          if (result.quality.anchorsFound && result.answers.length > 0) {
+            await gradingApi.post(`/api/grading/submissions/${submission.id}/omr`, {
+              answers: result.answers,
+              qr: result.qr,
+              sbd: result.sbd?.code ?? null,
+              warnings: result.quality.warnings,
+            });
+          }
+          const note = describeOmr(result);
+          if (note) collected.push(note);
+        } else {
+          collected.push('Không đọc được phiếu OMR trên thiết bị.');
+        }
+      }
+
+      await gradingApi.post(`/api/grading/submissions/${submission.id}/complete`);
+      if (collected.length > 0) setWarnings(collected);
       onRefresh();
     } catch (err) {
       setError(err instanceof GradingApiError ? err.message : 'Không thêm được trang.');
@@ -308,8 +353,20 @@ export function ReceiveTab({
         <p className="py-10 text-center text-[13px] text-ink-4">Không có bài nào trong bộ lọc này.</p>
       ) : (
         <div className="mt-4 space-y-3">
-          {visibleSubmissions.map((submission) => (
-            <div key={submission.id} className="rounded-lg border border-line bg-surface p-3.5">
+          {visibleSubmissions.map((submission) => {
+            const failureReasons = extractFailureReasons(submission.flags);
+            const hasFailure =
+              submission.mcStatus === 'failed' ||
+              submission.essayStatus === 'failed' ||
+              failureReasons.length > 0;
+            return (
+            <div
+              key={submission.id}
+              className={cn(
+                'rounded-lg border bg-surface p-3.5',
+                hasFailure ? 'border-danger/45' : 'border-line',
+              )}
+            >
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-[14px] font-semibold text-ink">
                   {submission.studentName || submission.label || 'Bài chưa gán'}
@@ -331,6 +388,12 @@ export function ReceiveTab({
                 >
                   {STATUS_LABELS[submission.status] ?? submission.status}
                 </span>
+                {hasFailure ? (
+                  <span className="inline-flex items-center gap-1 rounded-sm bg-danger-soft px-1.5 py-0.5 text-[11.5px] font-semibold text-danger">
+                    <AlertCircle className="size-3" aria-hidden />
+                    Chấm AI lỗi
+                  </span>
+                ) : null}
                 {submission.identityStatus === 'suggested' ? (
                   <span className="inline-flex items-center gap-1 rounded-sm bg-warn-soft px-1.5 py-0.5 text-[11.5px] text-warn">
                     Tên do máy đọc, cần xác nhận
@@ -394,7 +457,7 @@ export function ReceiveTab({
                       accept="image/*"
                       multiple
                       className="hidden"
-                      onChange={(event) => event.target.files && void addPages(submission.id, event.target.files)}
+                      onChange={(event) => event.target.files && void addPages(submission, event.target.files)}
                     />
                     <span className="inline-flex h-8 items-center gap-1.5 rounded-md border border-line bg-surface-2 px-2.5 text-[12px] font-medium text-ink-2 transition-colors hover:bg-surface-3 hover:text-ink">
                       <ImagePlus className="size-3.5" />
@@ -426,6 +489,34 @@ export function ReceiveTab({
                 </div>
               </div>
 
+              {hasFailure ? (
+                <div className="mt-2.5 flex items-start gap-2 rounded-md border border-danger/30 bg-danger-soft px-3 py-2 text-[12px] text-danger">
+                  <AlertCircle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <p className="font-semibold">
+                      Không thể chấm tự động bằng AI
+                      {submission.mcStatus === 'failed' && submission.essayStatus === 'failed'
+                        ? ' (Trắc nghiệm & Tự luận)'
+                        : submission.mcStatus === 'failed'
+                          ? ' (Phần Trắc nghiệm)'
+                          : submission.essayStatus === 'failed'
+                            ? ' (Phần Tự luận)'
+                            : ''}
+                      :
+                    </p>
+                    {failureReasons.length > 0 ? (
+                      failureReasons.map((reason) => (
+                        <p key={reason} className="break-words">
+                          {reason}
+                        </p>
+                      ))
+                    ) : (
+                      <p>Vui lòng kiểm tra chất lượng ảnh, số dư credit hoặc kết nối AI rồi bấm “Chấm lại”.</p>
+                    )}
+                  </div>
+                </div>
+              ) : null}
+
               {submission.pages.length > 0 ? (
                 <div className="mt-3 flex gap-2 overflow-x-auto pb-1">
                   {submission.pages.map((page) => (
@@ -455,7 +546,8 @@ export function ReceiveTab({
                 </div>
               ) : null}
             </div>
-          ))}
+            );
+          })}
         </div>
       )}
 

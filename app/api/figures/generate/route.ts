@@ -10,37 +10,46 @@ import { requireUser } from '@/lib/server/auth';
 import { isDatabaseConfigured } from '@/lib/server/db';
 import { jsonError } from '@/lib/server/http';
 import { enforceRateLimit } from '@/lib/server/rate-limit';
-import { complete } from '@/lib/server/model';
+import { completeWithRetry } from '@/lib/server/model';
 import { sanitizeExamHtml } from '@/lib/html-sanitize';
 import { figurePrefix, namespaceSvgIds } from '@/lib/server/latex';
+import { solve, type FigureSpec } from '@/lib/geometry/spec';
+import { sceneToSvg } from '@/lib/geometry/svg';
+import { renderUniversalFigure, type UniversalFigureSpec } from '@/lib/geometry/universal-figure';
+import { assertSufficientCredits, withAiUsageContext } from '@/lib/server/credits';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-const SYSTEM = `[ai-figure-svg] Bạn là chuyên gia vẽ hình minh họa đề thi chuẩn in ấn A4 cho giáo viên Việt Nam (Toán học, Vật lý, Hóa học, Sinh học, Địa lý, Thống kê).
+const SYSTEM = `[ai-figure-router] Bạn là chuyên gia dựng hình minh họa chuẩn học thuật cho mọi môn học (Toán 2D/3D, Vật lý, Hóa học, Sinh học, Địa lý, Thống kê, Văn/Sử/Anh).
 
-Nhiệm vụ: Tạo MỘT thẻ <svg> hoàn chỉnh, sắc nét, chuẩn học thuật từ mô tả của giáo viên.
-
-QUY TẮC BẮT BUỘC:
-1. CHỈ trả về JSON hợp lệ theo dạng: {"svg":"<svg ...>...</svg>","caption":"Hình ..."} — KHÔNG giải thích, KHÔNG markdown fence.
-2. Thẻ <svg> phải có xmlns="http://www.w3.org/2000/svg", viewBox rõ ràng (ví dụ viewBox="0 0 420 280" hoặc tỷ lệ phù hợp, rộng 360–480, cao 200–340), width/height khớp tỷ lệ, role="img", aria-label mô tả ngắn hình vẽ.
-3. Phong cách chuẩn đề thi in ấn trắng đen Việt Nam:
-   - Nền trong suốt, nét vẽ chính màu đen đậm (stroke="currentColor" hoặc stroke="black"), stroke-width="1.5", fill="none" cho đường/đa giác.
-   - Đường khuất (hình học không gian) hoặc đường gióng tọa độ dùng stroke="dimgray" stroke-dasharray="5 4" stroke-width="1.1".
-   - Ký hiệu góc vuông vẽ ô vuông nhỏ 9×9px; mũi tên trục tọa độ / vectơ dùng <defs><marker id="arr" ...></marker></defs>.
-   - Nhãn điểm toán học (A, B, C, S, O, x, y...) dùng font-family="'Times New Roman', Times, serif" font-size="15" font-style="italic" fill="currentColor"; nhãn số/chữ thường dùng font-style="normal".
-   - Căn vị trí nhãn <text> cách nét vẽ 8–14px, TUYỆT ĐỐI KHÔNG để chữ đè lên đường thẳng, trục hay đè lên nhau.
-   - Với đồ thị hàm số: vẽ đầy đủ trục Ox, Oy có mũi tên, gốc O, vạch chia + số trên trục, lưới nhẹ stroke="lightgray" nếu cần, điểm đặc biệt (đỉnh, cực trị, giao điểm) có chấm tròn nhỏ r="3" fill="currentColor".
-   - Với hình học không gian (hình chóp, lăng trụ, hình trụ, nón, cầu): vẽ đúng phối cảnh trực giác (nét liền cho cạnh thấy, nét đứt cho cạnh khuất).
-   - Với mạch điện Vật lý: dùng ký hiệu chuẩn SGK Việt Nam (điện trở hình chữ nhật, nguồn điện 2 vạch dài/ngắn, ampe kế (A), vôn kế (V), khóa K).
-   - Với bảng biến thiên: vẽ khung bảng rõ ràng, mũi tên đi lên/xuống mượt mà, đủ hàng x, y', y.
-4. TUYỆT ĐỐI KHÔNG dùng <script>, <foreignObject>, sự kiện on*, hay ảnh ngoài.`;
+CHỌN ĐÚNG ENGINE TỐI ƯU NHẤT CHO YÊU CẦU VÀ TRẢ VỀ DUY NHẤT 1 JSON HỢP LỆ (không markdown fence):
+1. Toán hình học 2D chuẩn có sẵn ("semicircle-tangents", "circle-tangents", "triangle-right", "triangle-sides", "parabola"):
+   {"kind":"semicircle-tangents","params":{"r":2.5,"angle":55,"showIJ":true},"caption":"Hình 1"}
+2. Mọi hình Toán học phức tạp (hình phẳng 2D bất kỳ, hình không gian 3D Oxyz/hình chóp/lăng trụ, đồ thị hàm số, bảng giá trị): dùng "kind":"script" với JavaScript thuần chạy trên sandbox @mathigon/euclid:
+   {"kind":"script","code":"const O = pt('O',0,0,'below'); const A = pt('A',-3,0,'below left'); ...","caption":"Hình 1"}
+   Các hàm có sẵn trong sandbox:
+   - Point, Line, Circle, Triangle, Polygon, intersections(a, b) (từ @mathigon/euclid)
+   - pt(name, xOrPoint, y?, anchor?) | label(name, anchor, text?) | seg(a,b,...) | dashed(a,b,...)
+   - circle(centerName, rOrThroughName) | rightAngle(at, from, to) | project3D(x,y,z)
+   - axes(xMin, xMax) | plot(fn, xMin, xMax) | polyline([[x,y],...]) | deg(d)
+3. Hóa học (công thức cấu tạo phân tử, mạch vòng, nhóm chức): dùng "kind":"chemistry" với SMILES chuẩn:
+   {"kind":"chemistry","smiles":"CC(=O)O","caption":"Công thức axit axetic"}
+4. Địa lý / Thống kê (biểu đồ cột, tròn, đường, miền): dùng "kind":"chart" với Vega-Lite JSON:
+   {"kind":"chart","vegaLite":{"data":{"values":[...]},"mark":"bar","encoding":{...}},"caption":"Biểu đồ 1"}
+5. Sinh học / Lịch sử / Văn / Quy trình / Sơ đồ tư duy: dùng "kind":"mermaid":
+   {"kind":"mermaid","code":"graph TD\\nA[Quang hợp] --> B[Pha sáng]","caption":"Sơ đồ 1"}
+6. Chỉ dùng "kind":"svg" cho hình vẽ tự do (mạch điện Vật lý, dụng cụ thí nghiệm, bảng biến thiên) khi 5 engine trên không phù hợp:
+   {"kind":"svg","svg":"<svg xmlns=\\"http://www.w3.org/2000/svg\\" viewBox=\\"0 0 420 260\\" width=\\"420\\" height=\\"260\\">...</svg>","caption":"Hình 1"}`;
 
 export async function POST(req: NextRequest) {
   try {
+    let userId: string | null = null;
     if (isDatabaseConfigured()) {
       const user = await requireUser();
+      userId = user.id;
       enforceRateLimit('figures-ai', user.id, 25, 60_000);
+      await assertSufficientCredits(user.id, 'figure-gen', '/api/figures/generate');
     }
 
     let body: { prompt?: string; previousSvg?: string };
@@ -62,59 +71,96 @@ export async function POST(req: NextRequest) {
       ? `Yêu cầu chỉnh sửa hình hiện tại:\n${prompt}\n\n---\nSVG hiện tại:\n${body.previousSvg.slice(0, 12000)}`
       : `Vẽ hình minh họa cho đề thi theo mô tả sau:\n${prompt}`;
 
-    const reply = await complete({
-      reasoning: 'balanced',
-      json: true,
-      maxTokens: 4500,
-      messages: [
-        { role: 'system', content: SYSTEM },
-        { role: 'user', content: userContent },
-      ],
-    });
-
-    const rawText = reply.text.trim();
-    let rawSvg = '';
-    let caption = '';
-
+    let resultData: { svg: string; caption: string };
     try {
-      const cleaned = rawText
-        .replace(/^```(?:json)?\s*/i, '')
-        .replace(/\s*```\s*$/i, '')
-        .trim();
-      const start = cleaned.indexOf('{');
-      const end = cleaned.lastIndexOf('}');
-      const parsed = JSON.parse(start >= 0 && end > start ? cleaned.slice(start, end + 1) : cleaned) as {
-        svg?: unknown;
-        caption?: unknown;
-      };
-      if (typeof parsed.svg === 'string') rawSvg = parsed.svg;
-      if (typeof parsed.caption === 'string') caption = parsed.caption.trim().slice(0, 80);
-    } catch {
-      const svgMatch = rawText.match(/<svg[\s\S]*?<\/svg>/i);
-      if (svgMatch) rawSvg = svgMatch[0];
-    }
+      const { result } = await withAiUsageContext(
+        { userId, feature: 'figure-gen', endpoint: '/api/figures/generate', meta: { promptPreview: prompt.slice(0, 120) } },
+        () =>
+          completeWithRetry(
+        {
+          reasoning: 'fast',
+          json: true,
+          maxTokens: 4500,
+          messages: [
+            { role: 'system', content: SYSTEM },
+            { role: 'user', content: userContent },
+          ],
+        },
+        async (raw) => {
+          const rawText = raw.trim();
+          let rawSvg = '';
+          let caption = '';
+          const cleaned = rawText
+            .replace(/^```(?:json)?\s*/i, '')
+            .replace(/\s*```\s*$/i, '')
+            .trim();
+          const start = cleaned.indexOf('{');
+          const end = cleaned.lastIndexOf('}');
+          let parsed: Record<string, unknown> | null = null;
+          try {
+            parsed = JSON.parse(start >= 0 && end > start ? cleaned.slice(start, end + 1) : cleaned) as Record<
+              string,
+              unknown
+            >;
+          } catch {
+            const svgMatch = rawText.match(/<svg[\s\S]*?<\/svg>/i);
+            if (svgMatch) rawSvg = svgMatch[0];
+          }
 
-    if (!rawSvg || !/<svg\b/i.test(rawSvg)) {
+          if (parsed) {
+            if (typeof parsed.caption === 'string') caption = parsed.caption.trim().slice(0, 80);
+            const kind = typeof parsed.kind === 'string' ? parsed.kind : '';
+            if (kind === 'script' || kind === 'chemistry' || kind === 'chart' || kind === 'mermaid') {
+              rawSvg = await renderUniversalFigure(parsed as unknown as UniversalFigureSpec);
+            } else if (
+              kind === 'triangle-right' ||
+              kind === 'triangle-sides' ||
+              kind === 'circle-tangents' ||
+              kind === 'semicircle-tangents' ||
+              kind === 'parabola' ||
+              kind === 'geometry-2d'
+            ) {
+              const paramsObj =
+                parsed.params && typeof parsed.params === 'object' && !Array.isArray(parsed.params)
+                  ? (parsed.params as Record<string, unknown>)
+                  : parsed;
+              rawSvg = sceneToSvg(solve({ kind, params: paramsObj, caption } as FigureSpec));
+            } else if (typeof parsed.svg === 'string') {
+              rawSvg = parsed.svg;
+            } else if (
+              parsed.params &&
+              typeof parsed.params === 'object' &&
+              typeof (parsed.params as Record<string, unknown>).svg === 'string'
+            ) {
+              rawSvg = String((parsed.params as Record<string, unknown>).svg);
+            }
+          }
+
+          if (!rawSvg || !/<svg\b/i.test(rawSvg)) {
+            throw new Error('Không tìm thấy thẻ <svg>...</svg> hoặc đặc tả hình vẽ hợp lệ.');
+          }
+          const sanitized = sanitizeExamHtml(rawSvg, { renderMath: false });
+          const svgMatch = sanitized.match(/<svg[\s\S]*?<\/svg>/i);
+          if (!svgMatch) {
+            throw new Error('Thẻ <svg> bị bộ lọc an toàn loại bỏ (tránh script/style/thuộc tính lạ).');
+          }
+          return { svg: namespaceSvgIds(svgMatch[0], figurePrefix()), caption };
+        },
+        {
+          maxRetries: 2,
+          hint: 'Trả về JSON hợp lệ dùng 1 trong các kind: script, chemistry, chart, mermaid, semicircle-tangents, triangle-right, hoặc svg.',
+        },
+      ),
+      );
+      resultData = result;
+    } catch {
       return NextResponse.json(
         { error: 'AI chưa dựng được hình SVG hợp lệ. Thầy cô hãy mô tả cụ thể hơn rồi thử lại.' },
         { status: 502 },
       );
     }
 
-    const sanitized = sanitizeExamHtml(rawSvg, { renderMath: false });
-    const svgMatch = sanitized.match(/<svg[\s\S]*?<\/svg>/i);
-    if (!svgMatch) {
-      return NextResponse.json(
-        { error: 'Hình vẽ không vượt qua bộ lọc an toàn. Hãy thử mô tả khác.' },
-        { status: 422 },
-      );
-    }
-
-    const uniqueSvg = namespaceSvgIds(svgMatch[0], figurePrefix());
-    return NextResponse.json(
-      { svg: uniqueSvg, caption },
-      { headers: { 'cache-control': 'no-store' } },
-    );
+    return NextResponse.json(resultData, { headers: { 'Cache-Control': 'no-store' } });
   } catch (err) {
     return jsonError(err);
   }

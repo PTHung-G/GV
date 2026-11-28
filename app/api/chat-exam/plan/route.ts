@@ -4,6 +4,7 @@ import { HttpError, jsonError } from '@/lib/server/http';
 import { NextRequest, NextResponse } from 'next/server';
 import { plan, PlanError } from '@/lib/server/planner';
 import { errorBody, newRequestId, type ChatExamPlanRequest } from '@/lib/server/chat-exam-types';
+import { assertSufficientCredits, withAiUsageContext } from '@/lib/server/credits';
 
 export const runtime = 'nodejs';
 
@@ -36,7 +37,16 @@ export async function POST(req: NextRequest) {
       const history = await ownedConversationHistory(user.id, body.conversationId);
       body.plannerHistory = history.at(-1)?.role === 'user' ? history.slice(0, -1) : history;
     } else body.plannerHistory = [];
-    const { plan: result, model } = await plan(body, controller.signal);
+    await assertSufficientCredits(user.id, 'chat-exam-plan', '/api/chat-exam/plan');
+    const { plan: result, model } = await withAiUsageContext(
+      {
+        userId: user.id,
+        feature: 'chat-exam-plan',
+        endpoint: '/api/chat-exam/plan',
+        meta: { promptPreview: (body.message ?? '').slice(0, 140) },
+      },
+      () => plan(body, controller.signal),
+    );
     controller.signal.throwIfAborted();
     if (body.conversationId && body.turnId && (result.decision === 'reject' || (result.decision === 'clarify' && !result.templatePrompt))) {
       await patchConversationTurn(user.id, body.conversationId, body.turnId, { status: 'completed', text: result.reply || result.clarifications.map(q => q.question).join('\n') });

@@ -920,6 +920,130 @@ export async function assembleExamFromBank(
   return { docId, keyDocId, questionCount: selected.length };
 }
 
+function normalizeForSim(raw: string): string {
+  return raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'd')
+    .toLowerCase()
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function simTokens(norm: string): Set<string> {
+  const out = new Set<string>();
+  for (const t of norm.split(' ')) {
+    if (t.length >= 2) out.add(t);
+  }
+  return out;
+}
+
+export type PrivateSimilarCandidate = {
+  id: string;
+  label: string;
+  topicLabel: string;
+  sourceTitle: string;
+  questionType: BankQuestionType;
+  answer: string | null;
+  points: number | null;
+  preview: string;
+  html: string;
+  score: number;
+};
+
+export async function findSimilarPrivateQuestions(
+  ownerId: string,
+  input: {
+    text?: string;
+    query?: string;
+    questionNumber?: number;
+    excludeIds?: string[];
+    limit?: number;
+  },
+): Promise<{ totalQuestions: number; candidates: PrivateSimilarCandidate[] }> {
+  const envelope = await readBank(ownerId);
+  const bank = envelope.bank;
+  if (!bank.questions.length) {
+    return { totalQuestions: 0, candidates: [] };
+  }
+
+  const limit = Math.min(20, Math.max(1, input.limit ?? 10));
+  const qNum = Math.max(1, Math.floor(input.questionNumber ?? 1));
+  const exclude = new Set(input.excludeIds ?? []);
+  const targetNorm = normalizeForSim(input.text ?? '');
+  const targetTokens = simTokens(targetNorm);
+  const searchNorm = normalizeForSim(input.query ?? '');
+  const searchParts = searchNorm ? searchNorm.split(' ').filter(Boolean) : [];
+
+  const nodeMap = new Map(bank.nodes.map((n) => [n.id, n.label]));
+  const srcMap = new Map(bank.sources.map((s) => [s.id, s]));
+
+  const scored: PrivateSimilarCandidate[] = [];
+
+  for (const q of bank.questions) {
+    if (exclude.has(q.id)) continue;
+    const src = srcMap.get(q.sourceId);
+    const topicLabel = nodeMap.get(q.topicId) ?? 'Kho cá nhân';
+    const rawHtml = q.customHtml?.trim()
+      ? q.customHtml
+      : src
+        ? sourceFragment(src, [...q.contextBlockIds, ...q.bodyBlockIds])
+        : `<p><b>Câu ${qNum}.</b> ${escapeHtmlText(q.label)}</p>`;
+
+    const plainText = rawHtml
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/&nbsp;/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    const candNorm = normalizeForSim(`${q.label} ${topicLabel} ${plainText}`);
+    if (searchParts.length > 0 && !searchParts.every((p) => candNorm.includes(p))) {
+      continue;
+    }
+
+    const candTokens = simTokens(candNorm);
+    let overlap = 0;
+    for (const tok of targetTokens) {
+      if (candTokens.has(tok)) overlap += 1;
+    }
+
+    const jaccard =
+      targetTokens.size > 0
+        ? overlap / Math.max(4, targetTokens.size + candTokens.size - overlap)
+        : 0;
+
+    // Skip nearly identical copy of the exact same question on the sheet
+    if (targetNorm.length > 20 && jaccard > 0.92 && Math.abs(candNorm.length - targetNorm.length) < 16) {
+      continue;
+    }
+
+    const coverage = targetTokens.size > 0 ? overlap / targetTokens.size : 0;
+    const score = Number((coverage * 0.6 + jaccard * 0.4).toFixed(3));
+
+    scored.push({
+      id: q.id,
+      label: q.label,
+      topicLabel,
+      sourceTitle: src?.title ?? '',
+      questionType: q.questionType ?? 'mc',
+      answer: q.answer,
+      points: q.points,
+      preview: plainText.slice(0, 280),
+      html: renumberStemHtml(rawHtml, qNum),
+      score,
+    });
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+  return {
+    totalQuestions: bank.questions.length,
+    candidates: scored.slice(0, limit),
+  };
+}
+
 function extractNodeText(node: unknown): string {
   if (!node || typeof node !== 'object') return '';
   const n = node as { nodeName?: string; value?: string; childNodes?: unknown[] };

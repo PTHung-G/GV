@@ -455,7 +455,7 @@ export function BlockGutterHandle({
             type="button"
             data-swap-similar-btn=""
             aria-label="Đổi câu tương tự tức thì"
-            title={`Đổi ${unit.label} sang câu tương tự ngay lập tức (không tốn AI)`}
+            title={`Đổi ${unit.label} sang câu tương tự`}
             onClick={triggerSwapSimilar}
             className="grid size-[18px] place-items-center rounded-sm text-ok hover:bg-ok-soft"
           >

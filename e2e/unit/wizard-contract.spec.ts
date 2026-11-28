@@ -4,7 +4,9 @@ test('wizard binds AI result to selected source and requires explicit total/revi
   await page.goto('/grading/new?examId=demo-trac-nghiem-20-toan-9');
   await page.getByRole('button', { name: 'Đề bên ngoài', exact: true }).click();
   await page.getByPlaceholder('Kiểm tra giữa kỳ I môn Toán 9').fill('Đề A');
-  await page.getByPlaceholder('Dán nội dung đề, hoặc chụp ảnh đề ở trên để máy đọc giúp.').fill('Câu 1. A hay B?');
+  await page
+    .getByPlaceholder('Dán nội dung đề, tải tệp Word .docx, hoặc chụp ảnh đề ở trên để máy đọc giúp.')
+    .fill('Câu 1. A hay B?');
   await page.getByRole('button', { name: /Tiếp/ }).click();
   let release!: () => void;
   let requested!: () => void;

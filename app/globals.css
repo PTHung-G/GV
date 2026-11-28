@@ -252,7 +252,8 @@
    to overflow a page to fit it. */
 .doc-page figure.doc-figure {
   /* Slightly more room below than above: the caption sits under the drawing. */
-  margin: 0.45em 0 0.6em;
+  margin: 0.55em 0 0.7em;
+  padding: 0.25em 0;
   text-align: center;
   line-height: 0;
   break-inside: avoid;
@@ -270,11 +271,83 @@
 }
 
 .doc-page figcaption {
-  margin-top: 0.3em;
+  position: relative;
+  z-index: 1;
+  margin-top: 0.7em;
   font-style: italic;
   font-size: 0.85em;
   line-height: 1.4;
   color: #333;
+}
+
+.doc-page figcaption[contenteditable='true'] {
+  cursor: text;
+  display: block;
+  width: fit-content;
+  margin: 0.7em auto 0;
+  min-width: 4em;
+  padding: 1px 6px;
+  border-radius: 3px;
+}
+
+.doc-page figure[data-fig-align='left'] figcaption[contenteditable='true'] {
+  margin-left: 0;
+}
+
+.doc-page figure[data-fig-align='right'] figcaption[contenteditable='true'] {
+  margin-right: 0;
+}
+
+/* Physical A4 page separation on screen:
+   Renders the bottom margin + page number of Page k, a full-bleed desk gap
+   cutting the sheet cleanly into separate A4 papers, and the top margin of Page k+1. */
+.doc-page [data-page-spacer] {
+  position: relative;
+  display: block;
+  margin-left: -76.59px;
+  margin-right: -57.69px;
+  pointer-events: none;
+  user-select: none;
+  box-sizing: border-box;
+}
+
+/* Previous page footer label ("Trang 1 / 2") centered in its 20mm bottom margin */
+.doc-page [data-page-spacer]::before {
+  content: 'Trang ' attr(data-page-prev) ' / ' attr(data-page-total);
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(var(--spacer-pad-top, 75.59px) + var(--spacer-gap, 24px) + 20px);
+  text-align: center;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--color-ink-4);
+}
+
+/* Physical desk gap visually separating Page k bottom edge from Page k+1 top edge */
+.doc-page [data-page-spacer]::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: var(--spacer-pad-top, 75.59px);
+  height: var(--spacer-gap, 24px);
+  background: var(--color-surface-2);
+  border-top: 1px solid var(--color-line-strong);
+  border-bottom: 1px solid var(--color-line-strong);
+  box-shadow:
+    inset 0 4px 6px -4px color-mix(in oklab, var(--color-ink) 8%, transparent),
+    inset 0 -3px 5px -4px color-mix(in oklab, var(--color-ink) 6%, transparent);
+}
+
+.doc-page figcaption[contenteditable='true']:hover {
+  background: rgba(37, 99, 235, 0.08);
+}
+
+.doc-page figcaption[contenteditable='true']:focus {
+  outline: 1.5px solid #2563eb;
+  background: rgba(37, 99, 235, 0.06);
 }
 
 .doc-page .doc-figure[data-figure-error] {

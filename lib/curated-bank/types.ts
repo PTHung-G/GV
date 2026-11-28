@@ -4,7 +4,7 @@ export type CuratedCognitive = 'nb' | 'th' | 'vd' | 'vdc';
 
 export type CuratedSubjectSummary = {
   slug: string;
-  grade: number;
+  grade: number | string;
   name: string;
   cluster: string;
   subjectId: string;
@@ -30,14 +30,14 @@ export type CuratedSubjectTree = {
   treeId: string;
   subjectSlug: string;
   subject: string;
-  grade: number;
+  grade: number | string;
   nodes: CuratedTreeNode[];
 };
 
 export type CuratedQuestion = {
   uid: string;
   subjectSlug: string;
-  grade: number;
+  grade: number | string;
   subjectName: string;
   cluster: string;
   type: CuratedQuestionType;

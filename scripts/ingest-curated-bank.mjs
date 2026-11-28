@@ -1,5 +1,5 @@
 /**
- * Ingests the 24-subject K-8/K-9 knowledge tree, 15,340 tagged questions,
+ * Ingests the 55-subject K-1..K-9 + University knowledge tree, 35,000+ tagged questions,
  * precomputed similarity indexes, and figure images from D:\My_Project\Question-bank
  * into compact lazy-loadable shards inside .data/curated-bank/.
  *
@@ -12,6 +12,7 @@ const SOURCE_ROOT = path.resolve(process.argv[2] || process.env.CURATED_BANK_SOU
 const OUT_ROOT = path.resolve(process.cwd(), '.data', 'curated-bank');
 
 const SUBJECT_DEFS = [
+  // Lớp 9 (12 môn)
   { slug: 'toan9', grade: 9, subjectId: 'toan', relDir: 'Toán-9/final-deliverable', name: 'Toán 9', cluster: 'Toán học' },
   { slug: 'van9', grade: 9, subjectId: 'ngu-van', relDir: 'Kho-Lớp-9/Ngữ-văn-9/final-deliverable', name: 'Ngữ văn 9', cluster: 'Ngôn ngữ' },
   { slug: 'anh9', grade: 9, subjectId: 'tieng-anh', relDir: 'Kho-Lớp-9/Tiếng-Anh-9/final-deliverable', name: 'Tiếng Anh 9', cluster: 'Ngôn ngữ' },
@@ -24,6 +25,8 @@ const SUBJECT_DEFS = [
   { slug: 'sudia9', grade: 9, subjectId: 'lich-su-dia-li', relDir: 'Kho-Lớp-9/Lịch-sử-và-Địa-lí-9/final-deliverable', name: 'Lịch sử và Địa lí 9', cluster: 'Khoa học Xã hội & Tin học' },
   { slug: 'gdcd9', grade: 9, subjectId: 'gdcd', relDir: 'Kho-Lớp-9/GDCD-9/final-deliverable', name: 'GDCD 9', cluster: 'Khoa học Xã hội & Tin học' },
   { slug: 'tin9', grade: 9, subjectId: 'tin-hoc', relDir: 'Kho-Lớp-9/Tin-học-9/final-deliverable', name: 'Tin học 9', cluster: 'Khoa học Xã hội & Tin học' },
+
+  // Lớp 8 (12 môn)
   { slug: 'toan8', grade: 8, subjectId: 'toan', relDir: 'Kho-Lớp-8/Toán-8/final-deliverable', name: 'Toán 8', cluster: 'Toán học' },
   { slug: 'van8', grade: 8, subjectId: 'ngu-van', relDir: 'Kho-Lớp-8/Ngữ-văn-8/final-deliverable', name: 'Ngữ văn 8', cluster: 'Ngôn ngữ' },
   { slug: 'anh8', grade: 8, subjectId: 'tieng-anh', relDir: 'Kho-Lớp-8/Tiếng-Anh-8/final-deliverable', name: 'Tiếng Anh 8', cluster: 'Ngôn ngữ' },
@@ -36,6 +39,47 @@ const SUBJECT_DEFS = [
   { slug: 'sudia8', grade: 8, subjectId: 'lich-su-dia-li', relDir: 'Kho-Lớp-8/Lịch-sử-và-Địa-lí-8/final-deliverable', name: 'Lịch sử và Địa lí 8', cluster: 'Khoa học Xã hội & Tin học' },
   { slug: 'gdcd8', grade: 8, subjectId: 'gdcd', relDir: 'Kho-Lớp-8/GDCD-8/final-deliverable', name: 'GDCD 8', cluster: 'Khoa học Xã hội & Tin học' },
   { slug: 'tin8', grade: 8, subjectId: 'tin-hoc', relDir: 'Kho-Lớp-8/Tin-học-8/final-deliverable', name: 'Tin học 8', cluster: 'Khoa học Xã hội & Tin học' },
+
+  // Lớp 7 (3 môn)
+  { slug: 'khtn7', grade: 7, subjectId: 'khtn', relDir: 'Kho-Lớp-7/Khoa-học-tự-nhiên-7/final-deliverable', name: 'Khoa học tự nhiên 7', cluster: 'Khoa học Tự nhiên' },
+  { slug: 'sudia7', grade: 7, subjectId: 'lich-su-dia-li', relDir: 'Kho-Lớp-7/Lịch-sử-và-Địa-lí-7/final-deliverable', name: 'Lịch sử và Địa lí 7', cluster: 'Khoa học Xã hội & Tin học' },
+  { slug: 'cn7', grade: 7, subjectId: 'cong-nghe', relDir: 'Kho-Lớp-7/Công-nghệ-7/final-deliverable', name: 'Công nghệ 7', cluster: 'Khoa học & Công nghệ' },
+
+  // Lớp 6 (3 môn)
+  { slug: 'toan6', grade: 6, subjectId: 'toan', relDir: 'Kho-Lớp-6/Toán-6/final-deliverable', name: 'Toán 6', cluster: 'Toán học' },
+  { slug: 'tin6', grade: 6, subjectId: 'tin-hoc', relDir: 'Kho-Lớp-6/Tin-học-6/final-deliverable', name: 'Tin học 6', cluster: 'Khoa học Xã hội & Tin học' },
+  { slug: 'gdcd6', grade: 6, subjectId: 'gdcd', relDir: 'Kho-Lớp-6/GDCD-6/final-deliverable', name: 'GDCD 6', cluster: 'Khoa học Xã hội & Tin học' },
+
+  // Tiểu học Lớp 1–5 (5 môn)
+  { slug: 'kh5', grade: 5, subjectId: 'khoa-hoc', relDir: 'Kho-Lớp-5/Khoa-học-5/final-deliverable', name: 'Khoa học 5', cluster: 'Tiểu học (Lớp 1–5)' },
+  { slug: 'cn4', grade: 4, subjectId: 'cong-nghe', relDir: 'Kho-Lớp-4/Công-nghệ-4/final-deliverable', name: 'Công nghệ 4', cluster: 'Tiểu học (Lớp 1–5)' },
+  { slug: 'cn3', grade: 3, subjectId: 'cong-nghe', relDir: 'Kho-Lớp-3/Công-nghệ-3/final-deliverable', name: 'Công nghệ 3', cluster: 'Tiểu học (Lớp 1–5)' },
+  { slug: 'toan2', grade: 2, subjectId: 'toan', relDir: 'Kho-Lớp-2/Toán-2/final-deliverable', name: 'Toán 2', cluster: 'Tiểu học (Lớp 1–5)' },
+  { slug: 'tv1', grade: 1, subjectId: 'tieng-viet', relDir: 'Kho-Lớp-1/Tiếng-Việt-1/final-deliverable', name: 'Tiếng Việt 1', cluster: 'Tiểu học (Lớp 1–5)' },
+
+  // Đại học — CNTT (10 môn)
+  { slug: 'cs_intro_oop', grade: 'dh-1', subjectId: 'cs-intro-oop', relDir: 'Kho-Đại-học/Computer-Science/01-Nhap-mon-Lap-trinh-OOP/final-deliverable', name: 'Nhập môn Lập trình & OOP', cluster: 'Đại học — CNTT' },
+  { slug: 'cs_discrete_math', grade: 'dh-1', subjectId: 'cs-discrete-math', relDir: 'Kho-Đại-học/Computer-Science/02-Toan-roi-rac/final-deliverable', name: 'Toán rời rạc', cluster: 'Đại học — CNTT' },
+  { slug: 'cs_dsa', grade: 'dh-2', subjectId: 'cs-dsa', relDir: 'Kho-Đại-học/Computer-Science/03-Cau-truc-du-lieu-Giai-thuat/final-deliverable', name: 'Cấu trúc dữ liệu & Giải thuật', cluster: 'Đại học — CNTT' },
+  { slug: 'cs_comp_arch', grade: 'dh-2', subjectId: 'cs-comp-arch', relDir: 'Kho-Đại-học/Computer-Science/04-Kien-truc-may-tinh/final-deliverable', name: 'Kiến trúc máy tính', cluster: 'Đại học — CNTT' },
+  { slug: 'cs_dbms', grade: 'dh-2', subjectId: 'cs-dbms', relDir: 'Kho-Đại-học/Computer-Science/05-Co-so-du-lieu/final-deliverable', name: 'Cơ sở dữ liệu', cluster: 'Đại học — CNTT' },
+  { slug: 'cs_os', grade: 'dh-3', subjectId: 'cs-os', relDir: 'Kho-Đại-học/Computer-Science/06-He-dieu-hanh/final-deliverable', name: 'Hệ điều hành', cluster: 'Đại học — CNTT' },
+  { slug: 'cs_networks', grade: 'dh-3', subjectId: 'cs-networks', relDir: 'Kho-Đại-học/Computer-Science/07-Mang-may-tinh/final-deliverable', name: 'Mạng máy tính', cluster: 'Đại học — CNTT' },
+  { slug: 'cs_se', grade: 'dh-3', subjectId: 'cs-se', relDir: 'Kho-Đại-học/Computer-Science/08-Cong-nghe-phan-mem/final-deliverable', name: 'Công nghệ phần mềm', cluster: 'Đại học — CNTT' },
+  { slug: 'cs_ai_ml', grade: 'dh-4', subjectId: 'cs-ai-ml', relDir: 'Kho-Đại-học/Computer-Science/09-Tri-tue-nhan-tao-Hoc-may/final-deliverable', name: 'Trí tuệ nhân tạo & Học máy', cluster: 'Đại học — CNTT' },
+  { slug: 'cs_security', grade: 'dh-4', subjectId: 'cs-security', relDir: 'Kho-Đại-học/Computer-Science/10-An-toan-thong-tin-Mat-ma/final-deliverable', name: 'An toàn thông tin & Mật mã', cluster: 'Đại học — CNTT' },
+
+  // Đại học — Kinh tế & Quản trị (10 môn)
+  { slug: 'biz_micro', grade: 'dh-1', subjectId: 'biz-micro', relDir: 'Kho-Đại-học/Business/01-Kinh-te-vi-mo-Micro/final-deliverable', name: 'Kinh tế vi mô (Micro)', cluster: 'Đại học — Kinh tế & Quản trị' },
+  { slug: 'biz_macro', grade: 'dh-1', subjectId: 'biz-macro', relDir: 'Kho-Đại-học/Business/02-Kinh-te-vi-mo-Macro/final-deliverable', name: 'Kinh tế vĩ mô (Macro)', cluster: 'Đại học — Kinh tế & Quản trị' },
+  { slug: 'biz_accounting', grade: 'dh-1', subjectId: 'biz-accounting', relDir: 'Kho-Đại-học/Business/03-Nguyen-ly-Ke-toan/final-deliverable', name: 'Nguyên lý Kế toán', cluster: 'Đại học — Kinh tế & Quản trị' },
+  { slug: 'biz_corp_fin', grade: 'dh-2', subjectId: 'biz-corp-fin', relDir: 'Kho-Đại-học/Business/04-Tai-chinh-doanh-nghiep/final-deliverable', name: 'Tài chính doanh nghiệp', cluster: 'Đại học — Kinh tế & Quản trị' },
+  { slug: 'biz_marketing', grade: 'dh-2', subjectId: 'biz-marketing', relDir: 'Kho-Đại-học/Business/05-Nguyen-ly-Marketing/final-deliverable', name: 'Nguyên lý Marketing', cluster: 'Đại học — Kinh tế & Quản trị' },
+  { slug: 'biz_stats', grade: 'dh-2', subjectId: 'biz-stats', relDir: 'Kho-Đại-học/Business/06-Thong-ke-kinh-doanh/final-deliverable', name: 'Thống kê kinh doanh', cluster: 'Đại học — Kinh tế & Quản trị' },
+  { slug: 'biz_mgmt_ob', grade: 'dh-3', subjectId: 'biz-mgmt-ob', relDir: 'Kho-Đại-học/Business/07-Quan-tri-hoc-Hanh-vi-to-chuc/final-deliverable', name: 'Quản trị học & Hành vi tổ chức', cluster: 'Đại học — Kinh tế & Quản trị' },
+  { slug: 'biz_ops_scm', grade: 'dh-3', subjectId: 'biz-ops-scm', relDir: 'Kho-Đại-học/Business/08-Quan-tri-van-hanh-Chuoi-cung-ung/final-deliverable', name: 'Quản trị vận hành & Chuỗi cung ứng', cluster: 'Đại học — Kinh tế & Quản trị' },
+  { slug: 'biz_law', grade: 'dh-3', subjectId: 'biz-law', relDir: 'Kho-Đại-học/Business/09-Luat-kinh-doanh/final-deliverable', name: 'Luật kinh doanh', cluster: 'Đại học — Kinh tế & Quản trị' },
+  { slug: 'biz_strategy_ib', grade: 'dh-4', subjectId: 'biz-strategy-ib', relDir: 'Kho-Đại-học/Business/10-Quan-tri-chien-luoc-KDQT/final-deliverable', name: 'Quản trị chiến lược & KDQT', cluster: 'Đại học — Kinh tế & Quản trị' },
 ];
 
 function safeReadJson(filePath, fallback = null) {

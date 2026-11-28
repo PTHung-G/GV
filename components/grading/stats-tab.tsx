@@ -78,6 +78,13 @@ export function StatsTab({ session }: { session: SessionDetail }) {
   }
 
   const maxBucket = Math.max(1, ...stats.distribution);
+  const totalScale = session.totalPoints > 0 ? session.totalPoints : 10;
+  const passMark = totalScale / 2;
+  const bucketStep = totalScale / 10;
+  const formatBucketEdge = (val: number) =>
+    Number.isInteger(Math.round(val * 100) / 100)
+      ? String(Math.round(val))
+      : (Math.round(val * 10) / 10).toString().replace('.', ',');
   const hardest = [...stats.perQuestion].sort((a, b) => a.correctRate - b.correctRate).slice(0, 3);
   const mcQuestions = session.rubric.questions.filter((question) => question.type === 'mc');
   const answerOf = new Map(
@@ -92,25 +99,38 @@ export function StatsTab({ session }: { session: SessionDetail }) {
         <StatCard label="Trung vị" value={formatMark(stats.median)} />
         <StatCard label="Cao nhất" value={formatMark(stats.highest)} />
         <StatCard label="Thấp nhất" value={formatMark(stats.lowest)} />
-        <StatCard label="Dưới 5" value={String(stats.belowAverageCount)} hint="học sinh cần kèm" />
+        <StatCard
+          label={`Dưới ${formatBucketEdge(passMark)}`}
+          value={String(stats.belowAverageCount)}
+          hint="dưới 50% tổng điểm"
+        />
       </div>
 
       <div className="rounded-md border border-line bg-surface p-4">
-        <h3 className="text-[13.5px] font-medium text-ink">Phổ điểm</h3>
+        <h3 className="text-[13.5px] font-medium text-ink">Phổ điểm (thang {formatBucketEdge(totalScale)})</h3>
         <div className="mt-3 flex items-end gap-1.5">
-          {stats.distribution.map((count, index) => (
-            <div key={index} className="flex flex-1 flex-col items-center gap-1">
-              <span className="text-[11px] text-ink-4">{count || ''}</span>
-              <div
-                className="w-full rounded-sm bg-accent"
-                style={{ height: `${Math.max(2, (count / maxBucket) * 96)}px` }}
-                title={`${index}–${index + 1} điểm: ${count} bài`}
-              />
-              <span className="text-[10.5px] text-ink-4">{index}</span>
-            </div>
-          ))}
+          {stats.distribution.map((count, index) => {
+            const lo = formatBucketEdge(index * bucketStep);
+            const hi = formatBucketEdge((index + 1) * bucketStep);
+            const axisLabel = Math.abs(totalScale - 10) < 0.001 ? String(index) : `${lo}–${hi}`;
+            return (
+              <div key={index} className="flex flex-1 flex-col items-center gap-1">
+                <span className="text-[11px] text-ink-4">{count || ''}</span>
+                <div
+                  className="w-full rounded-sm bg-accent"
+                  style={{ height: `${Math.max(2, (count / maxBucket) * 96)}px` }}
+                  title={`${lo}–${hi} điểm: ${count} bài`}
+                />
+                <span className="text-[10.5px] tabular-nums text-ink-4">{axisLabel}</span>
+              </div>
+            );
+          })}
         </div>
-        <p className="mt-1.5 text-[11.5px] text-ink-4">Cột 0 là 0–1 điểm, cột 9 là 9–10 điểm.</p>
+        <p className="mt-1.5 text-[11.5px] text-ink-4">
+          {Math.abs(totalScale - 10) < 0.001
+            ? 'Cột 0 là 0–1 điểm, cột 9 là 9–10 điểm.'
+            : `Chia đều 10 khoảng theo thang ${formatBucketEdge(totalScale)} điểm (mỗi cột ${formatBucketEdge(bucketStep)} điểm).`}
+        </p>
       </div>
 
       {stats.perQuestion.length > 0 ? (

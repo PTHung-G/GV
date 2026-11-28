@@ -16,6 +16,17 @@ export type User = {
   email: string;
   avatarColor: string;
   points: number;
+  role: 'teacher' | 'admin';
+  plan: 'free' | 'pro' | 'school';
+  status: 'active' | 'suspended';
+  credits: number;
+  creditsUsedTotal: number;
+  monthlyCreditQuota: number;
+  school: string;
+  subjectFocus: string;
+  phone: string;
+  createdAt: string;
+  lastLoginAt: string | null;
 };
 
 type AuthState = {
@@ -24,6 +35,7 @@ type AuthState = {
   login: (email: string, password: string) => Promise<void>;
   register: (email: string, password: string, name: string) => Promise<void>;
   logout: () => Promise<void>;
+  refreshUser: () => Promise<void>;
   dialogOpen: boolean;
   openDialog: (reason?: string) => void;
   closeDialog: () => void;
@@ -44,7 +56,14 @@ function sameUser(a: User | null, b: User | null): boolean {
     a.name === b.name &&
     a.email === b.email &&
     a.avatarColor === b.avatarColor &&
-    a.points === b.points
+    a.points === b.points &&
+    a.role === b.role &&
+    a.plan === b.plan &&
+    a.status === b.status &&
+    a.credits === b.credits &&
+    a.creditsUsedTotal === b.creditsUsedTotal &&
+    a.school === b.school &&
+    a.subjectFocus === b.subjectFocus
   );
 }
 
@@ -149,6 +168,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const refreshUser = useCallback(async () => {
+    const version = ++authVersion.current;
+    try {
+      const response = await fetch(basePath('/api/auth/me'), { cache: 'no-store' });
+      const data = await response.json();
+      const nextUser = (data?.user ?? null) as User | null;
+      if (response.ok && version === authVersion.current) {
+        setUser((prev) => (sameUser(prev, nextUser) ? prev : nextUser));
+      }
+    } catch {
+      /* retain current identity during transient outages */
+    }
+  }, []);
+
   const value = useMemo<AuthState>(
     () => ({
       user,
@@ -156,6 +189,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       login,
       register,
       logout,
+      refreshUser,
       dialogOpen,
       openDialog: (reason = '') => {
         setDialogReason(reason);
@@ -166,7 +200,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       logoutError,
       clearLogoutError: () => setLogoutError(''),
     }),
-    [user, ready, login, register, logout, dialogOpen, dialogReason, logoutError],
+    [user, ready, login, register, logout, refreshUser, dialogOpen, dialogReason, logoutError],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

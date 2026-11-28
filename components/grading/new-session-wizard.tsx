@@ -318,11 +318,18 @@ export function NewSessionWizard() {
   }, [source, selectedExam, answerKeyFor, extTitle, extSubject, extGrade, extContent]);
 
   // Only reset rubric state when switching source mode or picking a different saved exam —
-  // never wipe out teacher rubric edits when returning to Step 1 to tweak external title/metadata!
+  // while binding in-flight AI generation to the full draft fingerprint so editing an
+  // external exam title/content while AI is running discards the stale result cleanly.
   const sourceIdentity = source === 'mine' ? `mine:${selectedExam?.id ?? ''}` : 'external';
+  const draftFingerprint =
+    source === 'mine'
+      ? `mine:${selectedExam?.id ?? ''}`
+      : `external:${extTitle.trim()}:${extContent.trim()}`;
   const prevSourceIdentityRef = useRef(sourceIdentity);
   const currentSourceIdentityRef = useRef(sourceIdentity);
   currentSourceIdentityRef.current = sourceIdentity;
+  const currentDraftFingerprintRef = useRef(draftFingerprint);
+  currentDraftFingerprintRef.current = draftFingerprint;
 
   useEffect(() => {
     if (prevSourceIdentityRef.current === sourceIdentity) return;
@@ -335,6 +342,15 @@ export function NewSessionWizard() {
     setKeyWarning('');
     setError('');
   }, [sourceIdentity]);
+
+  // Cancel any in-flight AI draft if external exam title or content changes mid-request
+  useEffect(() => {
+    if (generating) {
+      generation.current += 1;
+      setGenerating(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draftFingerprint]);
 
   useEffect(() => {
     setReviewed(false);
@@ -454,7 +470,7 @@ export function NewSessionWizard() {
   async function generateRubric() {
     if (!draft) return;
     const request = ++generation.current;
-    const startIdentity = sourceIdentity;
+    const startFingerprint = draftFingerprint;
     setGenerating(true);
     setReviewed(false);
     setError('');
@@ -463,7 +479,7 @@ export function NewSessionWizard() {
         '/api/exam-answer-key',
         { exam: { title: draft.title, content: draft.content } },
       );
-      if (generation.current !== request || currentSourceIdentityRef.current !== startIdentity) return;
+      if (generation.current !== request || currentDraftFingerprintRef.current !== startFingerprint) return;
       const generated = data.codes?.[0]?.questions ?? [];
       if (generated.length === 0) {
         setError('AI không trả về câu nào. Hãy thêm câu thủ công.');

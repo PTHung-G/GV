@@ -15,6 +15,7 @@ import { promisify } from 'node:util';
 import { cookies, headers } from 'next/headers';
 import { query, queryOne } from './db';
 import { HttpError } from './http';
+import { logAuditEvent, type UserPlan } from './credits';
 
 const scrypt = promisify(scryptCallback) as (
   password: string,
@@ -27,12 +28,26 @@ export const CAPTURE_COOKIE = 'sdt_grading_capture';
 const USER_TTL_MINUTES = 30 * 24 * 60;
 const CAPTURE_TTL_MINUTES = 120;
 
+export type UserRole = 'teacher' | 'admin';
+export type UserStatus = 'active' | 'suspended';
+
 export type AuthUser = {
   id: string;
   email: string;
   name: string;
   avatarColor: string;
   points: number;
+  role: UserRole;
+  plan: UserPlan;
+  status: UserStatus;
+  credits: number;
+  creditsUsedTotal: number;
+  monthlyCreditQuota: number;
+  school: string;
+  subjectFocus: string;
+  phone: string;
+  createdAt: string;
+  lastLoginAt: string | null;
 };
 
 export type UserRow = {
@@ -42,6 +57,17 @@ export type UserRow = {
   password_hash: string | null;
   avatar_color: string;
   points: number;
+  role: UserRole;
+  plan: UserPlan;
+  status: UserStatus;
+  credits: number;
+  credits_used_total: number;
+  monthly_credit_quota: number;
+  school: string;
+  subject_focus: string;
+  phone: string;
+  created_at: string | Date;
+  last_login_at: string | Date | null;
 };
 
 export type SessionKind = 'user' | 'capture';
@@ -55,6 +81,21 @@ export function toUser(row: UserRow): AuthUser {
     name: row.name,
     avatarColor: row.avatar_color,
     points: row.points,
+    role: row.role === 'admin' ? 'admin' : 'teacher',
+    plan: row.plan === 'pro' || row.plan === 'school' ? row.plan : 'free',
+    status: row.status === 'suspended' ? 'suspended' : 'active',
+    credits: Number(row.credits ?? 0),
+    creditsUsedTotal: Number(row.credits_used_total ?? 0),
+    monthlyCreditQuota: Number(row.monthly_credit_quota ?? 500),
+    school: row.school ?? '',
+    subjectFocus: row.subject_focus ?? '',
+    phone: row.phone ?? '',
+    createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at ?? ''),
+    lastLoginAt: row.last_login_at
+      ? row.last_login_at instanceof Date
+        ? row.last_login_at.toISOString()
+        : String(row.last_login_at)
+      : null,
   };
 }
 
@@ -94,9 +135,24 @@ export async function verifyPassword(password: string, stored: string | null): P
 
 // ------------------------------------------------------------------- users
 
+const USER_SELECT = `id, email, name, password_hash, avatar_color, points,
+  role, plan, status, credits, credits_used_total, monthly_credit_quota,
+  school, subject_focus, phone, created_at, last_login_at`;
+
+function isConfiguredAdminEmail(email: string): boolean {
+  const raw = process.env.ADMIN_EMAILS ?? 'pthung310106@gmail.com';
+  const set = new Set(
+    raw
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean),
+  );
+  return set.has(email.trim().toLowerCase());
+}
+
 export async function findUserByEmail(email: string): Promise<UserRow | null> {
   return queryOne<UserRow>(
-    `select id, email, name, password_hash, avatar_color, points
+    `select ${USER_SELECT}
        from users where lower(email) = lower($1)`,
     [email],
   );
@@ -104,7 +160,7 @@ export async function findUserByEmail(email: string): Promise<UserRow | null> {
 
 export async function findUserById(id: string): Promise<UserRow | null> {
   return queryOne<UserRow>(
-    `select id, email, name, password_hash, avatar_color, points from users where id = $1`,
+    `select ${USER_SELECT} from users where id = $1`,
     [id],
   );
 }
@@ -116,14 +172,41 @@ export async function createUser(input: {
 }): Promise<UserRow> {
   const name = input.name?.trim() || nameFromEmail(input.email);
   const passwordHash = input.password ? await hashPassword(input.password) : null;
+  const hasAdmin = await queryOne<{ exists: boolean }>(
+    `select exists(select 1 from users where role = 'admin') as exists`,
+  );
+  const role: UserRole = isConfiguredAdminEmail(input.email) || !hasAdmin?.exists ? 'admin' : 'teacher';
+  const starterCredits = role === 'admin' ? 5000 : 500;
+  const plan: UserPlan = role === 'admin' ? 'pro' : 'free';
+
   const row = await queryOne<UserRow>(
-    `insert into users (email, name, password_hash, avatar_color)
-     values ($1, $2, $3, $4)
-     returning id, email, name, password_hash, avatar_color, points`,
-    [input.email, name, passwordHash, colorFor(input.email)],
+    `insert into users (email, name, password_hash, avatar_color, role, plan, credits, monthly_credit_quota, last_login_at)
+     values ($1, $2, $3, $4, $5, $6, $7, $7, now())
+     returning ${USER_SELECT}`,
+    [input.email, name, passwordHash, colorFor(input.email), role, plan, starterCredits],
   );
   if (!row) throw new HttpError(500, 'Không tạo được tài khoản.', 'user_create_failed');
+
+  await query(
+    `insert into credit_ledger (user_id, delta, balance_after, kind, feature, note)
+     values ($1, $2, $2, 'welcome', 'system', $3)`,
+    [row.id, starterCredits, `Tặng ${starterCredits.toLocaleString('vi-VN')} credit khởi tạo tài khoản mới`],
+  ).catch(() => {});
+
+  await logAuditEvent({
+    userId: row.id,
+    actorId: row.id,
+    action: 'auth.register',
+    targetType: 'user',
+    targetId: row.id,
+    detail: { email: row.email, role, starterCredits },
+  });
+
   return row;
+}
+
+export async function touchUserLogin(userId: string): Promise<void> {
+  await query(`update users set last_login_at = now() where id = $1`, [userId]).catch(() => {});
 }
 
 // ---------------------------------------------------------------- sessions
@@ -214,12 +297,30 @@ export async function currentUser(): Promise<AuthUser | null> {
   const session = await findSession(token);
   if (!session || session.kind !== 'user') return null;
   const row = await findUserById(session.user_id);
-  return row ? toUser(row) : null;
+  if (!row || row.status === 'suspended') return null;
+  return toUser(row);
 }
 
 export async function requireUser(): Promise<AuthUser> {
-  const user = await currentUser();
-  if (!user) throw new HttpError(401, 'Bạn cần đăng nhập để tiếp tục.', 'unauthenticated');
+  const token = await sessionToken();
+  if (!token) throw new HttpError(401, 'Bạn cần đăng nhập để tiếp tục.', 'unauthenticated');
+  const session = await findSession(token);
+  if (!session || session.kind !== 'user') {
+    throw new HttpError(401, 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.', 'unauthenticated');
+  }
+  const row = await findUserById(session.user_id);
+  if (!row) throw new HttpError(401, 'Bạn cần đăng nhập để tiếp tục.', 'unauthenticated');
+  if (row.status === 'suspended') {
+    throw new HttpError(403, 'Tài khoản của bạn đang bị tạm khóa. Vui lòng liên hệ quản trị viên.', 'account_suspended');
+  }
+  return toUser(row);
+}
+
+export async function requireAdmin(): Promise<AuthUser> {
+  const user = await requireUser();
+  if (user.role !== 'admin') {
+    throw new HttpError(403, 'Chỉ quản trị viên mới có quyền truy cập khu vực này.', 'forbidden');
+  }
   return user;
 }
 

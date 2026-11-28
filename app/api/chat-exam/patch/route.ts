@@ -15,11 +15,13 @@ import {
   patchConversationTurn,
 } from '@/lib/server/conversations';
 import { jsonError } from '@/lib/server/http';
-import { complete } from '@/lib/server/model';
+import { buildModelRetryFeedback, complete, providerKind, safeParseModelJson } from '@/lib/server/model';
 import { createSseWriter } from '@/lib/server/sse';
 import { errorBody, newRequestId, type ReasoningLevel } from '@/lib/server/chat-exam-types';
 import { compactHtmlForAi, sanitizeExamHtml } from '@/lib/html-sanitize';
 import { embedFigures } from '@/lib/geometry/embed';
+import { parsePatchExamMarkdown } from '@/lib/exam-markdown';
+import { assertSufficientCredits, withAiUsageContext } from '@/lib/server/credits';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -110,30 +112,36 @@ const PATCH_SYSTEM = `[agent-patch-questions] Bạn là công cụ chỉnh sửa
 
 Nhiệm vụ: CHỈ sửa hoặc hoàn thiện đúng những câu hỏi giáo viên yêu cầu, KHÔNG viết lại các câu khác.
 
-Trả về DUY NHẤT JSON hợp lệ theo schema:
-{"patches":[{"index":6,"html":"<p><b>Câu 7.</b> ...</p><div class=\\"doc-grid\\"><div class=\\"doc-grid-cell\\"><p><b>A.</b> ...</p></div><div class=\\"doc-grid-cell\\"><p><b>B.</b> ...</p></div><div class=\\"doc-grid-cell\\"><p><b>C.</b> ...</p></div><div class=\\"doc-grid-cell\\"><p><b>D.</b> ...</p></div></div>"}],"reply":"Đã bổ sung hoàn chỉnh Câu 7 và Câu 8 (Phần I), giữ nguyên toàn bộ các câu còn lại."}
+Trả về bằng định dạng XML + **Exam Markdown** (KHÔNG xuất JSON, KHÔNG bọc code fence \`\`\`):
+<patch index="6">
+**Câu 7.** Nội dung câu hỏi...
+A. Phương án A
+B. Phương án B
+C. Phương án C
+D. Phương án D
+</patch>
+<summary>Đã bổ sung hoàn chỉnh Câu 7 (Phần I), giữ nguyên toàn bộ các câu còn lại.</summary>
 
 QUY TẮC BẮT BUỘC:
 1. "index" PHẢI khớp đúng chỉ số [index] của câu hỏi cần sửa trong danh sách đề bài bên dưới.
-2. CHỈ liệt kê những câu cần sửa/bổ sung trong mảng "patches".
-3. Format HTML của mỗi câu PHẢI đồng nhất 100% chuẩn đề thi Sở GD&ĐT:
-   - Câu trắc nghiệm A–D: <p><b>Câu n.</b> ...</p> theo sau bởi <div class="doc-grid"><div class="doc-grid-cell"><p><b>A.</b> ...</p></div><div class="doc-grid-cell"><p><b>B.</b> ...</p></div><div class="doc-grid-cell"><p><b>C.</b> ...</p></div><div class="doc-grid-cell"><p><b>D.</b> ...</p></div></div> (chữ cái A., B., C., D. PHẢI in đậm trong <b>).
-   - Câu Đúng/Sai: <p><b>Câu n.</b> ...</p><div class="doc-tf-list"><p>a) ...</p><p>b) ...</p><p>c) ...</p><p>d) ...</p></div>.
-   - Câu tự luận: <p><b>Câu n (… điểm).</b> ...</p>.
-   - Không dùng thẻ <h3> cho câu hỏi.
-   - Công thức toán viết bằng LaTeX trong $...$ hoặc $$...$$.
+2. CHỈ liệt kê những câu cần sửa/bổ sung trong thẻ <patch index="...">.
+3. Format Exam Markdown của mỗi câu:
+   - Câu trắc nghiệm A–D: \`**Câu n.** ...\` rồi 4 dòng \`A. ...\`, \`B. ...\`, \`C. ...\`, \`D. ...\`.
+   - Câu Đúng/Sai: \`**Câu n.** ...\` rồi 4 dòng \`a) ...\`, \`b) ...\`, \`c) ...\`, \`d) ...\`.
+   - Câu tự luận: \`**Câu n (… điểm).** ...\`.
+   - Không dùng thẻ \`###\` cho câu hỏi.
+   - Công thức toán viết bằng LaTeX trong \`$...$\` hoặc \`$$...$$\` (viết thẳng \`\\frac\`, \`\\sqrt\`, KHÔNG double-escape \`\\\\\`).
    - KHÔNG viết đáp án hay lời giải vào câu hỏi học sinh.
-4. HÌNH VẼ MINH HỌA (RẤT QUAN TRỌNG khi giáo viên yêu cầu thêm/thay hình vẽ):
-   - Với 4 dạng hình giải tích chuẩn, chèn thẻ rỗng sau để máy chủ tự dựng hình SVG chính xác từng milimét:
-     <figure data-figure-spec='{"kind":"triangle-right","params":{"ab":6,"ac":8,"altitude":true},"caption":"Hình 1"}'></figure>
-     Các "kind" hỗ trợ:
-       * triangle-right   : ab, ac (cm), altitude (true/false)  — tam giác ABC vuông tại A
-       * triangle-sides   : a, b, c (cm)                        — a = BC, b = CA, c = AB
-       * circle-tangents  : r (bán kính), d (khoảng cách OA)    — hai tiếp tuyến từ A, cần d > r
-       * parabola         : a, b, c                             — đồ thị y = ax² + bx + c, a ≠ 0
-   - Với các hình học/đồ thị/sơ đồ KHÁC ngoài 4 dạng trên (hình thang, tam giác nội tiếp đường tròn, hình chóp, mạch điện, biểu đồ...), hãy vẽ trực tiếp một thẻ <figure class="doc-figure"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 240" width="380" height="240" role="img" aria-label="...">(các nét vẽ stroke="currentColor" stroke-width="1.5" fill="none" và nhãn điểm font-family="Times New Roman, serif" font-style="italic")</svg><figcaption>Hình 1</figcaption></figure>.
-   - TUYỆT ĐỐI KHÔNG chèn thẻ <svg data-rendered="true"></svg> rỗng!
-5. Escape dấu ngoặc kép và dấu gạch chéo ngược LaTeX đúng chuẩn JSON.`;
+4. HÌNH VẼ MINH HỌA (khi giáo viên yêu cầu thêm/thay hình vẽ):
+   - Với hình học Toán 2D/3D, đồ thị, Hóa học (SMILES), biểu đồ (Vega-Lite), sơ đồ (Mermaid), BẮT BUỘC dùng JSON trong \`:::figure\` (\`semicircle-tangents\`, \`circle-tangents\`, \`triangle-right\`, \`triangle-sides\`, \`parabola\`, \`script\`, \`chemistry\`, \`chart\`, \`mermaid\`) để máy chủ dựng SVG chuẩn xác:
+:::figure
+{"kind":"triangle-right","params":{"ab":6,"ac":8,"altitude":true},"caption":"Hình 1"}
+:::
+   - Với các hình khác, tự vẽ SVG sạch trong \`:::figure\`:
+:::figure
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 260" width="380" height="260" role="img" aria-label="...">...</svg>
+<caption>Hình 1</caption>
+:::`;
 
 type PatchRequest = {
   conversationId?: string;
@@ -166,6 +174,7 @@ export async function POST(req: NextRequest) {
 
   let history: Array<{ role: 'user' | 'assistant'; content: string }> = [];
   try {
+    await assertSufficientCredits(user.id, 'chat-exam-patch', '/api/chat-exam/patch');
     if (body.conversationId) {
       if (!body.turnId) {
         return new Response(
@@ -182,7 +191,14 @@ export async function POST(req: NextRequest) {
 
   const sse = createSseWriter();
 
-  void (async () => {
+  void withAiUsageContext(
+    {
+      userId: user.id,
+      feature: 'chat-exam-patch',
+      endpoint: '/api/chat-exam/patch',
+      meta: { promptPreview: (body.prompt ?? '').slice(0, 140) },
+    },
+    async () => {
     let cancelled: ReturnType<typeof setInterval> | undefined;
     try {
       const controller = new AbortController();
@@ -223,55 +239,93 @@ export async function POST(req: NextRequest) {
 
       sse.progress('patching', 'Đang chỉnh sửa đúng các câu được yêu cầu…', 1);
 
-      const modelRes = await complete({
-        reasoning: body.reasoning === 'deep' ? 'balanced' : 'fast',
-        json: true,
-        maxTokens: 4500,
-        signal: controller.signal,
-        messages: [
-          { role: 'system', content: PATCH_SYSTEM },
-          ...(history.at(-1)?.role === 'user' ? history.slice(0, -1).slice(-6) : history.slice(-6)),
-          { role: 'user', content: userPrompt },
-        ],
-      });
+      const MAX_PATCH_RETRIES = 2;
+      const attemptMessages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
+        { role: 'system', content: PATCH_SYSTEM },
+        ...(history.at(-1)?.role === 'user' ? history.slice(0, -1).slice(-6) : history.slice(-6)),
+        { role: 'user', content: userPrompt },
+      ];
 
-      const cleaned = modelRes.text
-        .replace(/^```(?:json)?\s*/i, '')
-        .replace(/\s*```\s*$/i, '')
-        .trim();
-      const sIdx = cleaned.indexOf('{');
-      const eIdx = cleaned.lastIndexOf('}');
-      const parsed = JSON.parse(sIdx >= 0 && eIdx > sIdx ? cleaned.slice(sIdx, eIdx + 1) : cleaned) as {
-        patches?: Array<{ index?: unknown; html?: unknown }>;
-        reply?: unknown;
-      };
-
-      const validPatches = (Array.isArray(parsed.patches) ? parsed.patches : [])
-        .map((p) => ({
-          index: typeof p.index === 'number' ? p.index : Number(p.index),
-          html: typeof p.html === 'string' ? p.html.trim() : '',
-        }))
-        .filter((p) => Number.isInteger(p.index) && p.index >= 0 && p.index < slices.length && p.html.length > 0);
-
-      if (!validPatches.length) {
-        throw new Error('empty_patches');
-      }
-
-      // Splice ONLY the patched question slices back into the original blocks array
+      let parsed: { patches?: Array<{ index?: unknown; html?: unknown }>; reply?: unknown } = {};
       const patchByIndex = new Map<number, string>();
       const previewLabels: string[] = [];
-      for (const p of validPatches) {
-        const embedded = await embedFigures(p.html);
-        const safe = sanitizeExamHtml(embedded.html, { renderMath: false });
-        if (safe.trim()) {
-          patchByIndex.set(p.index, safe);
-          const slice = slices[p.index];
-          previewLabels.push(`${slice.questionLabel} (${slice.sectionLabel.slice(0, 24)})`);
-        }
-      }
 
-      if (!patchByIndex.size) {
-        throw new Error('empty_patches');
+      for (let attempt = 0; attempt <= MAX_PATCH_RETRIES; attempt += 1) {
+        controller.signal.throwIfAborted();
+        let rawText = '';
+        try {
+          const useOfflineJson = providerKind() === 'offline';
+          const modelRes = await complete({
+            reasoning: body.reasoning === 'deep' ? 'balanced' : 'fast',
+            json: useOfflineJson,
+            maxTokens: 4500,
+            signal: controller.signal,
+            messages: attemptMessages,
+          });
+          rawText = modelRes.text;
+
+          let candidatePatches: Array<{ index: number; html: string }> = [];
+          if (rawText.trim().startsWith('{')) {
+            parsed = safeParseModelJson<{
+              patches?: Array<{ index?: unknown; html?: unknown }>;
+              reply?: unknown;
+            }>(rawText);
+            candidatePatches = (Array.isArray(parsed.patches) ? parsed.patches : []).map((p) => ({
+              index: typeof p.index === 'number' ? p.index : Number(p.index),
+              html: typeof p.html === 'string' ? p.html.trim() : '',
+            }));
+          } else {
+            const mdParsed = parsePatchExamMarkdown(rawText);
+            if (!mdParsed) {
+              throw new Error('invalid_patch_markdown: Thiếu thẻ <patch index="...">...</patch> hợp lệ');
+            }
+            candidatePatches = mdParsed.patches;
+            parsed = { reply: mdParsed.summary };
+          }
+
+          const validPatches = candidatePatches.filter(
+            (p) => Number.isInteger(p.index) && p.index >= 0 && p.index < slices.length && p.html.length > 0,
+          );
+
+          if (!validPatches.length) {
+            throw new Error(
+              `empty_patches: mảng "patches" rỗng hoặc "index" không nằm trong khoảng 0..${slices.length - 1}`,
+            );
+          }
+
+          patchByIndex.clear();
+          previewLabels.length = 0;
+          for (const p of validPatches) {
+            const embedded = await embedFigures(p.html);
+            const safe = sanitizeExamHtml(embedded.html, { renderMath: false });
+            if (safe.trim()) {
+              patchByIndex.set(p.index, safe);
+              const slice = slices[p.index];
+              previewLabels.push(`${slice.questionLabel} (${slice.sectionLabel.slice(0, 24)})`);
+            }
+          }
+
+          if (!patchByIndex.size) {
+            throw new Error('empty_patches: HTML sau khi làm sạch bị rỗng');
+          }
+          break;
+        } catch (attemptErr) {
+          if (controller.signal.aborted || attempt >= MAX_PATCH_RETRIES) {
+            throw attemptErr;
+          }
+          console.warn(`[chat-exam/patch] attempt ${attempt + 1} failed, retrying with error feedback:`, attemptErr);
+          sse.progress('patching', `Đang tự sửa lỗi và thử lại (lần ${attempt + 2})…`, 1);
+          if (rawText.trim()) {
+            attemptMessages.push({ role: 'assistant', content: rawText.slice(0, 3000) });
+          }
+          attemptMessages.push({
+            role: 'user',
+            content: buildModelRetryFeedback(
+              attemptErr,
+              `Chỉ số "index" phải nằm trong 0..${slices.length - 1} và "patches" phải chứa ít nhất 1 phần tử có "html" hợp lệ.`,
+            ),
+          });
+        }
       }
 
       sse.progress('patching', `Đã chỉnh sửa ${patchByIndex.size} câu, đang ghép vào đề…`, 2, previewLabels);
@@ -343,7 +397,7 @@ export async function POST(req: NextRequest) {
     } finally {
       if (cancelled) clearInterval(cancelled);
     }
-  })();
+  });
 
   return new Response(sse.stream, { headers: sse.headers });
 }

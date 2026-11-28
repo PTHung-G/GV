@@ -5,6 +5,7 @@ const basePath = process.env.NEXT_BASE_PATH ?? '';
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
+  serverExternalPackages: ['vega', 'vega-lite', 'openchemlib', 'beautiful-mermaid'],
   // The clone ships its own visual design system; no remote image hosts are needed.
   images: { remotePatterns: [] },
   eslint: { ignoreDuringBuilds: true },

@@ -223,6 +223,32 @@ function extractDraftUnits(rawHtml: string): Array<{ label: string; html: string
   });
 }
 
+function normalizeUnitSignature(html: string): string {
+  return html
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/^(?:Câu|Bài)\s+\d+(?:\s*\([^)]*\))?\s*[.:]?\s*/i, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+function filterChangedDraftUnits(
+  draftUnits: Array<{ label: string; html: string; renderedHtml: string }>,
+  currentExamHtml?: string,
+): { units: Array<{ label: string; html: string; renderedHtml: string }>; diffOnly: boolean } {
+  if (!currentExamHtml?.trim() || draftUnits.length <= 1) {
+    return { units: draftUnits, diffOnly: false };
+  }
+  const existing = extractDraftUnits(currentExamHtml);
+  if (!existing.length) return { units: draftUnits, diffOnly: false };
+  const existingSigs = new Set(existing.map((u) => normalizeUnitSignature(u.html)).filter(Boolean));
+  const changed = draftUnits.filter((u) => !existingSigs.has(normalizeUnitSignature(u.html)));
+  if (changed.length > 0 && changed.length < draftUnits.length) {
+    return { units: changed, diffOnly: true };
+  }
+  return { units: draftUnits, diffOnly: false };
+}
+
 const TOOL_META: Record<AgentTool, { label: string; activeLabel: string; icon: typeof Sparkles }> = {
   chat: { label: 'Trò chuyện', activeLabel: 'Đang trả lời…', icon: MessageSquareText },
   review_exam: { label: 'Đánh giá & Soát lỗi', activeLabel: 'Đang thẩm định đề thi…', icon: ClipboardCheck },
@@ -248,7 +274,7 @@ type Message = {
   failed?: boolean;
   applied?: boolean;
   issues?: string[];
-  payload?: { html: string; action: 'replace' | 'append'; structure?: StructuredExam };
+  payload?: { html: string; previewHtml?: string; action: 'replace' | 'append'; structure?: StructuredExam };
 };
 
 const SUGGESTIONS = [
@@ -794,6 +820,7 @@ export function AiPanel({
         serverCommitted = true;
         controller.signal.throwIfAborted();
         const mergedHtml = patched.exam?.content ?? '';
+        const patchedPreview = (patched as { patchedOnlyHtml?: string }).patchedOnlyHtml ?? patched.content;
         patch((m) => ({
           ...m,
           text: m.text || patched.reply || 'Đã sửa xong các câu được yêu cầu.',
@@ -801,7 +828,13 @@ export function AiPanel({
           stage: undefined,
           status: undefined,
           preview: undefined,
-          payload: mergedHtml ? { html: mergedHtml, action: 'replace' } : undefined,
+          payload: mergedHtml
+            ? {
+                html: mergedHtml,
+                ...(patchedPreview ? { previewHtml: patchedPreview } : {}),
+                action: 'replace',
+              }
+            : undefined,
         }));
         return;
       }
@@ -1058,17 +1091,6 @@ export function AiPanel({
         {messages.length === 0 ? (
           <div className="flex h-full flex-col justify-between py-2">
             <div>
-              <div className="mb-4 rounded-lg border border-line bg-surface-2/60 p-3.5">
-                <div className="mb-1.5 flex items-center gap-2">
-                  <span className="grid size-6 place-items-center rounded-lg bg-accent text-white">
-                    <Sparkles className="size-3.5" />
-                  </span>
-                  <p className="text-[13.5px] font-semibold text-ink">Trợ lý soạn đề thông minh</p>
-                </div>
-                <p className="text-[12.5px] leading-relaxed text-ink-3">
-                  Hỏi đáp tự nhiên, nhờ đánh giá soát lỗi đề đang mở, soạn/sửa câu hỏi hoặc tạo đáp án & barem — trợ lý tự chọn đúng công cụ phù hợp.
-                </p>
-              </div>
               <p className="mb-2 px-0.5 text-[10.5px] font-semibold tracking-[0.08em] text-ink-4 uppercase">
                 Thử nhanh
               </p>
@@ -1202,21 +1224,44 @@ export function AiPanel({
                     </div>
                   )}
 
-                  {/* Follow-up quick action after Exam Review */}
-                  {!m.streaming && !m.failed && m.tool === 'review_exam' && m.text && !m.payload && (
-                    <div className="mt-2.5 flex flex-wrap gap-1.5">
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() =>
-                          void send('Hãy sửa toàn bộ các lỗi và điểm chưa ổn vừa đánh giá ở trên vào đề thi.')
-                        }
-                        className="inline-flex items-center gap-1 rounded-lg border border-accent/30 bg-accent-soft/60 px-2.5 py-1 text-[11.5px] font-medium text-accent transition-colors hover:bg-accent hover:text-white disabled:opacity-50"
-                      >
-                        <FileEdit className="size-3" /> Tự động sửa các lỗi trên vào đề
-                      </button>
+                  {/* Follow-up quick action & Regenerate on completed text/review replies */}
+                  {!m.streaming &&
+                  !m.failed &&
+                  !['failed', 'cancelled', 'interrupted'].includes(m.status ?? '') &&
+                  !m.payload &&
+                  m.text ? (
+                    <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                      {m.tool === 'review_exam' ? (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            void send('Hãy sửa toàn bộ các lỗi và điểm chưa ổn vừa đánh giá ở trên vào đề thi.')
+                          }
+                          className="inline-flex items-center gap-1 rounded-lg border border-accent/30 bg-accent-soft/60 px-2.5 py-1 text-[11.5px] font-medium text-accent transition-colors hover:bg-accent hover:text-white disabled:opacity-50"
+                        >
+                          <FileEdit className="size-3" /> Tự động sửa các lỗi trên vào đề
+                        </button>
+                      ) : null}
+                      {messages.slice(0, messages.findIndex((item) => item.id === m.id)).some((item) => item.role === 'user') ? (
+                        <button
+                          type="button"
+                          disabled={busy || loading}
+                          onClick={() => {
+                            const index = messages.findIndex((item) => item.id === m.id);
+                            const prevPrompt = messages
+                              .slice(0, index)
+                              .reverse()
+                              .find((item) => item.role === 'user')?.text;
+                            if (prevPrompt) void send(prevPrompt);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-md border border-line bg-surface px-2 py-1 text-[11.5px] font-medium text-ink-3 transition-colors hover:bg-surface-2 hover:text-ink disabled:opacity-50"
+                        >
+                          <RotateCcw className="size-3" /> Tạo lại
+                        </button>
+                      ) : null}
                     </div>
-                  )}
+                  ) : null}
 
                   {/* Advisory warnings */}
                   {!!m.issues?.length && (
@@ -1248,10 +1293,71 @@ export function AiPanel({
                   {!m.streaming &&
                     m.payload &&
                     (() => {
-                      const draftUnits = extractDraftUnits(m.payload.html);
-                      const isExpanded = expandedDraftId === m.id;
+                      const previewSourceHtml = m.payload.previewHtml || m.payload.html;
+                      const rawDraftUnits = extractDraftUnits(previewSourceHtml);
+                      const { units: draftUnits, diffOnly } = m.payload.previewHtml
+                        ? { units: rawDraftUnits, diffOnly: true }
+                        : filterChangedDraftUnits(rawDraftUnits, examContent);
+                      const isExpanded =
+                        expandedDraftId === m.id || (expandedDraftId !== `collapsed:${m.id}` && !m.applied);
+                      const renderedFullPreview =
+                        draftUnits.length === 0 && isExpanded
+                          ? sanitizeExamHtml(previewSourceHtml, { renderMath: true })
+                          : '';
                       return (
                         <div className="mt-2.5 rounded-lg border border-line bg-surface-2 p-2.5" data-ai-draft-card="">
+                          <div className="mb-2 flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-semibold tracking-wide text-ink-3 uppercase">
+                              {diffOnly ? 'Xem trước phần thêm / sửa' : 'Xem trước nội dung AI vừa tạo'}
+                              {draftUnits.length > 0 ? ` (${draftUnits.length} câu)` : ''}
+                            </span>
+                            <button
+                              type="button"
+                              aria-expanded={isExpanded}
+                              onClick={() =>
+                                setExpandedDraftId(isExpanded ? `collapsed:${m.id}` : m.id)
+                              }
+                              className="inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-[11px] font-medium text-ink-3 hover:bg-surface hover:text-ink"
+                            >
+                              <span>{isExpanded ? 'Thu gọn' : 'Mở xem trước'}</span>
+                              <ChevronDown
+                                className={cn('size-3.5 transition-transform', isExpanded && 'rotate-180')}
+                              />
+                            </button>
+                          </div>
+
+                          {isExpanded ? (
+                            draftUnits.length > 0 ? (
+                              <ul className="mb-2.5 max-h-64 space-y-1.5 overflow-y-auto pr-0.5">
+                                {draftUnits.map((unit, idx) => (
+                                  <li key={`${m.id}-u-${idx}`} className="rounded-md border border-line bg-surface p-2.5">
+                                    <div className="mb-1 flex items-center justify-between gap-2">
+                                      <span className="text-[11px] font-semibold text-ink-3">{unit.label}</span>
+                                      {onInsertSingleUnit ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => onInsertSingleUnit(unit.html)}
+                                          className="rounded-sm bg-accent-soft px-1.5 py-0.5 text-[11px] font-semibold text-accent hover:bg-accent hover:text-white"
+                                        >
+                                          + Chèn riêng
+                                        </button>
+                                      ) : null}
+                                    </div>
+                                    <div
+                                      className="text-[12px] leading-relaxed text-ink [&_figure]:my-2 [&_figure_svg]:mx-auto [&_figure_svg]:max-h-36 [&_figure_svg]:w-auto [&_p]:mb-1 [&_.doc-grid]:grid [&_.doc-grid]:grid-cols-2 [&_.doc-grid]:gap-1"
+                                      dangerouslySetInnerHTML={{ __html: unit.renderedHtml }}
+                                    />
+                                  </li>
+                                ))}
+                              </ul>
+                            ) : renderedFullPreview ? (
+                              <div
+                                className="mb-2.5 max-h-64 overflow-y-auto rounded-md border border-line bg-surface p-2.5 text-[12px] leading-relaxed text-ink [&_figure]:my-2 [&_figure_svg]:mx-auto [&_figure_svg]:max-h-36 [&_figure_svg]:w-auto [&_p]:mb-1"
+                                dangerouslySetInnerHTML={{ __html: renderedFullPreview }}
+                              />
+                            ) : null
+                          ) : null}
+
                           <div className="flex flex-wrap items-center gap-1.5">
                             <button
                               type="button"
@@ -1295,43 +1401,22 @@ export function AiPanel({
                             >
                               Sao chép
                             </button>
-                            {draftUnits.length > 0 ? (
-                              <button
-                                type="button"
-                                aria-expanded={isExpanded}
-                                onClick={() => setExpandedDraftId(isExpanded ? null : m.id)}
-                                className="ml-auto inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11.5px] font-medium text-ink-3 hover:bg-surface hover:text-ink"
-                              >
-                                <span>Xem từng câu ({draftUnits.length})</span>
-                                <ChevronDown className={cn('size-3.5 transition-transform', isExpanded && 'rotate-180')} />
-                              </button>
-                            ) : null}
+                            <button
+                              type="button"
+                              disabled={busy || loading}
+                              onClick={() => {
+                                const index = messages.findIndex((item) => item.id === m.id);
+                                const prevPrompt = messages
+                                  .slice(0, index)
+                                  .reverse()
+                                  .find((item) => item.role === 'user')?.text;
+                                if (prevPrompt) void send(prevPrompt);
+                              }}
+                              className="ml-auto inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2 py-1 text-[12px] text-ink-2 hover:bg-surface-3 hover:text-ink disabled:opacity-50"
+                            >
+                              <RotateCcw className="size-3" /> Tạo lại
+                            </button>
                           </div>
-
-                          {isExpanded && draftUnits.length > 0 ? (
-                            <ul className="mt-2 max-h-60 space-y-1.5 overflow-y-auto border-t border-line pt-2">
-                              {draftUnits.map((unit, idx) => (
-                                <li key={`${m.id}-u-${idx}`} className="rounded-lg border border-line bg-surface p-2">
-                                  <div className="mb-1 flex items-center justify-between gap-2">
-                                    <span className="text-[11px] font-semibold text-ink-3">{unit.label}</span>
-                                    {onInsertSingleUnit ? (
-                                      <button
-                                        type="button"
-                                        onClick={() => onInsertSingleUnit(unit.html)}
-                                        className="rounded-sm bg-accent-soft px-1.5 py-0.5 text-[11px] font-semibold text-accent hover:bg-accent hover:text-white"
-                                      >
-                                        + Chèn riêng
-                                      </button>
-                                    ) : null}
-                                  </div>
-                                  <div
-                                    className="text-[12px] leading-snug text-ink [&_p]:mb-1"
-                                    dangerouslySetInnerHTML={{ __html: unit.renderedHtml }}
-                                  />
-                                </li>
-                              ))}
-                            </ul>
-                          ) : null}
                         </div>
                       );
                     })()}

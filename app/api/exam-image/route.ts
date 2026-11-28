@@ -10,7 +10,8 @@ import { requireUser } from '@/lib/server/auth';
 import { isDatabaseConfigured } from '@/lib/server/db';
 import { jsonError } from '@/lib/server/http';
 import { enforceRateLimit } from '@/lib/server/rate-limit';
-import { complete, type ContentPart } from '@/lib/server/model';
+import { completeWithRetry, type ContentPart } from '@/lib/server/model';
+import { assertSufficientCredits, withAiUsageContext } from '@/lib/server/credits';
 import { errorBody, newRequestId } from '@/lib/server/chat-exam-types';
 
 export const runtime = 'nodejs';
@@ -37,9 +38,12 @@ type ImagePayload = { data: string; mimeType?: string };
 export async function POST(req: NextRequest) {
   const requestId = newRequestId();
   try {
+    let userId: string | null = null;
     if (isDatabaseConfigured()) {
       const user = await requireUser();
+      userId = user.id;
       enforceRateLimit('exam-image', user.id, 12, 60_000);
+      await assertSufficientCredits(user.id, 'exam-image', '/api/exam-image');
     }
 
     let body: { images?: ImagePayload[]; image?: ImagePayload; subject?: string };
@@ -101,24 +105,32 @@ export async function POST(req: NextRequest) {
     }
 
     try {
-      const { text, model } = await complete({
-        signal: req.signal,
-        json: true,
-        maxTokens: 4000,
-        messages: [
-          { role: 'system', content: SYSTEM },
-          { role: 'user', content: contentParts },
-        ],
-      });
+      const { result: parsed, model } = await withAiUsageContext(
+        { userId, feature: 'exam-image', endpoint: '/api/exam-image', meta: { imageCount: images.length } },
+        () =>
+          completeWithRetry(
+        {
+          signal: req.signal,
+          json: true,
+          maxTokens: 4000,
+          messages: [
+            { role: 'system', content: SYSTEM },
+            { role: 'user', content: contentParts },
+          ],
+        },
+        (text) => {
+          const obj = parseJson(text);
+          const content = typeof obj.content === 'string' ? obj.content : '';
+          if (!content.trim()) {
+            throw new Error('Trường "content" bị rỗng hoặc chưa trích xuất được nội dung từ ảnh.');
+          }
+          return { content, warnings: obj.warnings };
+        },
+        { maxRetries: 1, hint: 'Trả về JSON {"content":"<html đề thi>...","warnings":[]} với đầy đủ nội dung đọc từ ảnh.' },
+      ),
+      );
 
-      const parsed = parseJson(text);
-      const content = typeof parsed.content === 'string' ? parsed.content : '';
-      if (!content.trim()) {
-        return NextResponse.json(
-          errorBody(502, 'Không đọc được nội dung nào từ ảnh.', 'ocr_empty', requestId),
-          { status: 502 },
-        );
-      }
+      const content = parsed.content;
 
       const warnings = Array.isArray(parsed.warnings)
         ? parsed.warnings.filter((w): w is string => typeof w === 'string')

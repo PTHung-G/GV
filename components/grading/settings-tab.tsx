@@ -69,19 +69,38 @@ export function SettingsTab({ session }: { session: SessionDetail }) {
         {session.sheetMode === 'template' ? (
           <div className="mt-3 border-t border-surface-3 pt-3">
             <p className="text-[12.5px] text-ink-2">
-              Phiếu trả lời đã sinh sẵn, mỗi học sinh một phiếu có mã riêng.
+              {session.studentCount > 0
+                ? 'Chọn in 1 mẫu phiếu chung (học sinh tự tô SBD) hoặc in riêng từng phiếu có mã QR gắn sẵn tên học sinh.'
+                : 'Phiếu trả lời OMR đã sinh sẵn theo đúng thang điểm đợt chấm (học sinh điền tên và tô SBD).'}
             </p>
-            <Button
-              variant="outline"
-              size="sm"
-              className="mt-2"
-              onClick={() =>
-                window.open(basePath(`/api/grading/sessions/${session.id}/sheet`), '_blank', 'noopener')
-              }
-            >
-              <Printer className="size-3.5" />
-              Mở phiếu để in
-            </Button>
+            <div className="mt-2 flex flex-wrap gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() =>
+                  window.open(basePath(`/api/grading/sessions/${session.id}/sheet`), '_blank', 'noopener')
+                }
+              >
+                <Printer className="size-3.5" />
+                In 1 phiếu chung (HS tự tô SBD)
+              </Button>
+              {session.studentCount > 0 ? (
+                <Button
+                  variant="blue"
+                  size="sm"
+                  onClick={() =>
+                    window.open(
+                      basePath(`/api/grading/sessions/${session.id}/sheet?perStudent=1`),
+                      '_blank',
+                      'noopener',
+                    )
+                  }
+                >
+                  <Printer className="size-3.5" />
+                  In riêng theo lớp ({session.studentCount} phiếu có QR)
+                </Button>
+              ) : null}
+            </div>
           </div>
         ) : null}
       </div>

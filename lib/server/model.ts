@@ -6,6 +6,15 @@
  * same calls to a real OpenAI-compatible chat-completions endpoint.
  */
 import type { ReasoningLevel } from './chat-exam-types';
+import { raiseModelAlert } from './ai-alerts';
+import {
+  isHardFatalProviderError,
+  recordEndpointFailure,
+  recordEndpointSuccess,
+  resolveModelPipeline,
+  type ResolvedCandidate,
+} from './ai-router';
+import { getAiUsageContext, recordAiUsage, type TokenUsage } from './credits';
 
 export type ContentPart =
   | { type: 'text'; text: string }
@@ -25,6 +34,48 @@ function asText(content: string | ContentPart[]): string {
     .join('\n');
 }
 
+type RawProviderUsage = {
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  total_tokens?: number;
+  prompt_cache_hit_tokens?: number;
+  prompt_tokens_details?: { cached_tokens?: number };
+  completion_tokens_details?: { reasoning_tokens?: number };
+};
+
+function estimateTokens(text: string): number {
+  const len = text.trim().length;
+  return len ? Math.max(1, Math.ceil(len / 3.5)) : 0;
+}
+
+function buildTokenUsage(
+  raw: RawProviderUsage | undefined,
+  messages: ChatMessage[],
+  outputText: string,
+  latencyMs: number,
+  isOffline = false,
+): TokenUsage {
+  if (isOffline) {
+    return { promptTokens: 0, completionTokens: 0, cachedTokens: 0, thinkingTokens: 0, totalTokens: 0, latencyMs };
+  }
+  const inputStr = messages.map((m) => asText(m.content)).join('\n');
+  const promptTokens =
+    typeof raw?.prompt_tokens === 'number' && Number.isFinite(raw.prompt_tokens)
+      ? raw.prompt_tokens
+      : estimateTokens(inputStr);
+  const completionTokens =
+    typeof raw?.completion_tokens === 'number' && Number.isFinite(raw.completion_tokens)
+      ? raw.completion_tokens
+      : estimateTokens(outputText);
+  const cachedTokens = Number(raw?.prompt_cache_hit_tokens ?? raw?.prompt_tokens_details?.cached_tokens ?? 0) || 0;
+  const thinkingTokens = Number(raw?.completion_tokens_details?.reasoning_tokens ?? 0) || 0;
+  const totalTokens =
+    typeof raw?.total_tokens === 'number' && Number.isFinite(raw.total_tokens)
+      ? raw.total_tokens
+      : promptTokens + completionTokens;
+  return { promptTokens, completionTokens, cachedTokens, thinkingTokens, totalTokens, latencyMs };
+}
+
 export type ModelCall = {
   messages: ChatMessage[];
   reasoning?: ReasoningLevel;
@@ -34,9 +85,81 @@ export type ModelCall = {
   signal?: AbortSignal;
 };
 
-export type ModelReply = { text: string; model: string };
+export type ModelReply = { text: string; model: string; usage?: TokenUsage };
 
 export type ProviderKind = 'offline' | 'openai-compatible';
+
+/**
+ * Extracts and parses a JSON object from model output, repairing common unescaped
+ * LaTeX backslashes (e.g. `\sqrt`, `\int`, `\cdot` emitted as single `\`).
+ */
+export function safeParseModelJson<T = unknown>(raw: string): T {
+  const trimmed = raw
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```\s*$/i, '')
+    .trim();
+  const start = trimmed.indexOf('{');
+  const end = trimmed.lastIndexOf('}');
+  const candidate =
+    trimmed.startsWith('{') ? trimmed : start >= 0 && end > start ? trimmed.slice(start, end + 1) : trimmed;
+  try {
+    return JSON.parse(candidate) as T;
+  } catch {
+    const repaired = candidate.replace(/\\(?!["\\/bfnrtu])/g, '\\\\');
+    return JSON.parse(repaired) as T;
+  }
+}
+
+/**
+ * Formats an execution/validation error as explicit feedback for the model
+ * so the retry attempt knows exactly what failed and what to avoid.
+ */
+export function buildModelRetryFeedback(err: unknown, extraHint?: string): string {
+  const msg = err instanceof Error ? err.message : String(err);
+  return [
+    `Phản hồi trước của bạn bị lỗi hệ thống và không thể áp dụng: "${msg}".`,
+    extraHint ?? '',
+    'Hãy kiểm tra nguyên nhân lỗi trên, tránh lặp lại lỗi đó và trả về đúng định dạng đã yêu cầu.',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+/**
+ * Runs `complete(call)` and validates the result with `parseAndValidate`.
+ * Whenever parsing or validation throws, feeds the exact error back to the model
+ * (alongside its previous faulty reply) so it can self-correct on retry.
+ */
+export async function completeWithRetry<T>(
+  call: ModelCall,
+  parseAndValidate: (rawText: string, model: string) => Promise<T> | T,
+  options?: { maxRetries?: number; hint?: string },
+): Promise<{ result: T; text: string; model: string }> {
+  const maxRetries = options?.maxRetries ?? 2;
+  const attemptMessages: ChatMessage[] = [...call.messages];
+
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    call.signal?.throwIfAborted();
+    const reply = await complete({ ...call, messages: attemptMessages });
+    try {
+      const result = await parseAndValidate(reply.text, reply.model);
+      return { result, text: reply.text, model: reply.model };
+    } catch (err) {
+      if (call.signal?.aborted || attempt >= maxRetries) {
+        throw err;
+      }
+      if (reply.text.trim()) {
+        attemptMessages.push({ role: 'assistant', content: reply.text.slice(0, 3000) });
+      }
+      attemptMessages.push({
+        role: 'user',
+        content: buildModelRetryFeedback(err, options?.hint),
+      });
+    }
+  }
+
+  throw new Error('model_retry_exhausted');
+}
 
 export function providerKind(): ProviderKind {
   if (process.env.AI_FORCE_OFFLINE === '1') return 'offline';
@@ -49,6 +172,20 @@ function modelName(): string {
 
 function isReasoningModel(name: string): boolean {
   return /(?:^|\/)(?:gpt-5|o1|o3|o4)/i.test(name);
+}
+
+function isDeepSeekThinkingModel(name: string): boolean {
+  return /(?:^|\/)deepseek-(?:flash|reasoner|v4)/i.test(name);
+}
+
+function thinkingBodyExtras(name: string, level: ReasoningLevel | undefined, includeEffort: boolean): Record<string, unknown> {
+  if (isDeepSeekThinkingModel(name)) {
+    return level === 'fast' ? { thinking: { type: 'disabled' } } : {};
+  }
+  if (includeEffort && isReasoningModel(name)) {
+    return { reasoning_effort: reasoningEffortFor(level) };
+  }
+  return {};
 }
 
 function reasoningEffortFor(level: ReasoningLevel | undefined): 'none' | 'low' | 'medium' {
@@ -64,6 +201,9 @@ function reasoningEffortFor(level: ReasoningLevel | undefined): 'none' | 'low' |
 
 function effectiveMaxTokens(requested: number | undefined, model: string, level: ReasoningLevel | undefined): number {
   const base = requested ?? 2400;
+  if (isDeepSeekThinkingModel(model)) {
+    return level === 'fast' ? base : Math.max(base, 8192);
+  }
   if (!isReasoningModel(model)) return base;
   if (level === 'fast') return Math.max(base, 600);
   return Math.max(base, 2400);
@@ -116,14 +256,32 @@ function withAbort<T>(operation: () => Promise<T>, signal: AbortSignal): Promise
   });
 }
 
-export async function complete(call: ModelCall): Promise<ModelReply> {
-  call.signal?.throwIfAborted();
-  if (providerKind() === 'offline') {
-    return { text: await offlineComplete(call), model: 'offline-deterministic' };
-  }
+function callHasImages(messages: ChatMessage[]): boolean {
+  return messages.some(
+    (m) => Array.isArray(m.content) && m.content.some((part) => part.type === 'image_url'),
+  );
+}
 
-  const base = (process.env.AI_BASE_URL ?? 'https://api.openai.com/v1').replace(/\/+$/, '');
-  const activeModel = modelName();
+class CandidateFailure extends Error {
+  constructor(
+    message: string,
+    readonly immediateTrip: boolean,
+    readonly status: number | null = null,
+  ) {
+    super(message);
+    this.name = 'CandidateFailure';
+  }
+}
+
+async function executeCandidateBlocking(
+  call: ModelCall,
+  candidate: ResolvedCandidate,
+  hasFallback: boolean,
+  forceNoThinking = false,
+): Promise<{ text: string; model: string; usage: TokenUsage; latencyMs: number }> {
+  const startedAt = Date.now();
+  const base = candidate.baseUrl.replace(/\/+$/, '');
+  const activeModel = candidate.modelId;
   const useReasoningEffort = isReasoningModel(activeModel);
   const messages = [
     ...call.messages.slice(0, 1),
@@ -131,179 +289,507 @@ export async function complete(call: ModelCall): Promise<ModelReply> {
     ...call.messages.slice(1),
   ];
 
-  const buildBody = (includeEffort: boolean) =>
+  // When fallback models exist behind this one, fail over quickly after at most 1 retry.
+  const attempts = hasFallback
+    ? Math.max(1, Math.min(2, candidate.maxRetries + 1))
+    : Math.max(1, Math.min(MAX_ATTEMPTS, candidate.maxRetries + 1));
+
+  let allowEffort = useReasoningEffort;
+  let forceDisableThinking = forceNoThinking;
+  let lastError: CandidateFailure = new CandidateFailure('provider_error', false);
+
+  const buildAttemptBody = () =>
     JSON.stringify({
       model: activeModel,
       messages,
-      max_tokens: effectiveMaxTokens(call.maxTokens, activeModel, call.reasoning),
+      max_tokens: effectiveMaxTokens(call.maxTokens, activeModel, forceDisableThinking ? 'fast' : call.reasoning),
       temperature: 0.6,
-      ...(includeEffort ? { reasoning_effort: reasoningEffortFor(call.reasoning) } : {}),
+      ...thinkingBodyExtras(activeModel, forceDisableThinking ? 'fast' : call.reasoning, allowEffort),
       ...(call.json ? { response_format: { type: 'json_object' } } : {}),
     });
 
-  let allowEffort = useReasoningEffort;
-  let lastError: Error = new Error('provider_error');
-
-  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
-    const signal = call.signal ? AbortSignal.any([call.signal, AbortSignal.timeout(CALL_TIMEOUT_MS)]) : AbortSignal.timeout(CALL_TIMEOUT_MS);
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    const timeoutMs = candidate.timeoutMs || CALL_TIMEOUT_MS;
+    const signal = call.signal
+      ? AbortSignal.any([call.signal, AbortSignal.timeout(timeoutMs)])
+      : AbortSignal.timeout(timeoutMs);
     let res: Response;
     try {
-      res = await withAbort(() => fetch(`${base}/chat/completions`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          authorization: `Bearer ${process.env.AI_API_KEY}`,
-        },
-        body: buildBody(allowEffort),
-        // A provider that accepted the connection but never answers would
-        // otherwise hold a grading job open forever.
+      res = await withAbort(
+        () =>
+          fetch(`${base}/chat/completions`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              authorization: `Bearer ${candidate.apiKey}`,
+            },
+            body: buildAttemptBody(),
+            signal,
+          }),
         signal,
-      }), signal);
+      );
     } catch (error) {
       call.signal?.throwIfAborted();
-      lastError = new Error(`provider_unreachable: ${error instanceof Error ? error.message : 'unknown'}`);
-      if (attempt === MAX_ATTEMPTS - 1) throw lastError;
+      const msg = `provider_unreachable: ${error instanceof Error ? error.message : 'unknown'}`;
+      lastError = new CandidateFailure(msg, false, null);
+      if (attempt === attempts - 1) throw lastError;
       await sleep(pauseFor(attempt, null));
       continue;
     }
 
     if (res.ok) {
       const json = (await withAbort(() => res.json(), signal)) as {
-        choices?: Array<{ message?: { content?: string } }>;
+        choices?: Array<{ message?: { content?: string; reasoning_content?: string } }>;
         model?: string;
+        usage?: RawProviderUsage;
       };
       const text = json.choices?.[0]?.message?.content ?? '';
-      if (!text.trim()) throw new Error('provider_empty_response');
-      return { text, model: json.model ?? activeModel };
+      if (!text.trim()) {
+        lastError = new CandidateFailure('provider_empty_response', false, 200);
+        if (attempt < attempts - 1) {
+          forceDisableThinking = true;
+          await sleep(pauseFor(attempt, null));
+          continue;
+        }
+        throw lastError;
+      }
+      const latencyMs = Date.now() - startedAt;
+      const resolvedModel = json.model ?? activeModel;
+      const usage = buildTokenUsage(json.usage, call.messages, text, latencyMs);
+      return { text, model: resolvedModel, usage, latencyMs };
     }
 
     const detail = await withAbort(() => res.text().catch(() => ''), signal);
-    lastError = new Error(`provider_error ${res.status}: ${detail.slice(0, 300)}`);
+    const errMsg = `provider_error ${res.status}: ${detail.slice(0, 300)}`;
 
     if (res.status === 400 && allowEffort && /reasoning_effort/i.test(detail)) {
       allowEffort = false;
       continue;
     }
 
-    // 429 and 5xx are the provider asking us to come back later, not a bug.
-    if (!RETRYABLE_STATUS.has(res.status) || attempt === MAX_ATTEMPTS - 1) throw lastError;
+    const fatal = isHardFatalProviderError(res.status, detail);
+    lastError = new CandidateFailure(errMsg, fatal, res.status);
+    if (fatal || !RETRYABLE_STATUS.has(res.status) || attempt === attempts - 1) {
+      throw lastError;
+    }
     await sleep(pauseFor(attempt, res.headers.get('retry-after')));
   }
 
   throw lastError;
 }
 
+export async function complete(call: ModelCall): Promise<ModelReply> {
+  call.signal?.throwIfAborted();
+  const startedAt = Date.now();
+  const ctx = getAiUsageContext();
+
+  const runOffline = async (): Promise<ModelReply> => {
+    const text = await offlineComplete(call);
+    const usage = buildTokenUsage(undefined, call.messages, text, Date.now() - startedAt, true);
+    if (ctx) {
+      await recordAiUsage({
+        userId: ctx.userId,
+        feature: ctx.feature,
+        endpoint: ctx.endpoint,
+        model: 'offline-deterministic',
+        reasoning: call.reasoning,
+        usage,
+        status: 'success',
+        meta: ctx.meta,
+      });
+    }
+    return { text, model: 'offline-deterministic', usage };
+  };
+
+  if (process.env.AI_FORCE_OFFLINE === '1') {
+    return runOffline();
+  }
+
+  const candidates = await resolveModelPipeline({
+    requiresVision: callHasImages(call.messages),
+    reasoning: call.reasoning,
+  });
+
+  if (!candidates.length) {
+    return runOffline();
+  }
+
+  const failedModels: string[] = [];
+  let lastError: Error = new Error('provider_error');
+
+  for (let i = 0; i < candidates.length; i += 1) {
+    call.signal?.throwIfAborted();
+    const candidate = candidates[i];
+    const nextCandidate = candidates[i + 1] ?? null;
+    const attemptStartedAt = Date.now();
+
+    try {
+      const res = await executeCandidateBlocking(call, candidate, Boolean(nextCandidate));
+      await recordEndpointSuccess(candidate, res.latencyMs);
+      if (ctx) {
+        await recordAiUsage({
+          userId: ctx.userId,
+          feature: ctx.feature,
+          endpoint: ctx.endpoint,
+          model: res.model,
+          reasoning: call.reasoning,
+          usage: res.usage,
+          status: 'success',
+          costRates: {
+            inputCostPer1M: candidate.inputCostPer1M,
+            cachedCostPer1M: candidate.cachedCostPer1M,
+            outputCostPer1M: candidate.outputCostPer1M,
+          },
+          meta: {
+            ...ctx.meta,
+            endpointName: candidate.name,
+            failoverDepth: i,
+            ...(failedModels.length ? { failoverFrom: failedModels } : {}),
+          },
+        });
+      }
+      return { text: res.text, model: res.model, usage: res.usage };
+    } catch (err) {
+      if (call.signal?.aborted) throw err;
+      const failure =
+        err instanceof CandidateFailure
+          ? err
+          : new CandidateFailure(err instanceof Error ? err.message : 'provider_error', false);
+      lastError = failure;
+      failedModels.push(candidate.modelId);
+
+      await recordEndpointFailure(candidate, failure.message, {
+        immediateTrip: failure.immediateTrip,
+        nextCandidate,
+      });
+
+      if (ctx) {
+        await recordAiUsage({
+          userId: ctx.userId,
+          feature: ctx.feature,
+          endpoint: ctx.endpoint,
+          model: candidate.modelId,
+          reasoning: call.reasoning,
+          usage: buildTokenUsage(undefined, call.messages, '', Date.now() - attemptStartedAt),
+          status: 'error',
+          errorCode: failure.message.slice(0, 120),
+          meta: {
+            ...ctx.meta,
+            endpointName: candidate.name,
+            failoverTo: nextCandidate?.modelId ?? null,
+          },
+        });
+      }
+    }
+  }
+
+  await raiseModelAlert({
+    endpointId: null,
+    endpointName: 'Toàn bộ Pipeline AI',
+    modelId: failedModels.join(' → ') || 'all',
+    severity: 'critical',
+    kind: 'all_models_down',
+    title: 'KHẨN CẤP: Toàn bộ model AI dự phòng đều lỗi!',
+    message: `Tất cả ${candidates.length} model trong pipeline đều thất bại. Lỗi cuối: ${lastError.message.slice(0, 240)}`,
+  });
+
+  throw lastError;
+}
+
 /**
- * Streaming variant. `onDelta` receives text as the provider produces it.
- *
- * This exists so the assistant can say what it is doing *while* it works. A
- * single blocking call gives the teacher one line — "Đang soạn đề…" — for half
- * a minute with no sign of life; the stream lets the caller count questions as
- * they appear and report real progress.
- *
- * Falls back to the blocking call when the provider cannot stream, so a
- * provider that rejects `stream: true` still works.
+ * Streaming variant with transparent pipeline failover.
+ * If a model fails before emitting any text deltas (connection refused, HTTP 4xx/5xx,
+ * timeout, or empty stream), it trips/records the failure and immediately streams from
+ * the next healthy fallback model in the pipeline.
  */
 export async function completeStream(
   call: ModelCall,
   onDelta: (text: string) => void,
 ): Promise<ModelReply> {
   call.signal?.throwIfAborted();
-  if (providerKind() === 'offline') {
+  const startedAt = Date.now();
+  const ctx = getAiUsageContext();
+
+  const runOfflineStream = async (): Promise<ModelReply> => {
     const text = await offlineComplete(call);
-    // Chunked so the offline provider behaves like a real stream in dev.
-    // AI_OFFLINE_DELAY_MS slows it further — the only way to watch the
-    // in-progress UI without a live key.
     const delay = Number(process.env.AI_OFFLINE_DELAY_MS ?? 16);
     for (let i = 0; i < text.length; i += 90) {
       call.signal?.throwIfAborted();
       onDelta(text.slice(i, i + 90));
       if (delay > 0) await sleep(delay);
     }
-    return { text, model: 'offline-deterministic' };
+    const usage = buildTokenUsage(undefined, call.messages, text, Date.now() - startedAt, true);
+    if (ctx) {
+      await recordAiUsage({
+        userId: ctx.userId,
+        feature: ctx.feature,
+        endpoint: ctx.endpoint,
+        model: 'offline-deterministic',
+        reasoning: call.reasoning,
+        usage,
+        status: 'success',
+        meta: ctx.meta,
+      });
+    }
+    return { text, model: 'offline-deterministic', usage };
+  };
+
+  if (process.env.AI_FORCE_OFFLINE === '1') {
+    return runOfflineStream();
   }
 
-  const base = (process.env.AI_BASE_URL ?? 'https://api.openai.com/v1').replace(/\/+$/, '');
-  const activeModel = modelName();
+  const candidates = await resolveModelPipeline({
+    requiresVision: callHasImages(call.messages),
+    reasoning: call.reasoning,
+  });
+
+  if (!candidates.length) {
+    return runOfflineStream();
+  }
+
   const messages = [
     ...call.messages.slice(0, 1),
     { role: 'system' as const, content: effortHint(call.reasoning) },
     ...call.messages.slice(1),
   ];
 
-  let res: Response;
-  try {
-    res = await fetch(`${base}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        authorization: `Bearer ${process.env.AI_API_KEY}`,
-      },
-      body: JSON.stringify({
-        model: activeModel,
-        messages,
-        max_tokens: effectiveMaxTokens(call.maxTokens, activeModel, call.reasoning),
-        temperature: 0.6,
-        stream: true,
-        ...(isReasoningModel(activeModel) ? { reasoning_effort: reasoningEffortFor(call.reasoning) } : {}),
-        ...(call.json ? { response_format: { type: 'json_object' } } : {}),
-      }),
-      signal: call.signal ? AbortSignal.any([call.signal, AbortSignal.timeout(CALL_TIMEOUT_MS)]) : AbortSignal.timeout(CALL_TIMEOUT_MS),
-    });
-  } catch {
+  const failedModels: string[] = [];
+  let lastError: Error = new Error('provider_error');
+
+  for (let i = 0; i < candidates.length; i += 1) {
     call.signal?.throwIfAborted();
-    return complete(call);
-  }
+    const candidate = candidates[i];
+    const nextCandidate = candidates[i + 1] ?? null;
+    const base = candidate.baseUrl.replace(/\/+$/, '');
+    const activeModel = candidate.modelId;
+    const attemptStartedAt = Date.now();
+    const timeoutMs = candidate.timeoutMs || CALL_TIMEOUT_MS;
+    const signal = call.signal
+      ? AbortSignal.any([call.signal, AbortSignal.timeout(timeoutMs)])
+      : AbortSignal.timeout(timeoutMs);
 
-  if (!res.ok || !res.body) {
-    // Some compatible providers refuse `stream`; the blocking call is the
-    // documented fallback rather than a failed request.
-    return complete(call);
-  }
+    let emittedAny = false;
+    try {
+      const res = await withAbort(
+        () =>
+          fetch(`${base}/chat/completions`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              authorization: `Bearer ${candidate.apiKey}`,
+            },
+            body: JSON.stringify({
+              model: activeModel,
+              messages,
+              max_tokens: effectiveMaxTokens(call.maxTokens, activeModel, call.reasoning),
+              temperature: 0.6,
+              stream: true,
+              stream_options: { include_usage: true },
+              ...thinkingBodyExtras(activeModel, call.reasoning, true),
+              ...(call.json ? { response_format: { type: 'json_object' } } : {}),
+            }),
+            signal,
+          }),
+        signal,
+      );
 
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-  let text = '';
-  let model = modelName();
+      if (!res.ok || !res.body) {
+        const detail = await withAbort(() => res.text().catch(() => ''), signal);
+        // If this provider simply refuses stream/stream_options with 400, try blocking on the same model.
+        if (res.status === 400 && /(stream|stream_options|reasoning_effort)/i.test(detail)) {
+          const blocking = await executeCandidateBlocking(call, candidate, Boolean(nextCandidate));
+          onDelta(blocking.text);
+          await recordEndpointSuccess(candidate, blocking.latencyMs);
+          if (ctx) {
+            await recordAiUsage({
+              userId: ctx.userId,
+              feature: ctx.feature,
+              endpoint: ctx.endpoint,
+              model: blocking.model,
+              reasoning: call.reasoning,
+              usage: blocking.usage,
+              status: 'success',
+              costRates: {
+                inputCostPer1M: candidate.inputCostPer1M,
+                cachedCostPer1M: candidate.cachedCostPer1M,
+                outputCostPer1M: candidate.outputCostPer1M,
+              },
+              meta: {
+                ...ctx.meta,
+                endpointName: candidate.name,
+                failoverDepth: i,
+                ...(failedModels.length ? { failoverFrom: failedModels } : {}),
+              },
+            });
+          }
+          return { text: blocking.text, model: blocking.model, usage: blocking.usage };
+        }
 
-  const consumeFrame = (frame: string) => {
-    for (const line of frame.split(/\r?\n/)) {
-      if (!line.startsWith('data:')) continue;
-      const payload = line.slice(5).trim();
-      if (!payload || payload === '[DONE]') continue;
-      let json: { model?: string; choices?: Array<{ delta?: { content?: string } }> };
+        const fatal = isHardFatalProviderError(res.status, detail);
+        throw new CandidateFailure(
+          `provider_error ${res.status}: ${detail.slice(0, 300)}`,
+          fatal,
+          res.status,
+        );
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let text = '';
+      let model = activeModel;
+      let streamUsage: RawProviderUsage | undefined;
+
+      const consumeFrame = (frame: string) => {
+        for (const line of frame.split(/\r?\n/)) {
+          if (!line.startsWith('data:')) continue;
+          const payload = line.slice(5).trim();
+          if (!payload || payload === '[DONE]') continue;
+          let json: {
+            model?: string;
+            usage?: RawProviderUsage;
+            choices?: Array<{ delta?: { content?: string } }>;
+          };
+          try {
+            json = JSON.parse(payload);
+          } catch {
+            continue;
+          }
+          if (json.model) model = json.model;
+          if (json.usage) streamUsage = json.usage;
+          const piece = json.choices?.[0]?.delta?.content;
+          if (piece) {
+            emittedAny = true;
+            text += piece;
+            onDelta(piece);
+          }
+        }
+      };
+
       try {
-        json = JSON.parse(payload);
-      } catch {
-        continue;
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const frames = buffer.split(/\r?\n\r?\n/);
+          buffer = frames.pop() ?? '';
+          for (const frame of frames) consumeFrame(frame);
+        }
+        buffer += decoder.decode();
+        if (buffer.trim()) consumeFrame(buffer);
+      } finally {
+        reader.releaseLock();
       }
-      if (json.model) model = json.model;
-      const piece = json.choices?.[0]?.delta?.content;
-      if (piece) {
-        text += piece;
-        onDelta(piece);
-      }
-    }
-  };
 
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const frames = buffer.split(/\r?\n\r?\n/);
-      buffer = frames.pop() ?? '';
-      for (const frame of frames) consumeFrame(frame);
+      if (!text.trim()) {
+        // Retry once blocking with thinking disabled on this same candidate before failing over.
+        const blocking = await executeCandidateBlocking(call, candidate, Boolean(nextCandidate), true);
+        onDelta(blocking.text);
+        await recordEndpointSuccess(candidate, blocking.latencyMs);
+        if (ctx) {
+          await recordAiUsage({
+            userId: ctx.userId,
+            feature: ctx.feature,
+            endpoint: ctx.endpoint,
+            model: blocking.model,
+            reasoning: call.reasoning,
+            usage: blocking.usage,
+            status: 'success',
+            costRates: {
+              inputCostPer1M: candidate.inputCostPer1M,
+              cachedCostPer1M: candidate.cachedCostPer1M,
+              outputCostPer1M: candidate.outputCostPer1M,
+            },
+            meta: {
+              ...ctx.meta,
+              endpointName: candidate.name,
+              failoverDepth: i,
+              ...(failedModels.length ? { failoverFrom: failedModels } : {}),
+            },
+          });
+        }
+        return { text: blocking.text, model: blocking.model, usage: blocking.usage };
+      }
+
+      const latencyMs = Date.now() - attemptStartedAt;
+      const usage = buildTokenUsage(streamUsage, call.messages, text, latencyMs);
+      await recordEndpointSuccess(candidate, latencyMs);
+      if (ctx) {
+        await recordAiUsage({
+          userId: ctx.userId,
+          feature: ctx.feature,
+          endpoint: ctx.endpoint,
+          model,
+          reasoning: call.reasoning,
+          usage,
+          status: 'success',
+          costRates: {
+            inputCostPer1M: candidate.inputCostPer1M,
+            cachedCostPer1M: candidate.cachedCostPer1M,
+            outputCostPer1M: candidate.outputCostPer1M,
+          },
+          meta: {
+            ...ctx.meta,
+            endpointName: candidate.name,
+            failoverDepth: i,
+            ...(failedModels.length ? { failoverFrom: failedModels } : {}),
+          },
+        });
+      }
+      return { text, model, usage };
+    } catch (err) {
+      if (call.signal?.aborted) throw err;
+      const failure =
+        err instanceof CandidateFailure
+          ? err
+          : new CandidateFailure(
+              `provider_unreachable: ${err instanceof Error ? err.message : 'unknown'}`,
+              false,
+            );
+      lastError = failure;
+      failedModels.push(candidate.modelId);
+
+      await recordEndpointFailure(candidate, failure.message, {
+        immediateTrip: failure.immediateTrip,
+        nextCandidate: emittedAny ? null : nextCandidate,
+      });
+
+      if (ctx) {
+        await recordAiUsage({
+          userId: ctx.userId,
+          feature: ctx.feature,
+          endpoint: ctx.endpoint,
+          model: candidate.modelId,
+          reasoning: call.reasoning,
+          usage: buildTokenUsage(undefined, call.messages, '', Date.now() - attemptStartedAt),
+          status: 'error',
+          errorCode: failure.message.slice(0, 120),
+          meta: {
+            ...ctx.meta,
+            endpointName: candidate.name,
+            failoverTo: emittedAny ? null : (nextCandidate?.modelId ?? null),
+          },
+        });
+      }
+
+      // If text deltas were already streamed to the caller, don't splice a second response onto them.
+      if (emittedAny) {
+        throw failure;
+      }
     }
-    buffer += decoder.decode();
-    if (buffer.trim()) consumeFrame(buffer);
-  } finally {
-    reader.releaseLock();
   }
 
-  if (!text.trim()) return complete(call);
-  return { text, model };
+  await raiseModelAlert({
+    endpointId: null,
+    endpointName: 'Toàn bộ Pipeline AI',
+    modelId: failedModels.join(' → ') || 'all',
+    severity: 'critical',
+    kind: 'all_models_down',
+    title: 'KHẨN CẤP: Toàn bộ model AI dự phòng đều lỗi!',
+    message: `Tất cả ${candidates.length} model trong pipeline streaming đều thất bại. Lỗi cuối: ${lastError.message.slice(0, 240)}`,
+  });
+
+  throw lastError;
 }
 
 /**

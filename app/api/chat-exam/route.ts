@@ -12,7 +12,7 @@ import { requireUser } from '@/lib/server/auth';
 import { ownedConversationHistory, patchConversationTurn, claimConversationGeneration, assertConversationTurnRunning } from '@/lib/server/conversations';
 import { jsonError } from '@/lib/server/http';
 import { NextRequest } from 'next/server';
-import { completeStream } from '@/lib/server/model';
+import { buildModelRetryFeedback, completeStream, providerKind, safeParseModelJson } from '@/lib/server/model';
 import { createSseWriter } from '@/lib/server/sse';
 import {
   errorBody,
@@ -24,82 +24,79 @@ import { compactHtmlForAi } from '@/lib/html-sanitize';
 import { maybeRememberFromPrompt, memoryPrompt, readMemory } from '@/lib/server/memory';
 import { embedFigures } from '@/lib/geometry/embed';
 import { randomUUID } from 'node:crypto';
-import { parseFragment } from 'parse5';
+import { parseFragment, serialize } from 'parse5';
 import { materializeGeneration } from '@/lib/structured-exam';
 import { splitEmbeddedAnswerKey } from '@/lib/exam-answer-split';
+import { compileExamMarkdownToDraft } from '@/lib/exam-markdown';
+import { assertSufficientCredits, markAiUsageFailed, withAiUsageContext } from '@/lib/server/credits';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 const SYSTEM = String.raw`Bạn là trợ lý soạn đề thi cho giáo viên Việt Nam.
 
-Trả về JSON hợp lệ duy nhất theo hợp đồng structured-exam-generation:
-{"blocks":[{"key":"header","html":"<div class=\"doc-header\">…</div>"},{"key":"q1","html":"<p><b>Câu 1.</b> …</p>"}],"questions":[{"key":"question1","label":"Câu 1","bodyKeys":["q1"],"contextKeys":[]}]}
-- blocks theo đúng thứ tự in; mỗi html chứa đúng một phần tử HTML cấp cao nhất.
-- key chỉ là tham chiếu cục bộ duy nhất, KHÔNG cấp ID, data-sdt-block hay thuộc tính nhận dạng. Máy chủ cấp ID.
-- Mỗi câu có bodyKeys không rỗng, gồm toàn bộ đề câu, các ý, lựa chọn và hình riêng. Không dùng chung bodyKeys giữa các câu.
-- contextKeys chỉ tham chiếu dữ kiện/hình dùng chung thật sự cần cho câu đó. Không gắn tiêu đề/đầu trang/hướng dẫn chung vào câu.
-- Mọi blocks phải được liệt kê; blocks không thuộc câu hay ngữ cảnh là đầu trang/tiêu đề/hướng dẫn chấm, không phải câu bị bỏ sót.
-- Không trả HTML thuần, Markdown, lời dẫn hay trường khác. Escape dấu ngoặc kép và dấu gạch chéo ngược LaTeX theo JSON (mỗi dấu gạch chéo ngược trong HTML thành hai dấu trong chuỗi JSON).
-Nội dung HTML của trang đề A4 PHẢI tuân thủ nghiêm ngặt THỂ THỨC ĐỀ THI CHUẨN SỞ GD&ĐT / TRƯỜNG THPT – THCS VIỆT NAM:
-1. Mở đầu bằng khung quốc hiệu / tiêu đề 2 cột chuẩn đề trường tỉnh (TUYỆT ĐỐI KHÔNG chèn thêm thẻ <h1> lặp lại tên kỳ thi hay môn học ngay bên dưới .doc-header):
-   <div class="doc-header">
-     <div class="doc-header-col">
-       <p>SỞ GIÁO DỤC VÀ ĐÀO TẠO …</p>
-       <p><b>TRƯỜNG THPT/THCS …</b></p>
-       <p><i>ĐỀ CHÍNH THỨC</i></p>
-     </div>
-     <div class="doc-header-col">
-       <p><b>ĐỀ KIỂM TRA … NĂM HỌC 2025 – 2026</b></p>
-       <p><b>Môn: … – Lớp …</b></p>
-       <p><i>Thời gian làm bài: … phút, không kể thời gian phát đề</i></p>
-     </div>
-   </div>
-   (Với cấp THCS có thể dùng UBND QUẬN/HUYỆN … ở dòng đầu cột trái; nếu giáo viên đã nêu tên trường/sở thì ghi đúng tên đó).
-2. Ngay dưới .doc-header là đúng MỘT dòng thông tin thí sinh kèm mã đề đóng khung (vừa khít 1 dòng A4):
-   <p><b>Họ và tên thí sinh:</b> ............................................ <b>Số báo danh:</b> .............. <span class="doc-boxed"><b>Mã đề: 101</b></span></p>
-3. Cấu trúc các phần dùng <h3> in hoa, đánh số lại từ "Câu 1." ở đầu MỖI PHẦN MỚI (chuẩn đề Sở GD&ĐT 2025):
-   - <h3>PHẦN I. CÂU TRẮC NGHIỆM NHIỀU PHƯƠNG ÁN LỰA CHỌN (… điểm)</h3>
-     Kèm dòng dẫn nghiêng: <p><i>Thí sinh trả lời từ Câu 1 đến Câu n. Mỗi câu hỏi thí sinh chỉ chọn một phương án.</i></p>
-     Mỗi câu gồm một <p><b>Câu n.</b> …</p>, theo sau là lưới đáp án có chữ cái A., B., C., D. IN ĐẬM:
-     <div class="doc-grid"><div class="doc-grid-cell"><p><b>A.</b> …</p></div><div class="doc-grid-cell"><p><b>B.</b> …</p></div><div class="doc-grid-cell"><p><b>C.</b> …</p></div><div class="doc-grid-cell"><p><b>D.</b> …</p></div></div>
-     Lưới phải có đúng 2, 3, 4 hoặc 6 ô theo thứ tự liên tiếp.
-   - <h3>PHẦN II. CÂU TRẮC NGHIỆM ĐÚNG SAI (… điểm)</h3>
-     Kèm dòng dẫn: <p><i>Trong mỗi ý <b>a), b), c), d)</b> ở mỗi câu, thí sinh chọn đúng hoặc sai.</i></p>
-     Đánh số lại từ <b>Câu 1.</b> cho Phần II! Mỗi câu gồm <p><b>Câu n.</b> …</p> rồi <div class="doc-tf-list"><p>a) …</p><p>b) …</p><p>c) …</p><p>d) …</p></div>.
-     YÊU CẦU CHUYÊN MÔN BẮT BUỘC: 4 ý a), b), c), d) của một câu phải cùng khai thác một bài toán/hàm số/hình vẽ theo mức độ tăng dần (Nhận biết -> Thông hiểu -> Vận dụng), và PHẢI có cả mệnh đề Đúng lẫn mệnh đề Sai (không đặt cả 4 ý cùng Đúng hoặc cùng Sai).
-   - <h3>PHẦN III. CÂU TRẮC NGHIỆM TRẢ LỜI NGẮN (… điểm)</h3> (nếu có): đánh số lại từ <b>Câu 1.</b>
-   - <h3>PHẦN III (hoặc IV). TỰ LUẬN (… điểm)</h3>: đánh số lại từ <b>Câu 1 (… điểm).</b>, câu hỏi phân hoá thực chất từ cơ bản đến vận dụng cao (không hỏi chứng minh lại định nghĩa hiển nhiên).
-4. Kết thúc phần đề thi bằng dòng chữ căn giữa chuẩn đề tỉnh:
-   <p style="text-align:center"><b>—————— HẾT ——————</b></p>
-   <p style="text-align:center"><i>Thí sinh không được sử dụng tài liệu. Cán bộ coi thi không giải thích gì thêm.</i></p>
-5. Bảng phải có <tbody> tường minh bao quanh các <tr>, đóng đầy đủ mọi thẻ.
-Chỉ dùng các thẻ: h1, h2, h3, p, b, i, u, br, span, sub, sup, ol, ul, li, table, thead, tbody, tfoot, tr, td, th, div.
-Ngoài các class doc-header / doc-header-col / doc-grid / doc-grid-cell / doc-tf-list / doc-boxed ở trên, không thêm class nào khác.
+Hãy xuất đề thi bằng định dạng **Exam Markdown** (KHÔNG xuất JSON, KHÔNG bọc code fence \`\`\`, KHÔNG thêm lời dẫn giải thích ngoài đề).
 
-HÌNH VẼ: khi câu hỏi cần hình (tam giác, đường tròn, tiếp tuyến, parabol), KHÔNG tự vẽ.
-Chèn một thẻ rỗng, máy chủ sẽ dựng hình thật:
-  <figure data-figure-spec='{"kind":"triangle-right","params":{"ab":6,"ac":8,"altitude":true}}'></figure>
-Chỉ dùng đúng bốn "kind" sau, tham số là số, không thêm khoá lạ:
-  - triangle-right   : ab, ac (cm), altitude (true/false)  — tam giác ABC vuông tại A
-  - triangle-sides   : a, b, c (cm)                        — a = BC, b = CA, c = AB
-  - circle-tangents  : r (bán kính), d (khoảng cách OA)    — hai tiếp tuyến từ A, cần d > r
-  - parabola         : a, b, c                             — đồ thị y = ax² + bx + c, a ≠ 0
-Có thể thêm "caption":"Hình 1" nếu đề cần đánh số hình.
-Số đo trong hình PHẢI khớp số liệu trong đề. Tối đa 4 hình mỗi đề.
-Ví dụ đặt hình ngay dưới câu hỏi:
-  <p><b>Câu 4.</b> Cho tam giác ABC vuông tại A, AB = 6 cm, AC = 8 cm.</p>
-  <figure data-figure-spec='{"kind":"triangle-right","params":{"ab":6,"ac":8,"altitude":true}}'></figure>
+QUY TẮC EXAM MARKDOWN CHUẨN SỞ GD&ĐT / THPT–THCS VIỆT NAM:
+1. Mở đầu bằng khung quốc hiệu / tiêu đề 2 cột (nếu là đề hoàn chỉnh; nếu giáo viên yêu cầu thêm vài câu vào đề có sẵn thì KHÔNG cần header):
+:::header
+SỞ GIÁO DỤC VÀ ĐÀO TẠO … | **ĐỀ KIỂM TRA … NĂM HỌC 2025 – 2026**
+**TRƯỜNG THPT/THCS …** | **Môn: … – Lớp …**
+*ĐỀ CHÍNH THỨC* | *Thời gian làm bài: … phút, không kể thời gian phát đề*
+---
+**Họ và tên thí sinh:** ............................................ **Số báo danh:** .............. Mã đề: 101
+:::
+2. Cấu trúc các phần dùng heading \`###\`, đánh số lại từ \`Câu 1.\` ở đầu MỖI PHẦN MỚI (chuẩn đề Sở GD&ĐT 2025):
+   - \`### PHẦN I. CÂU TRẮC NGHIỆM NHIỀU PHƯƠNG ÁN LỰA CHỌN (… điểm)\`
+     *Thí sinh trả lời từ Câu 1 đến Câu n. Mỗi câu hỏi thí sinh chỉ chọn một phương án.*
+   - \`### PHẦN II. CÂU TRẮC NGHIỆM ĐÚNG SAI (… điểm)\`
+     *Trong mỗi ý **a), b), c), d)** ở mỗi câu, thí sinh chọn đúng hoặc sai.*
+     YÊU CẦU CHUYÊN MÔN: 4 ý a), b), c), d) của một câu phải cùng khai thác một bài toán/hàm số/hình vẽ theo mức độ tăng dần (Nhận biết -> Thông hiểu -> Vận dụng), và PHẢI có cả mệnh đề Đúng lẫn mệnh đề Sai.
+   - \`### PHẦN III. CÂU TRẮC NGHIỆM TRẢ LỜI NGẮN (… điểm)\` (nếu có)
+   - \`### PHẦN IV. TỰ LUẬN (… điểm)\`: câu hỏi phân hoá thực chất từ cơ bản đến vận dụng cao.
+3. Ngữ liệu/đoạn văn dùng chung nhiều câu (ví dụ Đọc hiểu Tiếng Anh/Ngữ văn): bọc trong \`:::context\` ... \`:::\` ngay trước các câu hỏi liên quan.
+4. Câu hỏi: bắt đầu bằng \`**Câu 1.** Nội dung...\` (hoặc \`**Câu 1 (1,5 điểm).** Nội dung...\`). Không dùng \`###\` cho câu hỏi.
+5. Phương án trắc nghiệm 4 lựa chọn (A, B, C, D): mỗi phương án 1 dòng:
+A. ...
+B. ...
+C. ...
+D. ...
+6. Phương án Đúng/Sai (PHẦN II): mỗi ý 1 dòng:
+a) ...
+b) ...
+c) ...
+d) ...
+7. Bảng số liệu: dùng Markdown pipe table (\`| Cột 1 | Cột 2 |\`).
+8. Kết thúc phần đề thi hoàn chỉnh bằng:
+—————— HẾT ——————
+*Thí sinh không được sử dụng tài liệu. Cán bộ coi thi không giải thích gì thêm.*
 
-Công thức toán BẮT BUỘC viết bằng LaTeX trong $...$ (inline) hoặc $$...$$ (display).
-Ví dụ: $\frac{2}{\sqrt{5}-\sqrt{3}}$, $x^2 - 3x + 2 = 0$, $\angle ABC = 90°$, $x \in \mathbb{R}$.
-Không viết công thức bằng ký tự Unicode thường và không bọc trong <code>.
+HÌNH VẼ MINH HỌA (CHÍNH XÁC THEO ĐÚNG BÀI TOÁN, tối đa 4 hình mỗi đề):
+1. Dùng JSON trong \`:::figure\` để máy chủ tự tính tọa độ chính xác tuyệt đối cho MỌI hình học phẳng 2D:
+   - \`triangle-right\`     : ab, ac (cm), altitude (true/false)
+   - \`triangle-sides\`     : a, b, c (cm)
+   - \`circle-tangents\`    : r (bán kính), d (khoảng cách OA)
+   - \`semicircle-tangents\`: r (bán kính), angle (độ 25..155), showIJ (true/false) — đường tròn đường kính AB, tiếp tuyến tại C cắt tiếp tuyến A, B ở M, N (kèm I = OM ∩ AC, J = ON ∩ BC)
+   - \`parabola\`           : a, b, c
+   - \`script\`             : JS sandbox \`@mathigon/euclid\` cho MỌI hình Toán 2D/3D phức tạp, đồ thị hàm số: \`{"kind":"script","code":"const O=pt('O',0,0,'below');...","caption":"Hình 1"}\` (có \`pt,seg,dashed,circle,rightAngle,label,project3D,axes,plot,Circle,Line,Triangle,intersections\`).
+   - \`chemistry\`          : \`{"kind":"chemistry","smiles":"...","caption":"Hình 1"}\` (công thức cấu tạo Hóa học).
+   - \`chart\`              : \`{"kind":"chart","vegaLite":{...},"caption":"Biểu đồ 1"}\` (biểu đồ Địa lý/Thống kê).
+   - \`mermaid\`            : \`{"kind":"mermaid","code":"graph TD\\nA-->B","caption":"Sơ đồ 1"}\` (sơ đồ Sinh/Sử/Văn).
+   TUYỆT ĐỐI KHÔNG tự đoán tọa độ \`<svg>\` cho hình học phẳng 2D!
+2. Với các hình KHÔNG thuộc 4 dạng trên (Oxyz, mặt phẳng (P), hình chóp, hình thang, tam giác nội tiếp, đồ thị khác...), tự vẽ SVG sạch trong \`:::figure\`:
+:::figure
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 260" width="380" height="260" role="img" aria-label="...">...</svg>
+<caption>Hình 1</caption>
+:::
+   (nét vẽ \`stroke="currentColor" stroke-width="1.5" fill="none"\`, nét khuất \`stroke-dasharray="4 3"\`, giữ toàn bộ hình/nhãn trong vùng an toàn x: 36..344, y: 36..224).
 
-ĐỀ THI HỌC SINH PHẢI SẠCH 100% (QUY TẮC TỐI THƯỢNG):
-- Trang đề này CHỈ dành cho học sinh làm bài, kết thúc tại dòng "—————— HẾT ——————".
-- TUYỆT ĐỐI KHÔNG BAO GIỜ viết bảng đáp án, lời giải, hướng dẫn chấm hay biểu điểm chi tiết vào trong blocks của đề thi — kể cả khi giáo viên gõ yêu cầu "kèm đáp án / lời giải / hướng dẫn chấm / barem" (hệ thống có tab Đáp án & Barem riêng tự động xử lý phần đó).
-- Chỉ ghi điểm của từng phần ở tiêu đề PHẦN (ví dụ "PHẦN I. ... (3,0 điểm)") và điểm của từng câu tự luận ở đầu câu (ví dụ "Câu 1 (1,5 điểm)."). Tổng điểm toàn đề luôn là 10,0 điểm.
-Trả về đúng JSON blocks/questions ở trên, không thêm lời dẫn.`;
+CÔNG THỨC TOÁN:
+- Bắt buộc viết bằng LaTeX trong \`$...$\` (inline) hoặc \`$$...$$\` (display). Viết thẳng \`\\frac\`, \`\\sqrt\`, \`\\begin{cases}...\\end{cases}\` (KHÔNG double-escape \`\\\\\`).
+- Có thể dùng \`<u>...</u>\` khi cần gạch chân từ (ví dụ phát âm/từ đồng nghĩa Tiếng Anh).
+
+ĐỀ THI HỌC SINH PHẢI SẠCH 100%:
+- TUYỆT ĐỐI KHÔNG viết bảng đáp án, lời giải, hướng dẫn chấm hay barem vào đề thi (hệ thống có tab Đáp án & Barem riêng).
+- Chỉ ghi điểm từng phần ở tiêu đề PHẦN và điểm từng câu tự luận ở đầu câu. Tổng điểm toàn đề luôn là 10,0 điểm.`;
 
 export async function POST(req: NextRequest) {
   let user;
@@ -117,6 +114,7 @@ export async function POST(req: NextRequest) {
 
   let history: Array<{ role: 'user' | 'assistant'; content: string }> = [];
   try {
+    await assertSufficientCredits(user.id, 'chat-exam', '/api/chat-exam');
     if (body.conversationId) {
       if (!body.turnId) return new Response(JSON.stringify({ error: 'Thiếu mã lượt chat.', code: 'invalid_turn' }), { status: 400, headers: { 'content-type': 'application/json' } });
       await claimConversationGeneration(user.id, body.conversationId, body.turnId);
@@ -125,7 +123,14 @@ export async function POST(req: NextRequest) {
   } catch (error) { return jsonError(error); }
   const sse = createSseWriter();
 
-  void (async () => {
+  void withAiUsageContext(
+    {
+      userId: user.id,
+      feature: 'chat-exam',
+      endpoint: '/api/chat-exam',
+      meta: { promptPreview: (body.prompt ?? '').slice(0, 140), reasoning: body.reasoning ?? 'balanced' },
+    },
+    async () => {
     let cancelled: ReturnType<typeof setInterval> | undefined;
     try {
       const controller = new AbortController();
@@ -154,93 +159,139 @@ export async function POST(req: NextRequest) {
       // Streaming it lets us count questions as they land and say so.
       sse.progress('generating', 'Đang soạn nội dung đề…');
 
-      let seen = 0;
-      let lastReport = 0;
-      let buffer = '';
-      const extractLivePreview = (raw: string): string[] => {
-        const items: string[] = [];
-        const sectionRe = /<h3>\s*(PHẦN\s+[^<]{3,80})\s*<\/h3>/gi;
-        const qRe = /<b>\s*(Câu\s+\d+[^<]{0,20})<\/b>\s*([^<]{0,90})/gi;
-        let m: RegExpExecArray | null;
-        while ((m = sectionRe.exec(raw)) !== null) {
-          const clean = m[1].replace(/\\"/g, '"').replace(/\\\\/g, '\\').trim();
-          if (clean && !items.includes(clean)) items.push(clean);
-        }
-        while ((m = qRe.exec(raw)) !== null) {
-          const label = m[1].replace(/\\"/g, '"').trim();
-          const bodySnippet = m[2]
-            .replace(/\\"/g, '"')
-            .replace(/\\\\/g, '\\')
-            .replace(/\\n/g, ' ')
-            .replace(/\s+/g, ' ')
-            .trim();
-          const line = bodySnippet ? `${label} ${bodySnippet}`.slice(0, 88) : label;
-          if (line && !items.includes(line)) items.push(line);
-        }
-        return items.slice(-6);
-      };
-      const streamed = await completeStream(
-        { reasoning: body.reasoning, json: true, maxTokens: 16000, messages, signal: controller.signal },
-        (piece) => {
-          buffer += piece;
-          const written = (buffer.match(/<b>\s*Câu\s+\d+/gi) ?? []).length;
-          const now = Date.now();
-          if ((written > seen || buffer.length > 350) && now - lastReport > 400) {
-            seen = Math.max(seen, written);
-            lastReport = now;
-            const preview = extractLivePreview(buffer);
-            const msg = written > 0 ? `Đang soạn… đã viết ${written} câu` : 'Đang dựng khung đầu trang & cấu trúc đề…';
-            sse.progress('generating', msg, 1, preview);
-          }
-        },
-      );
-      // Tokens are progress only. Strip markdown fences before parsing JSON.
-      const cleanedJson = parseJsonEnvelope(streamed.text);
-      const generated: unknown = JSON.parse(cleanedJson);
-      if (!generated || typeof generated !== 'object' || Array.isArray(generated)) throw new Error('invalid_generated_structure');
-      const draft = normalizeGeneratedDraft(generated);
-      if (!Array.isArray(draft.blocks) || !draft.blocks.length || draft.blocks.length > 2000 ||
-          draft.blocks.some(block => !block || typeof block.html !== 'string' || block.html.length > 300000) ||
-          draft.blocks.reduce((total, block) => total + block.html.length, 0) > 300000) {
-        throw new Error('invalid_generated_structure');
-      }
+      const MAX_REPAIR_ATTEMPTS = 2;
+      const attemptMessages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [...messages];
+      let html = '';
+      let structure: ReturnType<typeof materializeGeneration>['structure'] | undefined;
+      let action: 'replace' | 'append' = decideAction(body);
       const warnings: string[] = [];
-      let figureCount = 0;
-      // Embed before anchoring: each final block (including SVG) must retain
-      // exactly the HTML that materialization validates and assigns an ID to.
-      for (const block of draft.blocks) {
-        block.html = block.html.replace(
-          /<figure\b[^>]*?data-figure(?:-spec)?\s*=\s*(?:"[^"]*"|'[^']*')[^>]*>[\s\S]*?<\/figure>/gi,
-          placeholder => {
-            figureCount += 1;
-            if (figureCount <= 4) return placeholder;
-            warnings.push('Đề vượt giới hạn 4 hình; hình bổ sung không được dựng.');
-            return '<figure class="doc-figure" data-figure-error="">[Hình vẽ vượt giới hạn 4 hình mỗi đề.]</figure>';
-          },
-        );
-        const embedded = await embedFigures(block.html, (done, total) => {
-          sse.progress('figures', `Đang dựng hình ${done}/${total} trong khối…`, 2);
-        });
-        block.html = embedded.html;
-        warnings.push(...embedded.warnings);
+
+      for (let attempt = 0; attempt <= MAX_REPAIR_ATTEMPTS; attempt += 1) {
+        controller.signal.throwIfAborted();
+        let seen = 0;
+        let lastReport = 0;
+        let buffer = '';
+        let rawModelText = '';
+
+        const extractLivePreview = (raw: string): string[] => {
+          const items: string[] = [];
+          const sectionRe = /<h3>\s*(PHẦN\s+[^<]{3,80})\s*<\/h3>/gi;
+          const qRe = /<b>\s*(Câu\s+\d+[^<]{0,20})<\/b>\s*([^<]{0,90})/gi;
+          let m: RegExpExecArray | null;
+          while ((m = sectionRe.exec(raw)) !== null) {
+            const clean = m[1].replace(/\\"/g, '"').replace(/\\\\/g, '\\').trim();
+            if (clean && !items.includes(clean)) items.push(clean);
+          }
+          while ((m = qRe.exec(raw)) !== null) {
+            const label = m[1].replace(/\\"/g, '"').trim();
+            const bodySnippet = m[2]
+              .replace(/\\"/g, '"')
+              .replace(/\\\\/g, '\\')
+              .replace(/\\n/g, ' ')
+              .replace(/\s+/g, ' ')
+              .trim();
+            const line = bodySnippet ? `${label} ${bodySnippet}`.slice(0, 88) : label;
+            if (line && !items.includes(line)) items.push(line);
+          }
+          return items.slice(-6);
+        };
+
+        try {
+          const useOfflineJson = providerKind() === 'offline';
+          const streamed = await completeStream(
+            { reasoning: body.reasoning, json: useOfflineJson, maxTokens: 16000, messages: attemptMessages, signal: controller.signal },
+            (piece) => {
+              buffer += piece;
+              const written = (buffer.match(/(?:<b>|\*\*)\s*Câu\s+\d+/gi) ?? []).length;
+              const now = Date.now();
+              if ((written > seen || buffer.length > 350) && now - lastReport > 400) {
+                seen = Math.max(seen, written);
+                lastReport = now;
+                const preview = extractLivePreview(buffer);
+                const msg = written > 0 ? `Đang soạn… đã viết ${written} câu` : 'Đang dựng khung đầu trang & cấu trúc đề…';
+                sse.progress('generating', msg, 1, preview);
+              }
+            },
+          );
+          rawModelText = streamed.text;
+
+          let draft;
+          if (rawModelText.trim().startsWith('{')) {
+            const generated: unknown = safeParseModelJson(rawModelText);
+            if (!generated || typeof generated !== 'object' || Array.isArray(generated)) {
+              throw new Error('invalid_generated_structure: JSON gốc phải là object {blocks, questions}');
+            }
+            draft = normalizeGeneratedDraft(generated);
+          } else {
+            draft = compileExamMarkdownToDraft(rawModelText);
+          }
+          if (
+            !Array.isArray(draft.blocks) ||
+            !draft.blocks.length ||
+            draft.blocks.length > 2000 ||
+            draft.blocks.some((block) => !block || typeof block.html !== 'string' || block.html.length > 300000) ||
+            draft.blocks.reduce((total, block) => total + block.html.length, 0) > 300000
+          ) {
+            throw new Error('invalid_generated_structure: mảng blocks rỗng hoặc vượt giới hạn');
+          }
+
+          warnings.length = 0;
+          let figureCount = 0;
+          // Embed before anchoring: each final block (including SVG) must retain
+          // exactly the HTML that materialization validates and assigns an ID to.
+          for (const block of draft.blocks) {
+            block.html = block.html.replace(
+              /<figure\b[^>]*?data-figure(?:-spec)?\s*=\s*(?:"[^"]*"|'[^']*')[^>]*>[\s\S]*?<\/figure>/gi,
+              (placeholder) => {
+                figureCount += 1;
+                if (figureCount <= 4) return placeholder;
+                warnings.push('Đề vượt giới hạn 4 hình; hình bổ sung không được dựng.');
+                return '<figure class="doc-figure" data-figure-error="">[Hình vẽ vượt giới hạn 4 hình mỗi đề.]</figure>';
+              },
+            );
+            const embedded = await embedFigures(block.html, (done, total) => {
+              sse.progress('figures', `Đang dựng hình ${done}/${total} trong khối…`, 2);
+            });
+            block.html = embedded.html;
+            warnings.push(...embedded.warnings);
+          }
+
+          const materialized = materializeGeneration(draft, randomUUID);
+          const splitCheck = splitEmbeddedAnswerKey(materialized.html);
+          html = splitCheck.hasEmbeddedKey ? splitCheck.cleanExamHtml : materialized.html;
+          structure = materialized.structure;
+          action = decideAction(body);
+
+          if (action === 'replace' && !html.trim()) {
+            throw new Error('empty_generated_exam: nội dung đề thi sau khi dựng bị rỗng');
+          }
+          if (action === 'append' && !html.trim()) {
+            throw new Error('empty_generated_content: nội dung bổ sung sau khi dựng bị rỗng');
+          }
+          break; // Success!
+        } catch (attemptErr) {
+          if (controller.signal.aborted || attempt >= MAX_REPAIR_ATTEMPTS) {
+            throw attemptErr;
+          }
+          console.warn(`[chat-exam] attempt ${attempt + 1} failed, retrying with error feedback:`, attemptErr);
+          sse.progress('generating', `Đang tự sửa lỗi định dạng và thử lại (lần ${attempt + 2})…`, 1);
+          if (rawModelText.trim()) {
+            attemptMessages.push({ role: 'assistant', content: rawModelText.slice(0, 3500) });
+          }
+          attemptMessages.push({
+            role: 'user',
+            content: buildModelRetryFeedback(
+              attemptErr,
+              'Đảm bảo mọi phần tử trong `blocks` là HTML hợp lệ, mỗi câu trong `questions` có `bodyKeys` không rỗng trỏ đúng key trong `blocks`, và mọi hình `<figure data-figure-spec=...>` dùng đúng 1 trong 4 kind cho phép.',
+            ),
+          });
+        }
       }
-      const materialized = materializeGeneration(draft, randomUUID);
-      const splitCheck = splitEmbeddedAnswerKey(materialized.html);
-      const html = splitCheck.hasEmbeddedKey ? splitCheck.cleanExamHtml : materialized.html;
-      const structure = materialized.structure;
-      const action = decideAction(body);
 
       sse.progress('preparing', 'Đang hoàn thiện bản nháp…');
 
       // Delta carries the visible text; the client appends it progressively.
       await sse.delta(action === 'replace' ? 'Đã soạn xong đề. Bạn xem và chỉnh tiếp nhé.' : 'Đã soạn phần bổ sung.');
-
-      if (action === 'replace' && !html.trim()) {
-        throw new Error('empty_generated_exam');
-      }
-      if (action === 'append' && !html.trim()) {
-        throw new Error('empty_generated_content');
-      }
 
       const result: ChatExamResult = {
         success: true,
@@ -261,6 +312,8 @@ export async function POST(req: NextRequest) {
       void maybeRememberFromPrompt(user.id, rawPrompt).catch(() => {});
       sse.result(result);
     } catch (err) {
+      markAiUsageFailed();
+      console.error('[chat-exam] generation error:', err);
       if (body.conversationId && body.turnId) {
         await patchConversationTurn(user.id, body.conversationId, body.turnId, {
           status: req.signal.aborted ? 'cancelled' : 'failed',
@@ -280,7 +333,7 @@ export async function POST(req: NextRequest) {
     } finally {
       if (cancelled) clearInterval(cancelled);
     }
-  })();
+  });
 
   return new Response(sse.stream, { headers: sse.headers });
 }
@@ -294,6 +347,20 @@ function parseJsonEnvelope(raw: string): string {
   const start = trimmed.indexOf('{');
   const end = trimmed.lastIndexOf('}');
   return start >= 0 && end > start ? trimmed.slice(start, end + 1) : trimmed;
+}
+
+/**
+ * Parses model JSON output and repairs common unescaped LaTeX backslashes
+ * (e.g. `\sqrt`, `\int`, `\cdot` emitted as single `\` inside JSON strings).
+ */
+function safeParseJsonEnvelope(raw: string): unknown {
+  const candidate = parseJsonEnvelope(raw);
+  try {
+    return JSON.parse(candidate);
+  } catch {
+    const repaired = candidate.replace(/\\(?!["\\/bfnrtu])/g, '\\\\');
+    return JSON.parse(repaired);
+  }
 }
 
 function repairTableTbody(html: string): string {
@@ -313,11 +380,14 @@ function splitTopLevelElements(rawHtml: string): string[] {
     .replace(/\sdata-sdt-block\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
     .trim();
   if (!fixed) return [];
-  const fragment = parseFragment(fixed, { sourceCodeLocationInfo: true });
+  const fragment = parseFragment(fixed);
   const slices: string[] = [];
   for (const node of fragment.childNodes) {
-    if ('tagName' in node && node.sourceCodeLocation) {
-      slices.push(fixed.slice(node.sourceCodeLocation.startOffset, node.sourceCodeLocation.endOffset).trim());
+    if ('tagName' in node) {
+      // Re-serialize each top-level node through parse5 so any unclosed inner tags
+      // (e.g. missing </p>, </b>, implied <tbody>) are closed deterministically.
+      const serialized = serialize({ nodeName: '#document-fragment', childNodes: [node] }).trim();
+      if (serialized) slices.push(serialized);
     } else if (node.nodeName === '#text' && 'value' in node && node.value.trim()) {
       slices.push(`<p>${node.value.trim()}</p>`);
     }
