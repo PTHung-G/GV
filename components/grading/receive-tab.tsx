@@ -413,7 +413,7 @@ export function ReceiveTab({
                     ) : null}
                   </span>
                 ) : null}
-                {roster.length > 0 && submission.identityStatus !== 'verified' ? (
+                {roster.length > 0 ? (
                   <select
                     aria-label={`Gán học sinh cho ${submission.label || 'bài'}`}
                     value={submission.studentId ?? ''}
@@ -558,6 +558,36 @@ export function ReceiveTab({
           title={inspect.title}
           onClose={() => setInspect(null)}
         />
+      ) : inspect ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={inspect.title}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setInspect(null);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') setInspect(null);
+          }}
+        >
+          <div className="flex max-h-[90vh] max-w-4xl flex-col overflow-hidden rounded-lg border border-line bg-surface shadow-xl">
+            <div className="flex items-center justify-between border-b border-line px-4 py-2.5">
+              <p className="text-[13.5px] font-semibold text-ink">{inspect.title}</p>
+              <button
+                type="button"
+                onClick={() => setInspect(null)}
+                className="rounded-sm bg-surface-2 px-2.5 py-1 text-[12px] font-medium text-ink hover:bg-surface-3"
+              >
+                Đóng
+              </button>
+            </div>
+            <div className="min-h-0 flex-1 overflow-auto bg-surface-2 p-4">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={inspect.url} alt={inspect.title} className="mx-auto max-h-[75vh] rounded-sm border border-line bg-surface" />
+            </div>
+          </div>
+        </div>
       ) : null}
     </div>
   );

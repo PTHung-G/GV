@@ -277,7 +277,7 @@ export function GradingWorkspace({ sessionId }: { sessionId: string }) {
       />
 
       <nav
-        className="scrollbar-none flex h-11 shrink-0 items-center gap-1 overflow-x-auto border-b border-line bg-surface px-3"
+        className="scrollbar-none flex min-h-11 shrink-0 flex-wrap items-center gap-1 border-b border-line bg-surface px-3 py-1.5"
         aria-label="Các phần của đợt chấm"
       >
         {tabs.map((entry) => (
@@ -288,7 +288,7 @@ export function GradingWorkspace({ sessionId }: { sessionId: string }) {
             onClick={() => selectTab(entry.id)}
             aria-current={tab === entry.id ? 'page' : undefined}
             className={cn(
-              'flex h-7.5 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-[12.5px] whitespace-nowrap transition-colors',
+              'flex h-7.5 shrink-0 items-center gap-1 rounded-md px-2 text-[12px] whitespace-nowrap transition-colors',
               tab === entry.id
                 ? 'bg-accent-soft font-semibold text-accent'
                 : 'font-medium text-ink-2 hover:bg-surface-2 hover:text-ink',
@@ -373,8 +373,10 @@ export function GradingWorkspace({ sessionId }: { sessionId: string }) {
             </div>
           </div>
         ) : progress.submissions > 0 &&
+          progress.confirmed === progress.submissions &&
           progress.needsReview === 0 &&
           progress.processing === 0 &&
+          (progress.failed ?? 0) === 0 &&
           session.status === 'active' &&
           tab !== 'scores' ? (
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-ok/30 bg-ok-soft px-3.5 py-2 text-[12.5px] text-ink">

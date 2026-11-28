@@ -99,6 +99,15 @@ export function EssayTab({
     setRotations((prev) => ({ ...prev, [pageId]: ((prev[pageId] ?? 0) + 90) % 360 }));
   };
 
+  useEffect(() => {
+    if (!lightbox) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLightbox(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [lightbox]);
+
   const essayQuestions = session.rubric.questions.filter((question) => question.type === 'essay');
 
   const load = useCallback(async () => {
@@ -252,7 +261,7 @@ export function EssayTab({
       </div>
 
       {view === 'paper' && active ? (
-        <div className="mt-3 grid gap-4 lg:grid-cols-[320px_1fr]">
+        <div className="mt-3 grid gap-4 xl:grid-cols-[290px_minmax(0,1fr)]">
           <div>
             <div className="max-h-[520px] space-y-2.5 overflow-y-auto rounded-lg border border-line bg-surface-2 p-2">
               {active.pages.length === 0 ? (
@@ -312,14 +321,23 @@ export function EssayTab({
             </div>
 
             <div className="mt-2.5 space-y-1.5">
+              {error ? (
+                <div
+                  role="alert"
+                  className="flex items-start gap-1.5 rounded-md border border-danger/35 bg-danger-soft px-2.5 py-2 text-[12px] text-danger"
+                >
+                  <AlertCircle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+                  <span>{error}</span>
+                </div>
+              ) : null}
               <Button
-                variant="blue"
+                variant={active.status === 'confirmed' ? 'outline' : 'blue'}
                 className="w-full"
                 onClick={() => void confirm(active.id, false)}
-                disabled={saving === active.id}
+                disabled={saving === active.id || active.status === 'confirmed'}
               >
                 {saving === active.id ? <Loader2 className="size-4 animate-spin" /> : <Check className="size-4" />}
-                Xác nhận bài này
+                {active.status === 'confirmed' ? 'Đã xác nhận bài này' : 'Xác nhận bài này'}
               </Button>
 
               {submissions.length > 1 ? (
@@ -398,8 +416,8 @@ export function EssayTab({
 
                       return (
                         <div key={step.key} className="rounded-md border border-surface-3 bg-surface-2 p-2.5">
-                          <div className="flex flex-wrap items-start justify-between gap-2">
-                            <div className="min-w-0 flex-1">
+                          <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-start sm:justify-between">
+                            <div className="min-w-[180px] flex-1">
                               <p className="text-[13px] font-medium text-ink">
                                 <MathInline text={step.text} />
                               </p>
