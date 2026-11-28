@@ -78,6 +78,8 @@ export function ReleaseDialog({
   const [error, setError] = useState('');
   const [releases, setReleases] = useState<Summary[]>([]);
   const [published, setPublished] = useState<{ id: string; title: string } | null>(null);
+  const [printHtml, setPrintHtml] = useState('');
+  const [printPending, setPrintPending] = useState(false);
   const [artifact, setArtifact] = useState<'exam' | 'key' | 'sheet'>('exam');
   const [ready, setReady] = useState(false);
   const [rubricOpen, setRubricOpen] = useState(false);
@@ -90,6 +92,32 @@ export function ReleaseDialog({
   const frame = useRef<HTMLIFrameElement>(null);
   const modal = useRef<HTMLElement>(null);
   const idempotency = useRef(crypto.randomUUID());
+
+  // Gateways/CDNs may force X-Frame-Options on frame-navigations, so the
+  // published preview is fetched with the session and rendered via srcDoc —
+  // the same sandboxed preview contract as the pre-release view.
+  useEffect(() => {
+    if (!published) {
+      setPrintHtml('');
+      return;
+    }
+    let cancelled = false;
+    setPrintPending(true);
+    void (async () => {
+      try {
+        const res = await fetch(basePath(`/api/exam-releases/${published.id}/print?kind=${artifact}`));
+        const html = res.ok ? await res.text() : '';
+        if (!cancelled) setPrintHtml(html);
+      } catch {
+        if (!cancelled) setPrintHtml('');
+      } finally {
+        if (!cancelled) setPrintPending(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [published, artifact]);
 
   const status = editedQuestions ? 'current' : exportKeyStatus(snapshot);
   const effectiveHash = editedQuestions
@@ -473,14 +501,22 @@ export function ReleaseDialog({
                 ))}
               </div>
 
-              <iframe
-                ref={frame}
-                title="Bộ in đã chốt"
-                sandbox="allow-same-origin allow-modals"
-                src={basePath(`/api/exam-releases/${published.id}/print?kind=${artifact}`)}
-                onLoad={() => setReady(true)}
-                className="min-h-0 flex-1 w-full rounded-md border border-line bg-surface"
-              />
+              {printPending ? (
+                <div className="grid min-h-0 flex-1 place-items-center text-[13px] text-ink-3">
+                  <span className="inline-flex items-center gap-2">
+                    <Loader2 className="size-4 animate-spin text-accent" /> Đang dựng bản in…
+                  </span>
+                </div>
+              ) : (
+                <iframe
+                  ref={frame}
+                  title="Bộ in đã chốt"
+                  sandbox="allow-same-origin allow-modals"
+                  srcDoc={printHtml}
+                  onLoad={() => setReady(true)}
+                  className="min-h-0 flex-1 w-full rounded-md border border-line bg-surface"
+                />
+              )}
             </div>
           ) : (
             <div className="flex flex-col gap-4 lg:grid lg:min-h-0 lg:flex-1 lg:grid-cols-[356px_minmax(0,1fr)]">
