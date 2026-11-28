@@ -79,9 +79,13 @@ export async function plan(
   }
 
   const compactedExam = body.exam?.content ? stripTags(compactHtmlForAi(body.exam.content)).slice(0, 6000) : '';
+  const notesBlock = Array.isArray(body.contextNotes) && body.contextNotes.length
+    ? body.contextNotes.map((n) => stripTags(n).slice(0, 4000)).join('\n\n')
+    : '';
   const context = [
     compactedExam ? `Đề đang mở:\n${compactedExam}` : '',
     body.selection?.trim() ? `Đoạn đang chọn:\n${body.selection.slice(0, 1500)}` : '',
+    notesBlock ? `Tài liệu / ảnh đính kèm:\n${notesBlock}` : '',
   ]
     .filter(Boolean)
     .join('\n\n');

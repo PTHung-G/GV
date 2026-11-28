@@ -565,9 +565,6 @@ export function AiPanel({
         throw new Error(json.error ?? 'Không trích xuất được nội dung từ ảnh.');
       }
       setAttachedOcr({ count: valid.length, content: json.exam.content });
-      if (!input.trim()) {
-        setInput('Chuyển đề thi từ ảnh đính kèm thành bản A4 hoàn chỉnh.');
-      }
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : 'Không đọc được ảnh đề thi.');
     } finally {
@@ -597,9 +594,13 @@ export function AiPanel({
   };
 
   const send = async (text: string) => {
-    const prompt = text.trim();
+    const prompt = text.trim() || (attachedOcr ? 'Phân tích nội dung ảnh đính kèm giúp tôi.' : '');
     if (!user) {
       openDialog();
+      return;
+    }
+    if (ocrBusy) {
+      setLoadError('Đang đọc ảnh đính kèm, vui lòng đợi vài giây rồi gửi lại.');
       return;
     }
     if (!prompt || busy || loading || !conversationId || activeRef.current) return;
@@ -638,6 +639,15 @@ export function AiPanel({
       started = true;
       const history = saved.history ?? [];
 
+      const ocrSnapshot = attachedOcr;
+      const snippetSnapshot = selectedSnippet?.trim() ?? '';
+      const contextNotes = [
+        ...(aiInstructions?.trim() ? [`Quy ước cố định của đề: ${aiInstructions.trim()}`] : []),
+        ...(snippetSnapshot ? [`Đoạn câu hỏi giáo viên đang chọn:\n${snippetSnapshot}`] : []),
+        ...(ocrSnapshot ? [`Nội dung đọc từ ${ocrSnapshot.count} ảnh đính kèm:\n${ocrSnapshot.content}`] : []),
+        ...bankNotes.map((n) => `Câu/ngữ liệu từ kho (${n.label}):\n${n.content}`),
+      ];
+
       // Step 1 — Agent Router decides the right tool for this message.
       const planned = await planExam(
         {
@@ -646,6 +656,7 @@ export function AiPanel({
           turnId: botId,
           plannerHistory: history,
           exam: examContent ? { title: examTitle, content: examContent } : undefined,
+          ...(contextNotes.length ? { contextNotes } : {}),
           reasoning: REASONING[level],
         },
         controller.signal,
@@ -692,14 +703,6 @@ export function AiPanel({
         return;
       }
 
-      const ocrSnapshot = attachedOcr;
-      const snippetSnapshot = selectedSnippet?.trim() ?? '';
-      const contextNotes = [
-        ...(aiInstructions?.trim() ? [`Quy ước cố định của đề: ${aiInstructions.trim()}`] : []),
-        ...(snippetSnapshot ? [`Đoạn câu hỏi giáo viên đang chọn:\n${snippetSnapshot}`] : []),
-        ...(ocrSnapshot ? [`Nội dung đề đọc từ ${ocrSnapshot.count} ảnh đính kèm:\n${ocrSnapshot.content}`] : []),
-        ...bankNotes.map((n) => `Câu/ngữ liệu từ kho (${n.label}):\n${n.content}`),
-      ];
       setAttachedOcr(null);
       if (snippetSnapshot) onClearSelectedSnippet?.();
 
@@ -1504,7 +1507,7 @@ export function AiPanel({
               </span>
             ) : (
               <>
-                <span className="truncate font-medium text-ink">Đã đọc {attachedOcr!.count} ảnh đề đính kèm</span>
+                <span className="truncate font-medium text-ink">Đã đính kèm nội dung từ {attachedOcr!.count} ảnh</span>
                 <div className="flex shrink-0 items-center gap-1.5">
                   <button
                     type="button"

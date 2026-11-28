@@ -109,6 +109,7 @@ export type ChatExamPlanRequest = {
   message: string;
   exam?: ExamPayload;
   selection?: string;
+  contextNotes?: string[];
   requireApproval?: boolean;
   planned?: boolean;
   reasoning?: ReasoningLevel;

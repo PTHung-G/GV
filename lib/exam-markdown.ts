@@ -371,6 +371,18 @@ export function compileExamMarkdownToDraft(rawMarkdown: string): ExamDraft {
       continue;
     }
 
+    // Single-line figure fence :::figure [kind] {...} :::
+    const figInlineMatch = /^:::figure(?:\s+([a-z0-9_-]+))?\s+([\s\S]+?)\s*:::\s*$/i.exec(line);
+    if (figInlineMatch) {
+      const hintKind = figInlineMatch[1] ?? '';
+      const figHtml = compileFigureBlock([figInlineMatch[2]], hintKind);
+      if (figHtml) {
+        pushBlock(figHtml, true);
+      }
+      i += 1;
+      continue;
+    }
+
     // Figure fence :::figure [kind] ... :::
     const figStartMatch = /^:::figure(?:\s+([a-z0-9_-]+))?\s*$/i.exec(line);
     if (figStartMatch) {
