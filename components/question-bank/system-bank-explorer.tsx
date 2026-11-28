@@ -393,7 +393,7 @@ export function SystemBankExplorer() {
                 <optgroup key={grp.label} label={`${grp.label} (${grp.items.length} môn)`}>
                   {grp.items.map((s) => (
                     <option key={s.slug} value={s.slug}>
-                      {s.name} ({s.questionCount.toLocaleString('vi-VN')} câu)
+                      {s.name}
                     </option>
                   ))}
                 </optgroup>
@@ -402,8 +402,7 @@ export function SystemBankExplorer() {
           </label>
           {catalog ? (
             <span className="hidden text-xs text-ink-3 md:inline">
-              Toàn kho: <strong className="text-ink">{catalog.stats.questionCount.toLocaleString('vi-VN')}</strong> câu ·{' '}
-              <strong className="text-ink">{catalog.stats.l3NodeCount}</strong> chủ đề kiến thức · hỗ trợ đổi câu tức thì
+              {catalog.stats.subjectCount} môn học (Lớp 1–9 &amp; Đại học) · hỗ trợ đổi câu tức thì
             </span>
           ) : null}
         </div>

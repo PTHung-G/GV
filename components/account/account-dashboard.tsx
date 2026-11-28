@@ -389,14 +389,15 @@ export function AccountDashboard() {
 
                 <div className="rounded-md border border-line bg-surface-2 p-4">
                   <div className="flex items-center justify-between text-[12px] font-medium text-ink-3">
-                    <span>Tổng Token AI đã xử lý</span>
+                    <span>Tần suất dùng AI</span>
                     <Activity className="size-4 text-ink-3" />
                   </div>
                   <p className="mt-1.5 text-[26px] font-bold leading-none tabular-nums text-ink">
-                    {formatCompact(data?.stats.totalTokens ?? 0)}
+                    {(data?.stats.aiCalls ?? 0).toLocaleString('vi-VN')}
+                    <span className="ml-1 text-[13px] font-medium text-ink-3">lượt</span>
                   </p>
                   <p className="mt-3 text-[12px] text-ink-3">
-                    Quy đổi tự động theo token thực tế
+                    Tính credit theo tác vụ thực tế
                   </p>
                 </div>
 
@@ -514,7 +515,7 @@ export function AccountDashboard() {
                               <div className="flex items-center justify-between text-[13px]">
                                 <span className="font-medium text-ink">{item.label}</span>
                                 <span className="tabular-nums text-ink-3">
-                                  <strong className="text-ink">{item.credits} cr</strong> · {item.calls} lượt · {formatCompact(item.tokens)} tok
+                                  <strong className="text-ink">{item.credits} cr</strong> · {item.calls} lượt
                                 </span>
                               </div>
                               <div className="mt-1 h-1.5 w-full rounded-full bg-surface-3">
@@ -528,19 +529,33 @@ export function AccountDashboard() {
                   </div>
 
                   <div className="rounded-lg border border-line bg-surface p-5">
-                    <div className="flex items-center gap-2">
-                      <Layers className="size-4 text-accent" />
-                      <h2 className="text-[16px] font-semibold text-ink">Các gói hạn mức Credit</h2>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Layers className="size-4 text-accent" />
+                        <h2 className="text-[16px] font-semibold text-ink">Các gói hạn mức Credit</h2>
+                      </div>
+                      <span className="rounded-sm bg-warn-soft px-2 py-0.5 text-[11px] font-semibold text-warn">
+                        Gói nâng cấp: Coming soon
+                      </span>
                     </div>
+                    <p className="mt-1.5 text-[12px] text-ink-3">
+                      Các gói đăng ký trả phí đang tạm khóa để hoàn thiện. Tài khoản mới hiện được tặng sẵn 500 Credit AI miễn phí.
+                    </p>
                     <div className="mt-3 space-y-2.5">
                       {Object.entries(data?.plans ?? {}).map(([key, plan]) => {
                         const isCurrent = data?.user.plan === key;
+                        const isLocked = key !== 'free';
                         return (
                           <div
                             key={key}
+                            aria-disabled={isLocked || undefined}
                             className={cn(
                               'flex items-center justify-between rounded-md border p-3',
-                              isCurrent ? 'border-accent bg-accent-soft' : 'border-line bg-surface-2',
+                              isCurrent
+                                ? 'border-accent bg-accent-soft'
+                                : isLocked
+                                  ? 'border-line bg-surface-2 opacity-65'
+                                  : 'border-line bg-surface-2',
                             )}
                           >
                             <div>
@@ -550,14 +565,18 @@ export function AccountDashboard() {
                                   <span className="rounded-sm bg-accent px-1.5 py-0.5 text-[10.5px] font-semibold text-white">
                                     Đang dùng
                                   </span>
+                                ) : isLocked ? (
+                                  <span className="rounded-sm bg-surface-3 px-1.5 py-0.5 text-[10.5px] font-semibold text-ink-3">
+                                    Coming soon
+                                  </span>
                                 ) : null}
                               </div>
                               <p className="text-[12px] text-ink-3">
                                 {plan.monthlyQuota.toLocaleString('vi-VN')} credit / tháng
                               </p>
                             </div>
-                            <span className="text-[13.5px] font-semibold tabular-nums text-ink">
-                              {plan.priceVnd === 0 ? '0 đ' : `${plan.priceVnd.toLocaleString('vi-VN')} đ/th`}
+                            <span className="text-[13.5px] font-semibold tabular-nums text-ink-3">
+                              {plan.priceVnd === 0 ? '0 đ' : 'Sắp ra mắt'}
                             </span>
                           </div>
                         );
@@ -626,16 +645,14 @@ export function AccountDashboard() {
                 </section>
 
                 <section className="rounded-lg border border-line bg-surface p-5">
-                  <h2 className="text-[16px] font-semibold text-ink">Nhật ký gọi AI &amp; Token của bạn</h2>
+                  <h2 className="text-[16px] font-semibold text-ink">Nhật ký sử dụng AI của bạn</h2>
                   <div className="mt-4 overflow-x-auto">
                     <table className="w-full text-left text-[13px]">
                       <thead>
                         <tr className="border-b border-line text-[11.5px] uppercase tracking-wider text-ink-3">
                           <th className="py-2 pr-3 font-semibold">Thời gian</th>
                           <th className="py-2 pr-3 font-semibold">Tính năng</th>
-                          <th className="py-2 pr-3 font-semibold">Model</th>
-                          <th className="py-2 pr-3 text-right font-semibold">In / Out (Cache)</th>
-                          <th className="py-2 pr-3 text-right font-semibold">Độ trễ</th>
+                          <th className="py-2 pr-3 text-right font-semibold">Thời gian xử lý</th>
                           <th className="py-2 pr-3 text-right font-semibold">Credit</th>
                           <th className="py-2 text-right font-semibold">Trạng thái</th>
                         </tr>
@@ -643,7 +660,7 @@ export function AccountDashboard() {
                       <tbody className="divide-y divide-line">
                         {!data?.events.length ? (
                           <tr>
-                            <td colSpan={7} className="py-6 text-center text-ink-3">
+                            <td colSpan={5} className="py-6 text-center text-ink-3">
                               Chưa có lịch sử gọi AI.
                             </td>
                           </tr>
@@ -655,13 +672,6 @@ export function AccountDashboard() {
                               </td>
                               <td className="py-2.5 pr-3 font-medium text-ink whitespace-nowrap">
                                 {featureLabelMap.get(ev.feature) ?? ev.feature}
-                              </td>
-                              <td className="py-2.5 pr-3 font-mono text-[12px] text-ink-2 whitespace-nowrap">
-                                {ev.model}
-                              </td>
-                              <td className="py-2.5 pr-3 text-right font-mono text-[12px] tabular-nums text-ink-2 whitespace-nowrap">
-                                {ev.prompt_tokens.toLocaleString('vi-VN')} / {ev.completion_tokens.toLocaleString('vi-VN')}
-                                {ev.cached_tokens > 0 ? ` (${ev.cached_tokens.toLocaleString('vi-VN')})` : ''}
                               </td>
                               <td className="py-2.5 pr-3 text-right tabular-nums text-ink-3 whitespace-nowrap">
                                 {(ev.latency_ms / 1000).toFixed(2)}s

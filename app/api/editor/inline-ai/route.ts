@@ -9,6 +9,7 @@ import { compactHtmlForAi, sanitizeExamHtml } from '@/lib/html-sanitize';
 import { parseInlineEditExamMarkdown } from '@/lib/exam-markdown';
 import { embedFigures } from '@/lib/geometry/embed';
 import { assertSufficientCredits, withAiUsageContext } from '@/lib/server/credits';
+import { getAgentSkill } from '@/lib/server/agent-skills';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -226,7 +227,7 @@ export async function POST(req: NextRequest) {
         body.contextNotes?.length ? `Ghi chú bổ sung:\n${body.contextNotes.join('\n')}` : '',
         `Yêu cầu: ${instruction}`,
         wantsRedrawFigure
-          ? 'CHÚ Ý: Giáo viên yêu cầu VẼ LẠI / TẠO MỚI hình minh họa. Không giữ lại <svg data-rendered="true"> cũ; hãy xuất khối :::figure mới.'
+          ? `CHÚ Ý: Giáo viên yêu cầu VẼ LẠI / TẠO MỚI hình minh họa. Không giữ lại <svg data-rendered="true"> cũ; hãy xuất khối :::figure mới.\n${getAgentSkill('figure_builder')?.instructions ?? ''}`
           : '',
         `Đoạn HTML gốc:\n${selectedHtml}`,
       ]

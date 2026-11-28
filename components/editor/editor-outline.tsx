@@ -846,7 +846,7 @@ export function EditorOutline({
                 )}
               >
                 <Zap className="size-2.5" aria-hidden />
-                Kho 15k câu
+                Kho hệ thống
               </button>
             </div>
 
@@ -888,7 +888,7 @@ export function EditorOutline({
                       onClick={() => setBankSource('system')}
                       className="mt-2 inline-flex items-center gap-1 font-medium text-accent hover:underline"
                     >
-                      <Zap className="size-3" /> Dùng ngay Kho 15.000+ câu →
+                      <Zap className="size-3" /> Dùng ngay Kho hệ thống →
                     </button>
                   </div>
                 ) : (
@@ -967,7 +967,7 @@ export function EditorOutline({
                   >
                     {sysCatalog.subjects.map((s) => (
                       <option key={s.slug} value={s.slug}>
-                        {s.name} ({s.questionCount} câu)
+                        {s.name}
                       </option>
                     ))}
                   </select>
@@ -997,7 +997,7 @@ export function EditorOutline({
                     type="search"
                     value={sysQuery}
                     onChange={(e) => setSysQuery(e.target.value)}
-                    placeholder="Tìm trong 15.000+ câu…"
+                    placeholder="Tìm câu hỏi trong kho…"
                     aria-label="Tìm trong Kho hệ thống"
                     className="h-8 w-full rounded-md border border-line bg-surface-2 pr-2.5 pl-8 text-[12px] text-ink outline-none placeholder:text-ink-4 focus:border-accent focus:bg-surface"
                   />
@@ -1090,7 +1090,7 @@ export function EditorOutline({
                       onClick={() => onFlush?.()}
                       className="block pt-1 text-center text-[11.5px] font-medium text-accent hover:underline"
                     >
-                      Mở Kho hệ thống 15.000+ câu →
+                      Mở Kho hệ thống →
                     </Link>
                   </>
                 )}

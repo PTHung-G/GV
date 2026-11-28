@@ -80,8 +80,7 @@ export async function GET() {
         error_code: string | null;
         created_at: string;
       }>(
-        `select id, feature, model, prompt_tokens, completion_tokens, cached_tokens,
-                total_tokens, credits_charged, latency_ms, status, error_code, created_at
+        `select id, feature, credits_charged, latency_ms, status, error_code, created_at
            from ai_usage_events
           where user_id = $1
           order by created_at desc
@@ -103,6 +102,14 @@ export async function GET() {
       ),
     ]);
 
+    const sanitizeLedgerNote = (note: string, feature: string): string => {
+      const ruleLabel = FEATURE_PRICING[feature as keyof typeof FEATURE_PRICING]?.label;
+      if (/\b(?:tokens?|lượt nội bộ|deepseek|gemini|gpt|claude|qwen|llama|offline)\b/i.test(note)) {
+        return ruleLabel ?? (note.replace(/\s*\([^)]*\)\s*/g, '').trim() || 'Sử dụng tính năng AI');
+      }
+      return note;
+    };
+
     return NextResponse.json(
       {
         user,
@@ -110,18 +117,18 @@ export async function GET() {
           documents: Number(docStats?.count ?? 0),
           bankQuestions: Number(bankStats?.count ?? 0),
           aiCalls: Number(usageTotals?.calls ?? 0),
-          totalTokens: Number(usageTotals?.tokens ?? 0),
           creditsSpent: Number(usageTotals?.credits_spent ?? 0),
-          estimatedCostUsd: Number(usageTotals?.cost_usd ?? 0),
         },
         featureBreakdown: featureBreakdown.map((f) => ({
           feature: f.feature,
           label: FEATURE_PRICING[f.feature as keyof typeof FEATURE_PRICING]?.label ?? f.feature,
           calls: Number(f.calls),
-          tokens: Number(f.tokens),
           credits: Number(f.credits),
         })),
-        ledger,
+        ledger: ledger.map((row) => ({
+          ...row,
+          note: sanitizeLedgerNote(row.note, row.feature),
+        })),
         events,
         sessions: sessions.map((s) => ({
           id: s.token_hash.slice(0, 12),

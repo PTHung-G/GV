@@ -7,11 +7,20 @@
  * nothing and keeps the pixel work on the device. Only the resulting marks are
  * sent to the server, which still re-checks them against the frozen rubric.
  */
-import { readSheet, type OmrResult, type RgbaImage } from './omr';
+import {
+  applyHomography,
+  checkAnchors,
+  computeHomography,
+  placeSheet,
+  readSheet,
+  toGray,
+  type OmrResult,
+  type RgbaImage,
+} from './omr';
 import type { SheetTemplate } from './sheet-template';
 
-/** Enough resolution for an 8.7px bubble to survive, without huge buffers. */
-const MAX_EDGE = 2200;
+/** High enough resolution for distant/small sheets while keeping browser buffers safe. */
+const MAX_EDGE = 3000;
 
 export async function imageFromFile(file: File): Promise<RgbaImage> {
   const bitmap = await createImageBitmap(file);
@@ -101,6 +110,92 @@ export async function readBestSheetFromFiles(
   template: SheetTemplate,
 ): Promise<OmrResult | null> {
   return readBestSheetFromSources(files, template);
+}
+
+/**
+ * If the photo contains a distant/skewed OMR sheet (< 78% of frame area) with
+ * verified 4 corners, perspective-warp and crop it onto an upright A4 canvas
+ * (1654x2339) so 100% of upload pixels go to the sheet itself.
+ */
+export async function warpSheetFileIfDetected(file: File, template: SheetTemplate): Promise<File> {
+  if (!file.type.startsWith('image/')) return file;
+  try {
+    const bitmap = await createImageBitmap(file);
+    try {
+      const scale = Math.min(1, MAX_EDGE / Math.max(bitmap.width, bitmap.height));
+      const width = Math.max(1, Math.round(bitmap.width * scale));
+      const height = Math.max(1, Math.round(bitmap.height * scale));
+      const srcCanvas = document.createElement('canvas');
+      srcCanvas.width = width;
+      srcCanvas.height = height;
+      const srcCtx = srcCanvas.getContext('2d', { willReadFrequently: true });
+      if (!srcCtx) return file;
+      srcCtx.drawImage(bitmap, 0, 0, width, height);
+      const srcPixels = srcCtx.getImageData(0, 0, width, height);
+      const image: RgbaImage = { data: srcPixels.data, width, height, channels: 4 };
+      const gray = toGray(image);
+      const placement = placeSheet(image, gray, template);
+      if (!placement.anchors || !checkAnchors(gray, template, placement.anchors, { skipInk: placement.substituted }).ok) {
+        return file;
+      }
+
+      const xs = placement.anchors.map((p) => p.x);
+      const ys = placement.anchors.map((p) => p.y);
+      const boxW = Math.max(...xs) - Math.min(...xs);
+      const boxH = Math.max(...ys) - Math.min(...ys);
+      const areaRatio = (boxW * boxH) / Math.max(1, width * height);
+      // Already well-framed: skip unnecessary re-sampling.
+      if (areaRatio >= 0.78) return file;
+
+      const h = computeHomography(template.anchors, placement.anchors);
+      if (!h) return file;
+
+      const outW = 1654;
+      const outH = 2339;
+      const sx = outW / template.page.width;
+      const sy = outH / template.page.height;
+      const outCanvas = document.createElement('canvas');
+      outCanvas.width = outW;
+      outCanvas.height = outH;
+      const outCtx = outCanvas.getContext('2d');
+      if (!outCtx) return file;
+
+      const outImg = outCtx.createImageData(outW, outH);
+      const dst = outImg.data;
+      const src = srcPixels.data;
+      for (let py = 0; py < outH; py += 1) {
+        const ty = py / sy;
+        for (let px = 0; px < outW; px += 1) {
+          const pt = applyHomography(h, { x: px / sx, y: ty });
+          const ix = Math.round(pt.x);
+          const iy = Math.round(pt.y);
+          const di = (py * outW + px) * 4;
+          if (ix >= 0 && ix < width && iy >= 0 && iy < height) {
+            const si = (iy * width + ix) * 4;
+            dst[di] = src[si];
+            dst[di + 1] = src[si + 1];
+            dst[di + 2] = src[si + 2];
+            dst[di + 3] = 255;
+          } else {
+            dst[di] = 255;
+            dst[di + 1] = 255;
+            dst[di + 2] = 255;
+            dst[di + 3] = 255;
+          }
+        }
+      }
+      outCtx.putImageData(outImg, 0, 0);
+
+      const blob = await new Promise<Blob | null>((resolve) => outCanvas.toBlob(resolve, 'image/jpeg', 0.92));
+      if (!blob) return file;
+      const base = file.name.replace(/\.[^.]+$/, '') || 'sheet';
+      return new File([blob], `${base}-warped.jpg`, { type: 'image/jpeg' });
+    } finally {
+      bitmap.close?.();
+    }
+  } catch {
+    return file;
+  }
 }
 
 /** Human summary for the capture screen, in Vietnamese. */

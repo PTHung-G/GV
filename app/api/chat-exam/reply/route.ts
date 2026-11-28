@@ -20,6 +20,7 @@ import { errorBody, newRequestId, type ReasoningLevel } from '@/lib/server/chat-
 import { compactHtmlForAi } from '@/lib/html-sanitize';
 import { memoryPrompt, readMemory } from '@/lib/server/memory';
 import { assertSufficientCredits, markAiUsageFailed, withAiUsageContext } from '@/lib/server/credits';
+import { getAgentSkill } from '@/lib/server/agent-skills';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -147,8 +148,12 @@ export async function POST(req: NextRequest) {
         userParts.push(`---\nNgữ cảnh bổ sung:\n${note}`);
       }
 
+      const linterSkill = mode === 'review_exam' ? getAgentSkill('exam_qa_linter')?.instructions : '';
       const messages = [
-        { role: 'system' as const, content: mode === 'review_exam' ? REVIEW_SYSTEM : CHAT_SYSTEM },
+        {
+          role: 'system' as const,
+          content: mode === 'review_exam' ? `${REVIEW_SYSTEM}\n\n${linterSkill ?? ''}` : CHAT_SYSTEM,
+        },
         ...(remembered ? [{ role: 'system' as const, content: remembered }] : []),
         ...(history.at(-1)?.role === 'user' ? history.slice(0, -1) : history),
         { role: 'user' as const, content: userParts.filter(Boolean).join('\n\n') },

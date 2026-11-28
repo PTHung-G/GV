@@ -20,7 +20,12 @@ import {
   type SubmissionSummary,
 } from '@/lib/grading-client';
 import { OmrInspector } from './omr-inspector';
-import { describeOmr, readBestSheetFromFiles, readBestSheetFromSources } from '@/lib/grading/omr-browser';
+import {
+  describeOmr,
+  readBestSheetFromFiles,
+  readBestSheetFromSources,
+  warpSheetFileIfDetected,
+} from '@/lib/grading/omr-browser';
 import { shrinkForUpload } from '@/lib/image-client';
 import type { GradingTabId } from './workspace';
 
@@ -107,8 +112,12 @@ export function ReceiveTab({
       const collected: string[] = [];
 
       for (const file of fileList) {
+        const prepared =
+          session.sheetTemplate && session.mode !== 'essay-only'
+            ? await warpSheetFileIfDetected(file, session.sheetTemplate)
+            : file;
         const form = new FormData();
-        form.append('file', await shrinkForUpload(file));
+        form.append('file', await shrinkForUpload(prepared));
         const result = await gradingApi.postForm<{ warnings: string[] }>(
           `/api/grading/submissions/${created.submission.id}/pages`,
           form,

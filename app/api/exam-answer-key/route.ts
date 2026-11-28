@@ -16,6 +16,7 @@ import { requireUser } from '@/lib/server/auth';
 import { jsonError } from '@/lib/server/http';
 import { examContentHash } from '@/lib/exam-revision';
 import { compactHtmlForAi } from '@/lib/html-sanitize';
+import { getAgentSkill } from '@/lib/server/agent-skills';
 import {
   ANSWER_KEY_VERSION,
   formatTfStatements,
@@ -189,7 +190,7 @@ export async function POST(req: NextRequest) {
         reasoning: 'fast',
         json: true,
         messages: [
-          { role: 'system', content: SYSTEM },
+          { role: 'system', content: `${SYSTEM}\n\n${getAgentSkill('answer_key_extractor')?.instructions ?? ''}` },
           {
             role: 'user',
             content: `Đề: ${typeof body.exam?.title === 'string' ? body.exam.title.slice(0, 500) : '(không tên)'}\n\n${compacted}`,

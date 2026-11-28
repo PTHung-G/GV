@@ -82,7 +82,7 @@ export function buildPreviewDocument(html: string): string {
         el.removeAttribute(attr.name);
     }
   }
-  const rendered = renderMathInHtml(template.innerHTML);
+  const rendered = renderMathInHtml(template.innerHTML, { output: "mathml" });
   const theme = getComputedStyle(document.documentElement);
   const tokenColor = (name: string, fallback: string) => {
     const value = theme.getPropertyValue(name).trim();
@@ -94,7 +94,7 @@ export function buildPreviewDocument(html: string): string {
   const ink = tokenColor("--color-ink", "black");
   const surface = tokenColor("--color-surface", "white");
   const line = tokenColor("--color-line", "silver");
-  return `<!doctype html><html lang="vi"><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src 'none'; connect-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; navigate-to 'none'"><style>body{margin:0;padding:18px;color:${ink};background:${surface};font:15px/1.65 Georgia,'Times New Roman',serif;overflow-wrap:anywhere}img,svg,table{max-width:100%;height:auto}table{border-collapse:collapse}td,th{border:1px solid ${line};padding:5px}figure{margin:12px 0}.doc-math-display{display:block;text-align:center;margin:12px 0}p{margin:6px 0}a{pointer-events:none}math{font-size:1.1em}</style></head><body>${rendered}</body></html>`;
+  return `<!doctype html><html lang="vi"><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src 'none'; connect-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; navigate-to 'none'"><style>body{margin:0;padding:14px 18px;color:${ink};background:${surface};font:14.5px/1.6 'Times New Roman',Times,serif;overflow-wrap:anywhere}math,math *{font-family:'Cambria Math','STIX Two Math','Latin Modern Math',math}img,svg,table{max-width:100%;height:auto}table{border-collapse:collapse}td,th{border:1px solid ${line};padding:5px}figure{margin:10px 0}.doc-math-display{display:block;text-align:center;margin:10px 0}p{margin:5px 0}a{pointer-events:none}math{font-size:1.08em}</style></head><body>${rendered}</body></html>`;
 }
 
 export function QuestionPreview({
@@ -113,7 +113,7 @@ export function QuestionPreview({
   return (
     <iframe
       title={title}
-      sandbox=""
+      sandbox="allow-same-origin"
       referrerPolicy="no-referrer"
       srcDoc={srcDoc}
       className={`w-full rounded-lg border border-line bg-surface ${large ? "h-[65vh]" : "h-64"}`}

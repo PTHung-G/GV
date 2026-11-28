@@ -202,7 +202,6 @@ async function settleContextCredits(store: InternalUsageStore): Promise<void> {
     }
 
     const rule = FEATURE_PRICING[store.feature] ?? FEATURE_PRICING.other;
-    const retryNote = successes.length > 1 ? ` · ${successes.length} lượt nội bộ` : '';
     await query(
       `insert into credit_ledger (user_id, delta, balance_after, kind, feature, note, usage_event_id)
        values ($1, $2, $3, 'ai_usage', $4, $5, $6)`,
@@ -211,7 +210,7 @@ async function settleContextCredits(store: InternalUsageStore): Promise<void> {
         -creditsCharged,
         updated.credits,
         store.feature,
-        `${rule.label} (${agg.totalTokens.toLocaleString('vi-VN')} tokens · ${last.model}${retryNote})`,
+        rule.label,
         last.eventId,
       ],
     );
@@ -447,7 +446,7 @@ export async function recordAiUsage(input: {
             -creditsCharged,
             balanceAfter,
             input.feature,
-            `${rule.label} (${input.usage.totalTokens.toLocaleString('vi-VN')} tokens · ${input.model})`,
+            rule.label,
             eventId,
           ],
         );

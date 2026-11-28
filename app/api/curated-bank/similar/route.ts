@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { jsonError, readJson } from '@/lib/server/http';
 import { findSimilarCuratedQuestions } from '@/lib/server/curated-bank';
+import { enforceRateLimit } from '@/lib/server/rate-limit';
 import type { CuratedQuestionType } from '@/lib/curated-bank/types';
 
 export const runtime = 'nodejs';
@@ -8,6 +9,12 @@ export const dynamic = 'force-dynamic';
 
 export async function POST(req: Request) {
   try {
+    const ip =
+      req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
+      req.headers.get('x-real-ip')?.trim() ||
+      'anon';
+    enforceRateLimit('curated-bank-similar', ip, 45, 60_000);
+
     const body = await readJson<{
       uid?: unknown;
       text?: unknown;

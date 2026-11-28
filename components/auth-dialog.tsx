@@ -61,8 +61,17 @@ export function AuthDialog() {
     }
     setPending(true);
     try {
-      if (registering) await register(email.trim(), password, name.trim());
-      else await login(email.trim(), password);
+      if (registering) {
+        await register(email.trim(), password, name.trim());
+        try {
+          localStorage.setItem('sdt.just_registered', '1');
+          window.dispatchEvent(new Event('sdt:welcome'));
+        } catch {
+          /* ignore */
+        }
+      } else {
+        await login(email.trim(), password);
+      }
       if (!pathname || pathname === '/' || pathname === '/about' || pathname === '/terms' || pathname === '/privacy') {
         router.push('/hub');
       } else {

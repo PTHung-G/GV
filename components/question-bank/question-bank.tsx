@@ -533,7 +533,7 @@ export function QuestionBank() {
                     className={`rounded-lg px-4 py-2 text-sm font-medium ${tab === "system" ? "bg-ink text-primary-foreground" : "text-ink-3"}`}
                     onClick={() => setTab("system")}
                   >
-                    Kho hệ thống · 15.000+ câu
+                    Kho hệ thống
                   </button>
                 </div>
                 <p className="text-xs text-ink-3">
@@ -801,43 +801,22 @@ export function QuestionBank() {
                                 Xem nguồn
                               </button>
                             </p>
-                            {snippet ? (
-                              <p className="mb-2 line-clamp-2 text-xs text-ink-2">
+                            {origin ? (
+                              <QuestionPreview
+                                title={`Câu hỏi ${question.label}`}
+                                html={
+                                  question.customHtml ??
+                                  sourceFragment(origin, [
+                                    ...question.contextBlockIds,
+                                    ...question.bodyBlockIds,
+                                  ])
+                                }
+                              />
+                            ) : snippet ? (
+                              <p className="mb-2 line-clamp-3 font-serif text-sm text-ink-2">
                                 {snippet}
                               </p>
                             ) : null}
-                            {origin && (
-                              <details
-                                onToggle={(event) => {
-                                  const open = event.currentTarget.open;
-                                  setExpandedQuestions((previous) => {
-                                    const next = new Set(previous);
-                                    if (open) next.add(question.id);
-                                    else next.delete(question.id);
-                                    return next;
-                                  });
-                                }}
-                                open={expandedQuestions.has(question.id)}
-                              >
-                                <summary className="cursor-pointer text-sm font-medium text-accent">
-                                  Xem nội dung
-                                </summary>
-                                {expandedQuestions.has(question.id) && (
-                                  <div className="mt-3">
-                                    <QuestionPreview
-                                      title={`Câu hỏi ${question.label}`}
-                                      html={
-                                        question.customHtml ??
-                                        sourceFragment(origin, [
-                                          ...question.contextBlockIds,
-                                          ...question.bodyBlockIds,
-                                        ])
-                                      }
-                                    />
-                                  </div>
-                                )}
-                              </details>
-                            )}
                           </article>
                         );
                       })}

@@ -297,6 +297,11 @@ export async function POST(req: NextRequest) {
           previewLabels.length = 0;
           for (const p of validPatches) {
             const embedded = await embedFigures(p.html);
+            if (embedded.html.includes('data-figure-error') || embedded.warnings.length > 0) {
+              throw new Error(
+                `figure_render_failed: ${embedded.warnings[0] || 'Hình vẽ :::figure không hợp lệ, hãy sửa lại JSON hoặc SVG.'}`,
+              );
+            }
             const safe = sanitizeExamHtml(embedded.html, { renderMath: false });
             if (safe.trim()) {
               patchByIndex.set(p.index, safe);

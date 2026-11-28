@@ -29,6 +29,8 @@ import { materializeGeneration } from '@/lib/structured-exam';
 import { splitEmbeddedAnswerKey } from '@/lib/exam-answer-split';
 import { compileExamMarkdownToDraft } from '@/lib/exam-markdown';
 import { assertSufficientCredits, markAiUsageFailed, withAiUsageContext } from '@/lib/server/credits';
+import { runAgentHarness } from '@/lib/server/agent-harness';
+import { getAgentSkill } from '@/lib/server/agent-skills';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -261,6 +263,45 @@ export async function POST(req: NextRequest) {
           html = splitCheck.hasEmbeddedKey ? splitCheck.cleanExamHtml : materialized.html;
           structure = materialized.structure;
           action = decideAction(body);
+
+          // Agent Harness Auto-Repair pass: if any figure failed to render, repair via verify_figure
+          if (providerKind() !== 'offline' && /data-figure-error/i.test(html)) {
+            const brokenMatches = [...html.matchAll(/<figure\b[^>]*data-figure-error[^>]*>[\s\S]*?<\/figure>/gi)];
+            if (brokenMatches.length > 0 && brokenMatches.length <= 4) {
+              sse.progress('figures', 'Phát hiện hình vẽ lỗi, Agent đang tự kiểm tra & sửa lại…', 2);
+              try {
+                const figSkill = getAgentSkill('figure_builder')?.instructions ?? '';
+                const repair = await runAgentHarness<{ figures: Array<{ index: number; spec: Record<string, unknown> }> }>({
+                  rolePrompt: `Bạn là chuyên gia sửa hình vẽ bị lỗi trong đề thi.\n\n${figSkill}`,
+                  goal: `Đề thi có ${brokenMatches.length} hình bị lỗi (${warnings.join(' | ')}).\nNgữ cảnh đề:\n${compactHtmlForAi(html).slice(0, 6000)}\n\nHãy dựng lại các đặc tả hình bị lỗi, dùng tool verify_figure để kiểm tra render SVG thành công rồi trả action="final".`,
+                  finalSchemaDescription: '{"figures":[{"index":0,"spec":{"kind":"...","...":"..."}}]}',
+                  includeBuiltinTools: ['verify_figure', 'load_skill'],
+                  maxSteps: 3,
+                  reasoning: 'fast',
+                  signal: controller.signal,
+                  validateFinal: (p) => {
+                    const obj = p as { figures?: Array<{ index: number; spec: Record<string, unknown> }> };
+                    if (!obj || !Array.isArray(obj.figures)) throw new Error('Thiếu mảng figures.');
+                    return obj as { figures: Array<{ index: number; spec: Record<string, unknown> }> };
+                  },
+                });
+                for (const item of repair.result.figures) {
+                  const target = brokenMatches[item.index]?.[0];
+                  if (!target || !item.spec) continue;
+                  const placeholder = `<figure data-figure-spec='${JSON.stringify(item.spec).replace(/'/g, '&#39;')}'></figure>`;
+                  const fixed = await embedFigures(placeholder);
+                  if (!/data-figure-error/i.test(fixed.html)) {
+                    html = html.replace(target, fixed.html);
+                  }
+                }
+                if (!/data-figure-error/i.test(html)) {
+                  warnings.length = 0;
+                }
+              } catch {
+                // Keep original warnings if repair pass fails
+              }
+            }
+          }
 
           if (action === 'replace' && !html.trim()) {
             throw new Error('empty_generated_exam: nội dung đề thi sau khi dựng bị rỗng');

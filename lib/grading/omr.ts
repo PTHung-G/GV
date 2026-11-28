@@ -383,11 +383,16 @@ function quadrantDarkThreshold(
   return Math.max(55, Math.min(175, Math.round(p05 + (p50 - p05) * 0.45)));
 }
 
-export function detectAnchors(gray: Gray, template: SheetTemplate): Point[] | null {
-  const small = downscale(gray, 380);
+function detectAnchorsAtWidth(
+  gray: Gray,
+  template: SheetTemplate,
+  targetWidth: number,
+  minAreaRatio: number,
+): { pts: Point[] | null; ok: boolean } {
+  const small = downscale(gray, targetWidth);
   const expected = (ANCHOR_FRACTION * small.width) ** 2;
   const filterBlobs = (marks: Blob[]) =>
-    marks.filter((mark) => mark.area > expected * 0.08 && mark.area < expected * 12);
+    marks.filter((mark) => mark.area > expected * minAreaRatio && mark.area < expected * 12);
 
   let fallback: Point[] | null = null;
   for (const threshold of [110, 85, 135, 160]) {
@@ -395,7 +400,7 @@ export function detectAnchors(gray: Gray, template: SheetTemplate): Point[] | nu
     const pts = pickQuadBlobs(small, candidates);
     if (!pts) continue;
     if (!fallback) fallback = pts;
-    if (checkAnchors(gray, template, pts).ok) return pts;
+    if (checkAnchors(gray, template, pts).ok) return { pts, ok: true };
   }
 
   // Adaptive per-quadrant local thresholding when lighting across corners is uneven.
@@ -424,10 +429,24 @@ export function detectAnchors(gray: Gray, template: SheetTemplate): Point[] | nu
     adaptivePts.push({ x: blobs[0].cx * small.factor, y: blobs[0].cy * small.factor });
   }
   if (adaptivePts.length === 4 && checkAnchors(gray, template, adaptivePts).ok) {
-    return adaptivePts;
+    return { pts: adaptivePts, ok: true };
   }
 
-  return fallback;
+  return { pts: fallback, ok: false };
+}
+
+export function detectAnchors(gray: Gray, template: SheetTemplate): Point[] | null {
+  const first = detectAnchorsAtWidth(gray, template, 380, 0.08);
+  if (first.ok && first.pts) return first.pts;
+
+  // Multi-scale fallback for distant/small sheet photos where anchors are tiny at 380px.
+  if (gray.width > 520) {
+    const second = detectAnchorsAtWidth(gray, template, 680, 0.03);
+    if (second.ok && second.pts) return second.pts;
+    return second.pts ?? first.pts;
+  }
+
+  return first.pts;
 }
 
 // ------------------------------------------------------------- homography
@@ -1347,13 +1366,18 @@ export function readSheet(image: RgbaImage, template: SheetTemplate): OmrResult 
     ? answers
     : answers.map((answer) => ({ ...answer, flags: [...answer.flags, 'unstable-anchors'] }));
 
+  const smallShotWarning =
+    scale > 0 && scale < 0.42
+      ? ['Phiếu chụp hơi xa/nhỏ — hệ thống đã tự phóng đại để đọc; nên đưa camera lại gần hơn nếu có câu cần dò.']
+      : [];
+
   return {
     answers: flagged,
     quality: {
       anchorsFound: true,
       scale,
       skew: 0,
-      warnings: [...placement.warnings, ...(check.ok ? [] : check.reasons), ...warnings],
+      warnings: [...placement.warnings, ...smallShotWarning, ...(check.ok ? [] : check.reasons), ...warnings],
       anchorsSuspect: !check.ok,
     },
     sbd,

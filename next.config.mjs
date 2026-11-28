@@ -5,6 +5,7 @@ const basePath = process.env.NEXT_BASE_PATH ?? '';
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
+  poweredByHeader: false,
   serverExternalPackages: ['vega', 'vega-lite', 'openchemlib', 'beautiful-mermaid'],
   // The clone ships its own visual design system; no remote image hosts are needed.
   images: { remotePatterns: [] },
@@ -12,6 +13,25 @@ const nextConfig = {
   basePath: basePath || undefined,
   assetPrefix: basePath || undefined,
   env: { NEXT_PUBLIC_BASE_PATH: basePath },
+  async headers() {
+    return [
+      {
+        source: '/(.*)',
+        headers: [
+          { key: 'X-Frame-Options', value: 'SAMEORIGIN' },
+          { key: 'Content-Security-Policy', value: "frame-ancestors 'self'" },
+          { key: 'X-Content-Type-Options', value: 'nosniff' },
+          { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
+          { key: 'Permissions-Policy', value: 'camera=(self), microphone=(), geolocation=()' },
+          {
+            key: 'X-Copyright-Notice',
+            value:
+              'Copyright (c) Proprietary Platform. Unauthorized scraping, cloning, reverse-engineering, or automated reproduction violates Vietnamese IP Law & Terms of Service.',
+          },
+        ],
+      },
+    ];
+  },
 };
 
 export default nextConfig;

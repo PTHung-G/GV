@@ -19,7 +19,7 @@ import {
   type PageSummary,
   type SubmissionSummary,
 } from "@/lib/grading-client";
-import { describeOmr, readBestSheetFromFiles } from "@/lib/grading/omr-browser";
+import { describeOmr, readBestSheetFromFiles, warpSheetFileIfDetected } from "@/lib/grading/omr-browser";
 import type { SheetTemplate } from "@/lib/grading/sheet-template";
 import { shrinkForUpload } from "@/lib/image-client";
 import { LiveScan } from "@/components/grading/live-scan";
@@ -97,9 +97,13 @@ export function CaptureScreen() {
       const collected: string[] = [];
       const addedPages: PageSummary[] = [];
       for (const file of Array.from(files)) {
+        const prepared =
+          session.sheetTemplate && session.mode !== "essay-only"
+            ? await warpSheetFileIfDetected(file, session.sheetTemplate)
+            : file;
         const form = new FormData();
-        // Shrink after the on-device read, so OMR still sees full detail.
-        form.append("file", await shrinkForUpload(file));
+        // Shrink after the on-device read/warp, so OMR still sees full detail.
+        form.append("file", await shrinkForUpload(prepared));
         const result = await gradingApi.postForm<{ page: PageSummary; duplicate?: boolean; warnings: string[] }>(
           `/api/grading/submissions/${submission.id}/pages`,
           form,

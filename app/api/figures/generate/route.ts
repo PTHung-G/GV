@@ -10,13 +10,15 @@ import { requireUser } from '@/lib/server/auth';
 import { isDatabaseConfigured } from '@/lib/server/db';
 import { jsonError } from '@/lib/server/http';
 import { enforceRateLimit } from '@/lib/server/rate-limit';
-import { completeWithRetry } from '@/lib/server/model';
+import { completeWithRetry, providerKind } from '@/lib/server/model';
 import { sanitizeExamHtml } from '@/lib/html-sanitize';
 import { figurePrefix, namespaceSvgIds } from '@/lib/server/latex';
 import { solve, type FigureSpec } from '@/lib/geometry/spec';
 import { sceneToSvg } from '@/lib/geometry/svg';
 import { renderUniversalFigure, type UniversalFigureSpec } from '@/lib/geometry/universal-figure';
 import { assertSufficientCredits, withAiUsageContext } from '@/lib/server/credits';
+import { runAgentHarness } from '@/lib/server/agent-harness';
+import { getAgentSkill } from '@/lib/server/agent-skills';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -71,86 +73,89 @@ export async function POST(req: NextRequest) {
       ? `Yêu cầu chỉnh sửa hình hiện tại:\n${prompt}\n\n---\nSVG hiện tại:\n${body.previousSvg.slice(0, 12000)}`
       : `Vẽ hình minh họa cho đề thi theo mô tả sau:\n${prompt}`;
 
+    const renderSpecToSanitizedSvg = async (parsed: Record<string, unknown>): Promise<{ svg: string; caption: string }> => {
+      const caption = typeof parsed.caption === 'string' ? parsed.caption.trim().slice(0, 80) : '';
+      const kind = typeof parsed.kind === 'string' ? parsed.kind : '';
+      let rawSvg = '';
+      if (kind === 'script' || kind === 'chemistry' || kind === 'chart' || kind === 'mermaid') {
+        rawSvg = await renderUniversalFigure(parsed as unknown as UniversalFigureSpec);
+      } else if (
+        kind === 'triangle-right' ||
+        kind === 'triangle-sides' ||
+        kind === 'circle-tangents' ||
+        kind === 'semicircle-tangents' ||
+        kind === 'parabola' ||
+        kind === 'geometry-2d'
+      ) {
+        const paramsObj =
+          parsed.params && typeof parsed.params === 'object' && !Array.isArray(parsed.params)
+            ? (parsed.params as Record<string, unknown>)
+            : parsed;
+        rawSvg = sceneToSvg(solve({ kind, params: paramsObj, caption } as FigureSpec));
+      } else if (typeof parsed.svg === 'string') {
+        rawSvg = parsed.svg;
+      } else if (
+        parsed.params &&
+        typeof parsed.params === 'object' &&
+        typeof (parsed.params as Record<string, unknown>).svg === 'string'
+      ) {
+        rawSvg = String((parsed.params as Record<string, unknown>).svg);
+      }
+      if (!rawSvg || !/<svg\b/i.test(rawSvg)) {
+        throw new Error('Không tìm thấy thẻ <svg>...</svg> hoặc đặc tả hình vẽ hợp lệ.');
+      }
+      const sanitized = sanitizeExamHtml(rawSvg, { renderMath: false });
+      const svgMatch = sanitized.match(/<svg[\s\S]*?<\/svg>/i);
+      if (!svgMatch) {
+        throw new Error('Thẻ <svg> bị bộ lọc an toàn loại bỏ (tránh script/style/thuộc tính lạ).');
+      }
+      return { svg: namespaceSvgIds(svgMatch[0], figurePrefix()), caption };
+    };
+
     let resultData: { svg: string; caption: string };
     try {
       const { result } = await withAiUsageContext(
         { userId, feature: 'figure-gen', endpoint: '/api/figures/generate', meta: { promptPreview: prompt.slice(0, 120) } },
-        () =>
-          completeWithRetry(
-        {
-          reasoning: 'fast',
-          json: true,
-          maxTokens: 4500,
-          messages: [
-            { role: 'system', content: SYSTEM },
-            { role: 'user', content: userContent },
-          ],
-        },
-        async (raw) => {
-          const rawText = raw.trim();
-          let rawSvg = '';
-          let caption = '';
-          const cleaned = rawText
-            .replace(/^```(?:json)?\s*/i, '')
-            .replace(/\s*```\s*$/i, '')
-            .trim();
-          const start = cleaned.indexOf('{');
-          const end = cleaned.lastIndexOf('}');
-          let parsed: Record<string, unknown> | null = null;
-          try {
-            parsed = JSON.parse(start >= 0 && end > start ? cleaned.slice(start, end + 1) : cleaned) as Record<
-              string,
-              unknown
-            >;
-          } catch {
-            const svgMatch = rawText.match(/<svg[\s\S]*?<\/svg>/i);
-            if (svgMatch) rawSvg = svgMatch[0];
+        async () => {
+          if (providerKind() === 'offline') {
+            return completeWithRetry(
+              {
+                reasoning: 'fast',
+                json: true,
+                maxTokens: 4500,
+                messages: [
+                  { role: 'system', content: SYSTEM },
+                  { role: 'user', content: userContent },
+                ],
+              },
+              async (raw) => {
+                const cleaned = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```\s*$/i, '').trim();
+                const start = cleaned.indexOf('{');
+                const end = cleaned.lastIndexOf('}');
+                const parsed = JSON.parse(start >= 0 && end > start ? cleaned.slice(start, end + 1) : cleaned) as Record<string, unknown>;
+                return renderSpecToSanitizedSvg(parsed);
+              },
+              { maxRetries: 1 },
+            );
           }
 
-          if (parsed) {
-            if (typeof parsed.caption === 'string') caption = parsed.caption.trim().slice(0, 80);
-            const kind = typeof parsed.kind === 'string' ? parsed.kind : '';
-            if (kind === 'script' || kind === 'chemistry' || kind === 'chart' || kind === 'mermaid') {
-              rawSvg = await renderUniversalFigure(parsed as unknown as UniversalFigureSpec);
-            } else if (
-              kind === 'triangle-right' ||
-              kind === 'triangle-sides' ||
-              kind === 'circle-tangents' ||
-              kind === 'semicircle-tangents' ||
-              kind === 'parabola' ||
-              kind === 'geometry-2d'
-            ) {
-              const paramsObj =
-                parsed.params && typeof parsed.params === 'object' && !Array.isArray(parsed.params)
-                  ? (parsed.params as Record<string, unknown>)
-                  : parsed;
-              rawSvg = sceneToSvg(solve({ kind, params: paramsObj, caption } as FigureSpec));
-            } else if (typeof parsed.svg === 'string') {
-              rawSvg = parsed.svg;
-            } else if (
-              parsed.params &&
-              typeof parsed.params === 'object' &&
-              typeof (parsed.params as Record<string, unknown>).svg === 'string'
-            ) {
-              rawSvg = String((parsed.params as Record<string, unknown>).svg);
-            }
-          }
-
-          if (!rawSvg || !/<svg\b/i.test(rawSvg)) {
-            throw new Error('Không tìm thấy thẻ <svg>...</svg> hoặc đặc tả hình vẽ hợp lệ.');
-          }
-          const sanitized = sanitizeExamHtml(rawSvg, { renderMath: false });
-          const svgMatch = sanitized.match(/<svg[\s\S]*?<\/svg>/i);
-          if (!svgMatch) {
-            throw new Error('Thẻ <svg> bị bộ lọc an toàn loại bỏ (tránh script/style/thuộc tính lạ).');
-          }
-          return { svg: namespaceSvgIds(svgMatch[0], figurePrefix()), caption };
+          const figSkill = getAgentSkill('figure_builder')?.instructions ?? '';
+          const harness = await runAgentHarness<Record<string, unknown>>({
+            rolePrompt: `${SYSTEM}\n\n${figSkill}`,
+            goal: `${userContent}\n\nHãy dựng đặc tả hình, gọi tool verify_figure để kiểm tra render SVG thành công rồi mới trả action="final".`,
+            finalSchemaDescription: '{"kind":"script|mermaid|chemistry|chart|svg|...","...":"...","caption":"Hình 1"}',
+            includeBuiltinTools: ['verify_figure', 'load_skill'],
+            maxSteps: 4,
+            reasoning: 'fast',
+            maxTokens: 4500,
+            validateFinal: (payload) => {
+              if (!payload || typeof payload !== 'object') throw new Error('Kết quả hình phải là JSON object.');
+              return payload as Record<string, unknown>;
+            },
+          });
+          const rendered = await renderSpecToSanitizedSvg(harness.result);
+          return { result: rendered, model: harness.model };
         },
-        {
-          maxRetries: 2,
-          hint: 'Trả về JSON hợp lệ dùng 1 trong các kind: script, chemistry, chart, mermaid, semicircle-tangents, triangle-right, hoặc svg.',
-        },
-      ),
       );
       resultData = result;
     } catch {

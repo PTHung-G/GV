@@ -1,0 +1,37 @@
+User-agent: GPTBot
+Disallow: /
+
+User-agent: ChatGPT-User
+Disallow: /
+
+User-agent: ClaudeBot
+Disallow: /
+
+User-agent: anthropic-ai
+Disallow: /
+
+User-agent: Google-Extended
+Disallow: /
+
+User-agent: CCBot
+Disallow: /
+
+User-agent: Bytespider
+Disallow: /
+
+User-agent: PerplexityBot
+Disallow: /
+
+User-agent: Meta-ExternalAgent
+Disallow: /
+
+User-agent: *
+Disallow: /api/
+Disallow: /admin
+Disallow: /account
+Disallow: /grading
+Disallow: /doc/
+Disallow: /question-bank
+Disallow: /my-exams
+Disallow: /classes
+Disallow: /memory
