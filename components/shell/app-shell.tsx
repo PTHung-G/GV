@@ -246,7 +246,7 @@ export function ShellHeader({
   }, []);
 
   return (
-    <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line bg-surface px-2.5 sm:px-3.5">
+    <header className="flex min-h-14 shrink-0 flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-line bg-surface px-2.5 py-2 sm:h-14 sm:flex-nowrap sm:px-3.5 sm:py-0">
       {/* One control per boundary: while the rail is open its own chevron closes
           it, so this one only appears when there is nothing else to click. */}
       {!wide || !leftOpen ? (
@@ -255,7 +255,7 @@ export function ShellHeader({
           onClick={() => (wide ? toggleLeft() : openLeft())}
           aria-label="Mở thanh bên"
           title="Mở thanh bên"
-          className="grid size-8 shrink-0 place-items-center rounded-md text-ink-3 transition-colors hover:bg-surface-3 hover:text-ink"
+          className="grid size-9 shrink-0 place-items-center rounded-md text-ink-3 transition-colors hover:bg-surface-3 hover:text-ink sm:size-8"
         >
           <ChevronsRight className="size-[18px]" />
         </button>
@@ -266,7 +266,11 @@ export function ShellHeader({
         <p className="truncate text-[14px] font-semibold tracking-tight text-ink">{title}</p>
         {subtitle ? <p className="truncate text-[12px] leading-tight text-ink-3">{subtitle}</p> : null}
       </div>
-      {actions}
+      {actions ? (
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5 max-sm:w-full max-sm:justify-end">
+          {actions}
+        </div>
+      ) : null}
     </header>
   );
 }

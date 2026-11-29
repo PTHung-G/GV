@@ -12,11 +12,13 @@ import { sceneToSvg } from '@/lib/geometry/svg';
 import { compileExamMarkdownToDraft } from '@/lib/exam-markdown';
 import { getCuratedCatalog, queryCuratedQuestions } from '@/lib/server/curated-bank';
 import { getAgentSkill, listAgentSkills } from '@/lib/server/agent-skills';
+import { generateExamImage } from '@/lib/server/image-gen';
 import { completeWithRetry, safeParseModelJson } from '@/lib/server/model';
 import type { ReasoningLevel } from '@/lib/server/chat-exam-types';
 
 export type HarnessToolContext = {
   signal?: AbortSignal;
+  ownerId?: string;
 };
 
 export type HarnessToolDef = {
@@ -39,7 +41,15 @@ export type RunHarnessOptions<TFinal> = {
   goal: string;
   finalSchemaDescription: string;
   tools?: HarnessToolDef[];
-  includeBuiltinTools?: Array<'load_skill' | 'verify_figure' | 'lint_exam' | 'search_curated_bank' | 'get_curated_catalog'>;
+  includeBuiltinTools?: Array<
+    | 'load_skill'
+    | 'verify_figure'
+    | 'generate_image'
+    | 'lint_exam'
+    | 'search_curated_bank'
+    | 'get_curated_catalog'
+  >;
+  ownerId?: string;
   maxSteps?: number;
   reasoning?: ReasoningLevel;
   maxTokens?: number;
@@ -52,7 +62,7 @@ const BUILTIN_TOOLS: Record<string, HarnessToolDef> = {
   load_skill: {
     name: 'load_skill',
     description: 'Đọc hướng dẫn chuyên sâu của một skill trước khi thực hiện tác vụ.',
-    argsSchema: '{"name":"exam_authoring|figure_builder|curated_bank|exam_qa_linter|answer_key_extractor|grading_verifier"}',
+    argsSchema: '{"name":"exam_authoring|figure_builder|image_generation|curated_bank|exam_qa_linter|answer_key_extractor|grading_verifier"}',
     run: async (args) => {
       const name = String(args.name ?? '').trim();
       const skill = getAgentSkill(name);
@@ -189,6 +199,37 @@ const BUILTIN_TOOLS: Record<string, HarnessToolDef> = {
       };
     },
   },
+
+  generate_image: {
+    name: 'generate_image',
+    description:
+      'Tạo ảnh minh họa phức tạp (con người, sinh vật, cảnh vật, thí nghiệm trực quan) qua Image API. Mặc định vẽ nét mực đen trắng trên nền trắng để in đề thi; chỉ đổi style nếu người dùng yêu cầu.',
+    argsSchema: '{"prompt":"mô tả chi tiết bằng tiếng Anh/Việt","style":"line_art|custom (tùy chọn)"}',
+    run: async (args, ctx) => {
+      const prompt = String(args.prompt ?? '').trim();
+      const style = typeof args.style === 'string' ? args.style : null;
+      if (!prompt) return { ok: false, error: 'Thiếu trường "prompt" mô tả ảnh.' };
+      try {
+        const res = await generateExamImage({
+          ownerId: ctx.ownerId ?? 'system',
+          prompt,
+          style,
+          signal: ctx.signal,
+        });
+        return {
+          ok: true,
+          url: res.url,
+          model: res.model,
+          styleMode: res.styleMode,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Không tạo được ảnh.',
+        };
+      }
+    },
+  },
 };
 
 type HarnessEnvelope = {
@@ -304,7 +345,10 @@ NGUYÊN TẮC:
       };
     } else {
       try {
-        observation = await tool.run((envelope.args ?? {}) as Record<string, unknown>, { signal: opts.signal });
+        observation = await tool.run((envelope.args ?? {}) as Record<string, unknown>, {
+          signal: opts.signal,
+          ownerId: opts.ownerId,
+        });
       } catch (err) {
         observation = { ok: false, error: err instanceof Error ? err.message : 'Lỗi thực thi tool.' };
       }

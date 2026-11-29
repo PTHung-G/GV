@@ -23,7 +23,7 @@ export const encryptApiKey = encryptSecret;
 export const decryptApiKey = decryptSecret;
 export const maskApiKey = maskSecret;
 
-export type ModelCapability = 'chat' | 'fast' | 'deep' | 'vision';
+export type ModelCapability = 'chat' | 'fast' | 'deep' | 'vision' | 'image';
 export type HealthStatus = 'healthy' | 'degraded' | 'open';
 
 export type AiModelEndpointRow = {
@@ -349,6 +349,7 @@ export async function hasActiveLiveProvider(): Promise<boolean> {
  */
 export async function resolveModelPipeline(opts?: {
   requiresVision?: boolean;
+  requiresImage?: boolean;
   reasoning?: string;
 }): Promise<ResolvedCandidate[]> {
   const rows = await listRawEndpoints();
@@ -389,13 +390,28 @@ export async function resolveModelPipeline(opts?: {
     return buildEnvFallback();
   }
 
-  // Filter by vision capability if requested, falling back to all enabled if none explicitly tagged
+  // Filter by image or vision capability if requested
   let pool = enabled;
-  if (opts?.requiresVision) {
-    const visionPool = enabled.filter(
-      (r) => Array.isArray(r.capabilities) && r.capabilities.includes('vision'),
+  if (opts?.requiresImage) {
+    pool = enabled.filter(
+      (r) => Array.isArray(r.capabilities) && r.capabilities.includes('image'),
     );
-    if (visionPool.length) pool = visionPool;
+    if (!pool.length) return [];
+  } else {
+    // Keep dedicated image-only endpoints out of normal text/chat pipelines
+    const nonImageOnly = enabled.filter(
+      (r) =>
+        !Array.isArray(r.capabilities) ||
+        r.capabilities.length === 0 ||
+        r.capabilities.some((c) => c !== 'image'),
+    );
+    if (nonImageOnly.length) pool = nonImageOnly;
+    if (opts?.requiresVision) {
+      const visionPool = pool.filter(
+        (r) => Array.isArray(r.capabilities) && r.capabilities.includes('vision'),
+      );
+      if (visionPool.length) pool = visionPool;
+    }
   }
 
   const now = Date.now();
@@ -682,6 +698,7 @@ export async function probeEndpointConnection(input: {
   apiKey: string;
   name?: string;
   timeoutMs?: number;
+  capabilities?: string[];
 }): Promise<{
   ok: boolean;
   latencyMs: number;
@@ -704,21 +721,36 @@ export async function probeEndpointConnection(input: {
     };
   }
 
+  const isImageOnly =
+    /\/images(?:\/generations)?$/i.test(base) ||
+    (Array.isArray(input.capabilities) &&
+      input.capabilities.includes('image') &&
+      !input.capabilities.some((c) => c !== 'image'));
+
   try {
-    const res = await fetch(`${base}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        authorization: `Bearer ${key}`,
-      },
-      body: JSON.stringify({
-        model: input.modelId.trim(),
-        messages: [{ role: 'user', content: 'Reply with OK only.' }],
-        max_tokens: 16,
-        temperature: 0,
-      }),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
+    const apiRoot = base.replace(/\/images(?:\/generations)?$/i, '');
+    const res = isImageOnly
+      ? await fetch(`${apiRoot}/models`, {
+          method: 'GET',
+          headers: {
+            authorization: `Bearer ${key}`,
+          },
+          signal: AbortSignal.timeout(timeoutMs),
+        })
+      : await fetch(`${base}/chat/completions`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${key}`,
+          },
+          body: JSON.stringify({
+            model: input.modelId.trim(),
+            messages: [{ role: 'user', content: 'Reply with OK only.' }],
+            max_tokens: 16,
+            temperature: 0,
+          }),
+          signal: AbortSignal.timeout(timeoutMs),
+        });
 
     const latencyMs = Date.now() - startedAt;
     if (!res.ok) {
@@ -751,12 +783,14 @@ export async function probeEndpointConnection(input: {
       model?: string;
       choices?: Array<{ message?: { content?: string; reasoning_content?: string } }>;
     };
-    const replyText = (
-      json.choices?.[0]?.message?.content ||
-      json.choices?.[0]?.message?.reasoning_content ||
-      'OK'
-    ).trim();
-    const resolvedModel = json.model ?? input.modelId;
+    const replyText = isImageOnly
+      ? 'Image API sẵn sàng'
+      : (
+          json.choices?.[0]?.message?.content ||
+          json.choices?.[0]?.message?.reasoning_content ||
+          'OK'
+        ).trim();
+    const resolvedModel = isImageOnly ? input.modelId : json.model ?? input.modelId;
 
     if (input.endpointId) {
       const prev = await queryOne<{ health_status: HealthStatus }>(

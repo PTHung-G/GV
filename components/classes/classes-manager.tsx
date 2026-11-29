@@ -284,7 +284,7 @@ export function ClassesManager() {
                 <section className="rounded-lg border border-line bg-surface p-4">
                   {!detail ? (
                     <div className="py-12 text-center text-sm text-ink-3">
-                      Chọn một lớp ở cột bên trái hoặc tạo lớp mới để quản lý danh sách học sinh / học viên.
+                      Chọn một lớp trong danh sách hoặc tạo lớp mới để quản lý danh sách học sinh / học viên.
                     </div>
                   ) : (
                     <div>

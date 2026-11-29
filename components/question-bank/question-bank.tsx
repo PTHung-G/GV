@@ -426,43 +426,30 @@ export function QuestionBank() {
     <AppFrame>
       <ShellHeader
         title="Kho câu hỏi"
-        subtitle="Giữ nguyên nội dung câu hỏi · sắp xếp theo chủ đề"
+        subtitle="Kho riêng & kho hệ thống · Đính kèm đáp án & barem, ghép nhanh thành đề mới"
         actions={
-          ownerId ? (
-            <button
-              type="button"
-              onClick={() => void request()}
-              disabled={busy}
-              className={button}
-            >
-              <RefreshCw className={`size-4 ${busy ? "animate-spin" : ""}`} />{" "}
-              Tải lại trạng thái
-            </button>
-          ) : undefined
-        }
-      />
-      <div className="min-h-0 flex-1 overflow-y-auto bg-surface-2 text-ink">
-        <div className="border-b border-line bg-surface px-5 py-4 sm:px-8">
-          <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3">
-            <div>
-              <h1 className="flex items-center gap-2.5 text-xl font-semibold tracking-tight">
-                <span className="rounded-lg bg-accent-soft p-1.5 text-accent">
-                  <BookOpen className="size-5" />
-                </span>
-                Kho câu hỏi
-              </h1>
-              <p className="mt-1 text-xs text-ink-3">
-                Kho riêng của bạn · Đính kèm đáp án &amp; barem, chọn câu ghép nhanh thành đề mới
-              </p>
-            </div>
+          <div className="flex items-center gap-2">
             <Link
               href="/my-exams"
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-ink-3 hover:text-accent"
+              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-line bg-surface px-2.5 text-xs font-medium text-ink-2 hover:bg-surface-2 hover:text-ink"
             >
               <ArrowLeft className="size-3.5" /> Đề thi của tôi
             </Link>
+            {ownerId ? (
+              <button
+                type="button"
+                onClick={() => void request()}
+                disabled={busy}
+                className={button}
+              >
+                <RefreshCw className={`size-4 ${busy ? "animate-spin" : ""}`} />{" "}
+                <span className="hidden sm:inline">Tải lại</span>
+              </button>
+            ) : null}
           </div>
-        </div>
+        }
+      />
+      <div className="min-h-0 flex-1 overflow-y-auto bg-surface-2 text-ink">
       {!ready ? (
         <p className="p-8 text-center text-sm">Đang kiểm tra tài khoản…</p>
       ) : !ownerId ? (
@@ -481,7 +468,7 @@ export function QuestionBank() {
           </button>
         </section>
       ) : (
-        <div className="mx-auto max-w-7xl p-5 sm:p-8">
+        <div className="mx-auto max-w-7xl px-4 py-4 sm:px-6 sm:py-5">
           {error && (
             <div
               role="alert"
@@ -513,24 +500,24 @@ export function QuestionBank() {
           {bank && (
             <>
               <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-                <div className="inline-flex rounded-lg border border-line bg-surface p-1">
+                <div className="flex w-full overflow-x-auto rounded-lg border border-line bg-surface p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:inline-flex sm:w-auto">
                   <button
                     type="button"
-                    className={`rounded-lg px-4 py-2 text-sm font-medium ${tab === "questions" ? "bg-ink text-primary-foreground" : "text-ink-3"}`}
+                    className={`shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-[13px] font-medium sm:px-4 sm:py-2 sm:text-sm ${tab === "questions" ? "bg-ink text-primary-foreground" : "text-ink-3"}`}
                     onClick={() => setTab("questions")}
                   >
                     Câu hỏi · {bank.questions.length}
                   </button>
                   <button
                     type="button"
-                    className={`rounded-lg px-4 py-2 text-sm font-medium ${tab === "sources" ? "bg-ink text-primary-foreground" : "text-ink-3"}`}
+                    className={`shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-[13px] font-medium sm:px-4 sm:py-2 sm:text-sm ${tab === "sources" ? "bg-ink text-primary-foreground" : "text-ink-3"}`}
                     onClick={() => setTab("sources")}
                   >
                     Nguồn đã lưu · {bank.sources.length}
                   </button>
                   <button
                     type="button"
-                    className={`rounded-lg px-4 py-2 text-sm font-medium ${tab === "system" ? "bg-ink text-primary-foreground" : "text-ink-3"}`}
+                    className={`shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-[13px] font-medium sm:px-4 sm:py-2 sm:text-sm ${tab === "system" ? "bg-ink text-primary-foreground" : "text-ink-3"}`}
                     onClick={() => setTab("system")}
                   >
                     Kho hệ thống
@@ -577,8 +564,8 @@ export function QuestionBank() {
                 </section>
               )}
               {tab === "questions" ? (
-                <div className="grid items-start gap-5 md:grid-cols-[240px_minmax(0,1fr)]">
-                  <aside className="rounded-lg border border-line bg-surface p-3">
+                <div className="grid items-start gap-4 md:grid-cols-[240px_minmax(0,1fr)]">
+                  <aside className="rounded-xl border border-line bg-surface p-3 md:sticky md:top-4">
                     <div className="flex items-center justify-between px-3 pb-3 pt-1">
                       <h2 className="text-xs font-semibold uppercase tracking-wide text-ink-4">
                         Chủ đề
@@ -605,8 +592,8 @@ export function QuestionBank() {
                     </p>
                   </aside>
                   <section className="min-w-0">
-                    <div className="mb-4 flex flex-wrap gap-2">
-                      <label className="flex min-w-[220px] flex-1 items-center gap-2 rounded-lg border border-line bg-surface px-3 py-2.5">
+                    <div className="mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-line bg-surface p-2.5">
+                      <label className="flex min-w-[200px] flex-1 items-center gap-2 rounded-lg border border-line bg-surface-2/60 px-3 py-1.5 focus-within:border-accent">
                         <Search className="size-4 text-ink-4" />
                         <input
                           aria-label="Tìm câu hỏi theo nội dung hoặc tên nguồn"
@@ -620,7 +607,7 @@ export function QuestionBank() {
                         aria-label="Lọc theo nguồn"
                         value={sourceFilter}
                         onChange={(e) => setSourceFilter(e.target.value)}
-                        className="rounded-lg border border-line bg-surface px-3 py-2 text-sm text-ink"
+                        className="h-8 rounded-lg border border-line bg-surface px-2.5 text-xs font-medium text-ink outline-none focus:border-accent"
                       >
                         <option value="">Tất cả nguồn</option>
                         {bank.sources.map((s) => (
@@ -635,7 +622,7 @@ export function QuestionBank() {
                         onChange={(e) =>
                           setTypeFilter(e.target.value as "" | BankQuestionType)
                         }
-                        className="rounded-lg border border-line bg-surface px-3 py-2 text-sm text-ink"
+                        className="h-8 rounded-lg border border-line bg-surface px-2.5 text-xs font-medium text-ink outline-none focus:border-accent"
                       >
                         <option value="">Mọi dạng câu</option>
                         <option value="mc">Trắc nghiệm</option>
@@ -649,9 +636,9 @@ export function QuestionBank() {
                         onChange={(e) =>
                           setAnswerFilter(e.target.value as "" | "yes" | "no")
                         }
-                        className="rounded-lg border border-line bg-surface px-3 py-2 text-sm text-ink"
+                        className="h-8 rounded-lg border border-line bg-surface px-2.5 text-xs font-medium text-ink outline-none focus:border-accent"
                       >
-                        <option value="">Có & chưa có đáp án</option>
+                        <option value="">Tất cả đáp án</option>
                         <option value="yes">Đã có đáp án</option>
                         <option value="no">Chưa có đáp án</option>
                       </select>
@@ -761,7 +748,7 @@ export function QuestionBank() {
                                           : "",
                                     })
                                   }
-                                  className="rounded-sm p-1 text-ink-4 hover:bg-surface-2 hover:text-ink"
+                                  className="grid size-8 place-items-center rounded-sm text-ink-4 hover:bg-surface-2 hover:text-ink sm:size-7"
                                   aria-label={`Sửa ${question.label}`}
                                   title="Sửa câu hỏi & đáp án"
                                 >
@@ -776,7 +763,7 @@ export function QuestionBank() {
                                       label: question.label,
                                     })
                                   }
-                                  className="rounded-sm p-1 text-ink-4 hover:bg-surface-2 hover:text-danger"
+                                  className="grid size-8 place-items-center rounded-sm text-ink-4 hover:bg-surface-2 hover:text-danger sm:size-7"
                                   aria-label={`Xoá ${question.label}`}
                                   title="Xoá câu hỏi"
                                 >
@@ -856,28 +843,29 @@ export function QuestionBank() {
                   </section>
                 </div>
               ) : (
-                <div className="grid items-start gap-5 lg:grid-cols-[290px_minmax(0,1fr)]">
-                  <aside className="space-y-2">
+                <div className="grid items-start gap-4 lg:grid-cols-[260px_minmax(0,1fr)]">
+                  <aside className="space-y-2 lg:sticky lg:top-4">
                     {bank.sources.map((item) => (
                       <button
                         key={item.id}
                         type="button"
                         onClick={() => setSourceId(item.id)}
-                        className={`w-full rounded-lg border p-4 text-left ${item.id === sourceId ? "border-accent bg-accent-soft" : "border-line bg-surface hover:border-line-strong"}`}
+                        className={`w-full rounded-xl border p-3.5 text-left transition-colors ${item.id === sourceId ? "border-accent bg-accent-soft/60" : "border-line bg-surface hover:border-line-strong"}`}
                       >
-                        <span className="block text-sm font-semibold">
+                        <span className="line-clamp-2 block text-[13.5px] font-semibold text-ink">
                           {item.title}
                         </span>
                         <span
-                          className={`mt-2 block text-xs ${item.status === "failed" ? "text-danger" : "text-ink-3"}`}
+                          className={`mt-1.5 inline-flex items-center gap-1.5 text-[11.5px] ${item.status === "failed" ? "text-danger" : "text-ink-3"}`}
                         >
+                          <span className={`size-1.5 rounded-full ${item.status === "failed" ? "bg-danger" : "bg-ok"}`} />
                           {statusLabels[item.status]} ·{" "}
                           {new Date(item.createdAt).toLocaleDateString("vi-VN")}
                         </span>
                       </button>
                     ))}
                     {!bank.sources.length && (
-                      <p className="rounded-lg border border-line bg-surface p-5 text-sm text-ink-3">
+                      <p className="rounded-xl border border-line bg-surface p-5 text-sm text-ink-3">
                         Chưa có nguồn. Dùng “Chốt và lưu câu hỏi” trong trình
                         soạn đề.
                       </p>
@@ -886,35 +874,36 @@ export function QuestionBank() {
                   <section className="min-w-0">
                     {source ? (
                       <>
-                        <div className="mb-4 rounded-lg border border-line bg-surface p-5">
-                          <h2 className="text-lg font-semibold">
-                            {source.title}
-                          </h2>
-                          <p className="mt-1 break-all text-xs text-ink-3">
-                            Nguồn bất biến · Phiên bản{" "}
-                            {source.hash.slice(0, 12)} · {source.blocks.length}{" "}
-                            khối nội dung
-                          </p>
-                          <p className="mt-2 text-xs text-ink-3">
-                            {source.answerKey
-                              ? "Có giữ đáp án gốc khớp phiên bản; không gán tự động vào từng câu."
-                              : "Không có đáp án gốc khớp phiên bản này."}
-                          </p>
-                          {source.extractionMode === "native" && (
-                            <p className="mt-2 text-xs text-ok">
-                              Giữ cấu trúc từ đề soạn — không gọi AI tách lại. Kiểm tra câu bên dưới rồi xác nhận để AI phân loại kiến thức.
-                            </p>
-                          )}
-                          <div className="mt-4 flex flex-wrap gap-2">
-                            <button
-                              type="button"
-                              className={button}
-                              onClick={() => setPreviewSource((v) => !v)}
-                            >
-                              {previewSource
-                                ? "Ẩn bản gốc"
-                                : "Xem toàn bộ bản gốc"}
-                            </button>
+                        <div className="mb-4 rounded-xl border border-line bg-surface p-4 sm:p-5">
+                          <div className="flex flex-wrap items-start justify-between gap-3">
+                            <div className="min-w-0 flex-1">
+                              <h2 className="text-[17px] font-semibold text-ink">
+                                {source.title}
+                              </h2>
+                              <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11.5px]">
+                                <span className="rounded-md bg-surface-2 px-2 py-0.5 font-medium text-ink-2">
+                                  {source.blocks.length} khối nội dung
+                                </span>
+                                <span className={`rounded-md px-2 py-0.5 font-medium ${source.answerKey ? "bg-ok-soft text-ok" : "bg-surface-2 text-ink-3"}`}>
+                                  {source.answerKey ? "Có đáp án gốc" : "Chưa có đáp án gốc"}
+                                </span>
+                                {source.extractionMode === "native" && (
+                                  <span className="rounded-md bg-ok-soft px-2 py-0.5 font-medium text-ok">
+                                    Giữ cấu trúc chuẩn
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            <div className="flex shrink-0 flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                className={button}
+                                onClick={() => setPreviewSource((v) => !v)}
+                              >
+                                {previewSource
+                                  ? "Ẩn bản gốc"
+                                  : "Xem bản gốc"}
+                              </button>
                             {["pending", "processing", "failed"].includes(
                               source.status,
                             ) && (
@@ -952,6 +941,7 @@ export function QuestionBank() {
                               <Trash2 className="size-4" />
                               Xoá nguồn
                             </button>
+                            </div>
                           </div>
                           {source.error && (
                             <p

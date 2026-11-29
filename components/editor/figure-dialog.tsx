@@ -126,9 +126,12 @@ export function FigureDialog({ open, initialSpec, onClose, onInsert }: Props) {
   const [size, setSize] = useState<SizePreset>('65%');
   const [caption, setCaption] = useState('');
 
-  // Tab 1: AI Vector SVG
+  // Tab 1: AI Vector SVG or AI Image API
+  const [aiMode, setAiMode] = useState<'svg' | 'image'>('svg');
   const [aiPrompt, setAiPrompt] = useState('');
   const [aiSvg, setAiSvg] = useState('');
+  const [aiImageUrl, setAiImageUrl] = useState('');
+  const [aiImageStyle, setAiImageStyle] = useState<'line_art' | 'custom'>('line_art');
   const [aiPending, setAiPending] = useState(false);
   const [aiError, setAiError] = useState('');
 
@@ -218,6 +221,24 @@ export function FigureDialog({ open, initialSpec, onClose, onInsert }: Props) {
     setAiPending(true);
     setAiError('');
     try {
+      if (aiMode === 'image') {
+        const res = await fetch(basePath('/api/images/generate'), {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            prompt: promptText,
+            style: aiImageStyle === 'line_art' ? 'line_art' : undefined,
+          }),
+        });
+        const data = (await res.json()) as { url?: string; error?: string };
+        if (!res.ok || !data.url) {
+          setAiError(data.error ?? 'Không tạo được ảnh AI lúc này. Hãy thử lại.');
+          return;
+        }
+        setAiImageUrl(basePath(data.url));
+        return;
+      }
+
       const res = await fetch(basePath('/api/figures/generate'), {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -290,7 +311,7 @@ export function FigureDialog({ open, initialSpec, onClose, onInsert }: Props) {
   };
 
   const canInsert =
-    (tab === 'ai' && !!aiSvg && !aiPending) ||
+    (tab === 'ai' && (aiMode === 'svg' ? !!aiSvg : !!aiImageUrl) && !aiPending) ||
     (tab === 'upload' && (!!uploadedSrc || !!uploadedSvg)) ||
     (tab === 'parametric' && !!paramSvg && !paramPending);
 
@@ -301,7 +322,11 @@ export function FigureDialog({ open, initialSpec, onClose, onInsert }: Props) {
 
     let figureHtml = '';
     if (tab === 'ai') {
-      figureHtml = `<figure class="doc-figure"${styleAttr}>${aiSvg}${capHtml}</figure><p><br></p>`;
+      if (aiMode === 'image') {
+        figureHtml = `<figure class="doc-figure" data-rendered="true"${styleAttr}><img src="${escapeAttr(aiImageUrl)}" alt="${escapeAttr(caption.trim() || 'Hình minh họa AI')}" />${capHtml}</figure><p><br></p>`;
+      } else {
+        figureHtml = `<figure class="doc-figure"${styleAttr}>${aiSvg}${capHtml}</figure><p><br></p>`;
+      }
     } else if (tab === 'upload') {
       const body = uploadedSvg
         ? uploadedSvg
@@ -367,9 +392,70 @@ export function FigureDialog({ open, initialSpec, onClose, onInsert }: Props) {
         </button>
       </div>
 
-      {/* TAB 1: AI VECTOR SVG */}
+      {/* TAB 1: AI VECTOR SVG OR AI IMAGE API */}
       {tab === 'ai' && (
         <div className="mt-3 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex rounded-md border border-line bg-surface-2 p-0.5 text-[11.5px]">
+              <button
+                type="button"
+                onClick={() => {
+                  setAiMode('svg');
+                  setAiError('');
+                }}
+                className={cn(
+                  'rounded px-2.5 py-1 font-medium transition-colors',
+                  aiMode === 'svg' ? 'bg-surface text-ink shadow-xs' : 'text-ink-3 hover:text-ink',
+                )}
+              >
+                Vẽ Vector (SVG)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAiMode('image');
+                  setAiError('');
+                }}
+                className={cn(
+                  'rounded px-2.5 py-1 font-medium transition-colors',
+                  aiMode === 'image' ? 'bg-surface text-ink shadow-xs' : 'text-ink-3 hover:text-ink',
+                )}
+              >
+                Tạo ảnh AI (Minh họa)
+              </button>
+            </div>
+
+            {aiMode === 'image' && (
+              <div className="inline-flex items-center gap-1.5 text-[11px]">
+                <span className="text-ink-3">Phong cách:</span>
+                <button
+                  type="button"
+                  onClick={() => setAiImageStyle('line_art')}
+                  className={cn(
+                    'rounded border px-2 py-0.5 font-medium transition-colors',
+                    aiImageStyle === 'line_art'
+                      ? 'border-ink bg-ink text-surface'
+                      : 'border-line bg-surface text-ink-3 hover:text-ink',
+                  )}
+                >
+                  Nét đen trắng (Mặc định)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAiImageStyle('custom')}
+                  className={cn(
+                    'rounded border px-2 py-0.5 font-medium transition-colors',
+                    aiImageStyle === 'custom'
+                      ? 'border-accent bg-accent-soft text-accent'
+                      : 'border-line bg-surface text-ink-3 hover:text-ink',
+                  )}
+                >
+                  Theo prompt
+                </button>
+              </div>
+            )}
+          </div>
+
           <div className="flex gap-2">
             <textarea
               rows={2}
@@ -381,7 +467,11 @@ export function FigureDialog({ open, initialSpec, onClose, onInsert }: Props) {
                   void generateAiFigure(undefined, false);
                 }
               }}
-              placeholder="Mô tả bất kỳ hình nào: hình chóp S.ABCD, đồ thị y = x³ - 3x + 1, bảng biến thiên, mạch điện Vật lý, biểu đồ cột..."
+              placeholder={
+                aiMode === 'image'
+                  ? 'Mô tả hình minh họa (vd: học sinh đang làm thí nghiệm hóa học, khung cảnh làng quê... Mặc định nét đen trắng in đề; thêm "tô màu" nếu muốn đổi style)'
+                  : 'Mô tả bất kỳ hình nào: hình chóp S.ABCD, đồ thị y = x³ - 3x + 1, bảng biến thiên, mạch điện Vật lý, biểu đồ cột...'
+              }
               className="min-w-0 flex-1 resize-none rounded-md border border-line-strong bg-surface px-2.5 py-2 text-[13px] leading-snug text-ink outline-none focus:border-accent"
             />
             <div className="flex shrink-0 flex-col gap-1.5">
@@ -392,9 +482,15 @@ export function FigureDialog({ open, initialSpec, onClose, onInsert }: Props) {
                 className="inline-flex h-8 items-center justify-center gap-1.5 rounded-md bg-accent px-3 text-[12.5px] font-medium text-white hover:bg-accent-hover disabled:opacity-50"
               >
                 {aiPending ? <Loader2 className="size-3.5 animate-spin" /> : <Sparkles className="size-3.5" />}
-                {aiSvg ? 'Vẽ mới' : 'Vẽ hình'}
+                {aiMode === 'image'
+                  ? aiImageUrl
+                    ? 'Tạo lại'
+                    : 'Tạo ảnh'
+                  : aiSvg
+                    ? 'Vẽ mới'
+                    : 'Vẽ hình'}
               </button>
-              {aiSvg ? (
+              {aiMode === 'svg' && aiSvg ? (
                 <button
                   type="button"
                   disabled={!aiPrompt.trim() || aiPending}
@@ -408,29 +504,49 @@ export function FigureDialog({ open, initialSpec, onClose, onInsert }: Props) {
             </div>
           </div>
 
-          {/* Quick teaching templates */}
-          <div className="flex flex-wrap gap-1.5">
-            {AI_PRESETS.map((preset) => (
-              <button
-                key={preset.label}
-                type="button"
-                disabled={aiPending}
-                onClick={() => void generateAiFigure(preset.prompt, false)}
-                className="rounded-md border border-line bg-surface-2 px-2 py-1 text-[11.5px] text-ink-2 transition-colors hover:border-accent/50 hover:bg-accent-soft/50 hover:text-ink disabled:opacity-50"
-              >
-                {preset.label}
-              </button>
-            ))}
-          </div>
+          {/* Quick teaching templates (Vector SVG mode) */}
+          {aiMode === 'svg' && (
+            <div className="flex flex-wrap gap-1.5">
+              {AI_PRESETS.map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  disabled={aiPending}
+                  onClick={() => void generateAiFigure(preset.prompt, false)}
+                  className="rounded-md border border-line bg-surface-2 px-2 py-1 text-[11.5px] text-ink-2 transition-colors hover:border-accent/50 hover:bg-accent-soft/50 hover:text-ink disabled:opacity-50"
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+          )}
 
           <div className="grid min-h-[220px] place-items-center rounded-md border border-line bg-surface-2 p-3">
             {aiPending ? (
               <div className="flex flex-col items-center gap-2 text-ink-3">
                 <Loader2 className="size-5 animate-spin text-accent" />
-                <span className="text-[12.5px]">AI đang dựng hình vector chuẩn in ấn…</span>
+                <span className="text-[12.5px]">
+                  {aiMode === 'image'
+                    ? 'Đang gọi Image API tạo hình minh họa…'
+                    : 'AI đang dựng hình vector chuẩn in ấn…'}
+                </span>
               </div>
             ) : aiError ? (
               <p className="max-w-[420px] text-center text-[12.5px] leading-relaxed text-danger">{aiError}</p>
+            ) : aiMode === 'image' ? (
+              aiImageUrl ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={aiImageUrl}
+                  alt={caption || 'Ảnh AI minh họa'}
+                  style={{ width: size }}
+                  className="mx-auto max-h-[240px] rounded object-contain transition-all"
+                />
+              ) : (
+                <p className="max-w-[400px] text-center text-[12.5px] leading-relaxed text-ink-4">
+                  Dùng cho hình ảnh phức tạp (con người, sinh vật, thí nghiệm, bối cảnh). Mặc định vẽ <b>nét đen trắng không tô màu</b> để in đề sắc nét; trừ khi bạn ghi rõ style khác trong mô tả.
+                </p>
+              )
             ) : aiSvg ? (
               <div
                 style={{ width: size }}

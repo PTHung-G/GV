@@ -22,8 +22,15 @@ export function getPool(): Pool {
   const url = databaseUrl();
   if (!url) throw new Error('DATABASE_URL chưa được cấu hình.');
   if (!pool) {
+    const forceSsl =
+      process.env.DB_SSL?.trim().toLowerCase() === 'true' ||
+      /[?&]sslmode=(require|verify-ca|verify-full)/i.test(url) ||
+      /\.(supabase\.co|neon\.tech)\b/i.test(url);
     pool = new Pool({
       connectionString: url,
+      ...(forceSsl
+        ? { ssl: { rejectUnauthorized: process.env.DB_SSL_REJECT_UNAUTHORIZED?.trim().toLowerCase() !== 'false' } }
+        : {}),
       max: Math.max(1, Number(process.env.DB_POOL_MAX) || 10),
       idleTimeoutMillis: 30_000,
       connectionTimeoutMillis: 15_000,

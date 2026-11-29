@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useState } from 'react';
-import { AlertTriangle, ChevronDown, Coins, LayoutGrid, LogOut, Menu, ShieldCheck, UserRound, X } from 'lucide-react';
+import { AlertTriangle, ChevronDown, Coins, LayoutGrid, LogOut, Menu, MessageSquareHeart, ShieldCheck, UserRound, X } from 'lucide-react';
 import { useAuth } from '@/lib/auth-context';
 import { useDocs } from '@/lib/docs-store';
 import { ThemeSwitcher } from '@/lib/theme-context';
@@ -183,6 +183,16 @@ function AccountMenu() {
             >
               <Coins className="size-4 text-ink-3" /> Tài khoản &amp; Credit
             </Link>
+            <button
+              type="button"
+              onClick={() => {
+                close();
+                window.dispatchEvent(new CustomEvent('sdt:open-feedback'));
+              }}
+              className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-[14px] text-ink hover:bg-surface-3"
+            >
+              <MessageSquareHeart className="size-4 text-ink-3" /> Khảo sát &amp; Góp ý
+            </button>
             {user.role === 'admin' ? (
               <Link
                 href={alertBadge.count > 0 ? '/admin?tab=pipeline' : '/admin'}

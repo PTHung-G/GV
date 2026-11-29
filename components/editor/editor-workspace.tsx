@@ -124,6 +124,8 @@ export function EditorWorkspace({ docId }: { docId: string }) {
   const [zoom, setZoom] = useState(100);
   const [outlineOpen, setOutlineOpen] = useState(true);
   const [aiOpen, setAiOpen] = useState(true);
+  const [selectedLibraryIds, setSelectedLibraryIds] = useState<string[]>([]);
+  const [libraryRefreshTick, setLibraryRefreshTick] = useState(0);
   const [canvasMode, setCanvasMode] = useState<'a4' | 'focus'>('a4');
   const [autocompleteOn, setAutocompleteOn] = useState(true);
   const [emptyPromptDismissed, setEmptyPromptDismissed] = useState(false);
@@ -1670,7 +1672,13 @@ export function EditorWorkspace({ docId }: { docId: string }) {
 
         {/* COLUMN 1: Left Workspace Sidebar */}
         {outlineOpen && (
-          <EditorOutline
+          <>
+            <div
+              onClick={() => setOutlineOpen(false)}
+              aria-hidden="true"
+              className="no-print fixed inset-0 z-30 bg-ink/30 backdrop-blur-[1px] md:hidden"
+            />
+            <EditorOutline
             docId={doc.id}
             docTitle={title}
             docSubject={doc.subject}
@@ -1685,7 +1693,18 @@ export function EditorWorkspace({ docId }: { docId: string }) {
               setBankNotes((prev) => (prev.some((n) => n.id === note.id) ? prev : [...prev, note]));
               setAiOpen(true);
             }}
+            selectedLibraryIds={selectedLibraryIds}
+            onToggleLibraryFile={(id) => {
+              setSelectedLibraryIds((prev) => {
+                const exists = prev.includes(id);
+                if (!exists) setAiOpen(true);
+                return exists ? prev.filter((item) => item !== id) : [...prev, id];
+              });
+            }}
+            libraryRefreshTick={libraryRefreshTick}
+            onLibraryFilesChanged={() => setLibraryRefreshTick((t) => t + 1)}
           />
+          </>
         )}
 
         {/* OPTIONAL SPLIT-VIEW SOURCE REFERENCE PANE (Jenni PDF/Image Split) */}
@@ -2171,12 +2190,12 @@ export function EditorWorkspace({ docId }: { docId: string }) {
               {canvasMode === 'a4' ? (
                 <div
                   data-a4-dimensions-bar=""
-                  className="no-print mb-2.5 flex items-center justify-between gap-2 px-0.5 text-[11px] text-ink-4 select-none"
+                  className="no-print mb-2.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 px-0.5 text-[11px] text-ink-4 select-none"
                 >
-                  <span className="font-medium text-ink-3">
+                  <span className="font-medium whitespace-nowrap text-ink-3">
                     Khổ A4 · 210 × 297 mm
                   </span>
-                  <span>
+                  <span className="whitespace-nowrap">
                     Lề: Trên/Dưới/Trái 20 mm · Phải 15 mm ·{' '}
                     <b className="font-semibold text-ink-2">{spacerCount + 1} trang</b>
                   </span>
@@ -2505,7 +2524,7 @@ export function EditorWorkspace({ docId }: { docId: string }) {
                       onClick={() => flush()}
                       aria-current={active ? 'page' : undefined}
                       className={cn(
-                        'inline-flex items-center gap-1.5 border-r border-line/80 px-3.5 text-[12px] whitespace-nowrap transition-colors',
+                        'inline-flex items-center gap-1.5 border-r border-line/80 px-2.5 text-[11.5px] whitespace-nowrap transition-colors sm:px-3.5 sm:text-[12px]',
                         active
                           ? '-mt-px border-t-2 border-t-accent bg-surface font-semibold text-ink'
                           : 'font-medium text-ink-3 hover:bg-surface/60 hover:text-ink',
@@ -2542,7 +2561,7 @@ export function EditorWorkspace({ docId }: { docId: string }) {
                     type="button"
                     onClick={() => void generateAnswerKey()}
                     disabled={answerKey.state === 'loading'}
-                    className="inline-flex items-center gap-1 border-r border-line/80 px-3 text-[12px] font-medium whitespace-nowrap text-accent transition-colors hover:bg-surface/70 disabled:opacity-50"
+                    className="inline-flex items-center gap-1 border-r border-line/80 px-2.5 text-[11.5px] font-medium whitespace-nowrap text-accent transition-colors hover:bg-surface/70 disabled:opacity-50 sm:px-3 sm:text-[12px]"
                   >
                     {answerKey.state === 'loading' ? (
                       <>
@@ -2569,7 +2588,7 @@ export function EditorWorkspace({ docId }: { docId: string }) {
             </div>
 
             <span
-              className="flex shrink-0 items-center border-l border-line bg-surface-2 px-3 text-[11.5px] whitespace-nowrap text-ink-4 tabular-nums"
+              className="flex shrink-0 items-center border-l border-line bg-surface-2 px-2 text-[11px] whitespace-nowrap text-ink-4 tabular-nums sm:px-3 sm:text-[11.5px]"
               aria-live="polite"
             >
               <PageStats html={html} spacerCount={spacerCount} />
@@ -2579,6 +2598,11 @@ export function EditorWorkspace({ docId }: { docId: string }) {
 
         {/* COLUMN 3: Right AI Chat Drawer */}
         <div className={aiOpen ? 'contents' : 'hidden'}>
+          <div
+            onClick={() => setAiOpen(false)}
+            aria-hidden="true"
+            className="no-print fixed inset-0 z-30 bg-ink/30 backdrop-blur-[1px] lg:hidden"
+          />
           <AiPanel
             docId={doc.id}
             examTitle={title}
@@ -2596,6 +2620,10 @@ export function EditorWorkspace({ docId }: { docId: string }) {
             onOpenBank={() => setBankPickerOpen(true)}
             bankNotes={bankNotes}
             onRemoveBankNote={(id) => setBankNotes((prev) => prev.filter((n) => n.id !== id))}
+            selectedLibraryIds={selectedLibraryIds}
+            onChangeSelectedLibraryIds={setSelectedLibraryIds}
+            libraryRefreshTick={libraryRefreshTick}
+            onLibraryFilesChanged={() => setLibraryRefreshTick((t) => t + 1)}
             onReplace={(next, incomingStructure) => applyGenerated(next, incomingStructure, true)}
             selectedSnippet={selectedSnippet}
             onClearSelectedSnippet={() => setSelectedSnippet(null)}

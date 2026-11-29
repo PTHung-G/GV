@@ -30,7 +30,8 @@ import { splitEmbeddedAnswerKey } from '@/lib/exam-answer-split';
 import { compileExamMarkdownToDraft } from '@/lib/exam-markdown';
 import { assertSufficientCredits, markAiUsageFailed, withAiUsageContext } from '@/lib/server/credits';
 import { runAgentHarness } from '@/lib/server/agent-harness';
-import { getAgentSkill } from '@/lib/server/agent-skills';
+import { getAgentSkill, getVisualSkillPrompt } from '@/lib/server/agent-skills';
+import { buildLibraryContextNotes } from '@/lib/server/file-library';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -73,24 +74,8 @@ d) ...
 —————— HẾT ——————
 *Thí sinh không được sử dụng tài liệu. Cán bộ coi thi không giải thích gì thêm.*
 
-HÌNH VẼ MINH HỌA (CHÍNH XÁC THEO ĐÚNG BÀI TOÁN, tối đa 4 hình mỗi đề):
-1. Dùng JSON trong \`:::figure\` để máy chủ tự tính tọa độ chính xác tuyệt đối cho MỌI hình học phẳng 2D:
-   - \`triangle-right\`     : ab, ac (cm), altitude (true/false)
-   - \`triangle-sides\`     : a, b, c (cm)
-   - \`circle-tangents\`    : r (bán kính), d (khoảng cách OA)
-   - \`semicircle-tangents\`: r (bán kính), angle (độ 25..155), showIJ (true/false) — đường tròn đường kính AB, tiếp tuyến tại C cắt tiếp tuyến A, B ở M, N (kèm I = OM ∩ AC, J = ON ∩ BC)
-   - \`parabola\`           : a, b, c
-   - \`script\`             : JS sandbox \`@mathigon/euclid\` cho MỌI hình Toán 2D/3D phức tạp, đồ thị hàm số: \`{"kind":"script","code":"const O=pt('O',0,0,'below');...","caption":"Hình 1"}\` (có \`pt,seg,dashed,circle,rightAngle,label,project3D,axes,plot,Circle,Line,Triangle,intersections\`).
-   - \`chemistry\`          : \`{"kind":"chemistry","smiles":"...","caption":"Hình 1"}\` (công thức cấu tạo Hóa học).
-   - \`chart\`              : \`{"kind":"chart","vegaLite":{...},"caption":"Biểu đồ 1"}\` (biểu đồ Địa lý/Thống kê).
-   - \`mermaid\`            : \`{"kind":"mermaid","code":"graph TD\\nA-->B","caption":"Sơ đồ 1"}\` (sơ đồ Sinh/Sử/Văn).
-   TUYỆT ĐỐI KHÔNG tự đoán tọa độ \`<svg>\` cho hình học phẳng 2D!
-2. Với các hình KHÔNG thuộc 4 dạng trên (Oxyz, mặt phẳng (P), hình chóp, hình thang, tam giác nội tiếp, đồ thị khác...), tự vẽ SVG sạch trong \`:::figure\`:
-:::figure
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 260" width="380" height="260" role="img" aria-label="...">...</svg>
-<caption>Hình 1</caption>
-:::
-   (nét vẽ \`stroke="currentColor" stroke-width="1.5" fill="none"\`, nét khuất \`stroke-dasharray="4 3"\`, giữ toàn bộ hình/nhãn trong vùng an toàn x: 36..344, y: 36..224).
+${getVisualSkillPrompt()}
+(Tối đa 4 hình mỗi đề thi.)
 
 CÔNG THỨC TOÁN:
 - Bắt buộc viết bằng LaTeX trong \`$...$\` (inline) hoặc \`$$...$$\` (display). Viết thẳng \`\\frac\`, \`\\sqrt\`, \`\\begin{cases}...\\end{cases}\` (KHÔNG double-escape \`\\\\\`).
@@ -251,9 +236,13 @@ export async function POST(req: NextRequest) {
                 return '<figure class="doc-figure" data-figure-error="">[Hình vẽ vượt giới hạn 4 hình mỗi đề.]</figure>';
               },
             );
-            const embedded = await embedFigures(block.html, (done, total) => {
-              sse.progress('figures', `Đang dựng hình ${done}/${total} trong khối…`, 2);
-            });
+            const embedded = await embedFigures(
+              block.html,
+              (done, total) => {
+                sse.progress('figures', `Đang dựng hình ${done}/${total} trong khối…`, 2);
+              },
+              { ownerId: user.id },
+            );
             block.html = embedded.html;
             warnings.push(...embedded.warnings);
           }
@@ -275,7 +264,8 @@ export async function POST(req: NextRequest) {
                   rolePrompt: `Bạn là chuyên gia sửa hình vẽ bị lỗi trong đề thi.\n\n${figSkill}`,
                   goal: `Đề thi có ${brokenMatches.length} hình bị lỗi (${warnings.join(' | ')}).\nNgữ cảnh đề:\n${compactHtmlForAi(html).slice(0, 6000)}\n\nHãy dựng lại các đặc tả hình bị lỗi, dùng tool verify_figure để kiểm tra render SVG thành công rồi trả action="final".`,
                   finalSchemaDescription: '{"figures":[{"index":0,"spec":{"kind":"...","...":"..."}}]}',
-                  includeBuiltinTools: ['verify_figure', 'load_skill'],
+                  includeBuiltinTools: ['verify_figure', 'generate_image', 'load_skill'],
+                  ownerId: user.id,
                   maxSteps: 3,
                   reasoning: 'fast',
                   signal: controller.signal,
@@ -289,7 +279,7 @@ export async function POST(req: NextRequest) {
                   const target = brokenMatches[item.index]?.[0];
                   if (!target || !item.spec) continue;
                   const placeholder = `<figure data-figure-spec='${JSON.stringify(item.spec).replace(/'/g, '&#39;')}'></figure>`;
-                  const fixed = await embedFigures(placeholder);
+                  const fixed = await embedFigures(placeholder, undefined, { ownerId: user.id });
                   if (!/data-figure-error/i.test(fixed.html)) {
                     html = html.replace(target, fixed.html);
                   }
@@ -344,6 +334,10 @@ export async function POST(req: NextRequest) {
           ? { exam: { title: body.examTitle, content: html, structure } }
           : { content: html, structure }),
       };
+      const libNotes = await buildLibraryContextNotes(user.id, body.libraryFileIds, body.prompt ?? '', 8);
+      if (libNotes.length) {
+        body.contextNotes = [...(body.contextNotes ?? []), ...libNotes];
+      }
       if (body.conversationId && body.turnId) {
         await patchConversationTurn(user.id, body.conversationId, body.turnId, {
           status: 'completed', text: result.reply, tool: 'generate_exam', payload: { html, action, structure }, issues: warnings,
@@ -355,6 +349,10 @@ export async function POST(req: NextRequest) {
     } catch (err) {
       markAiUsageFailed();
       console.error('[chat-exam] generation error:', err);
+      const libNotes = await buildLibraryContextNotes(user.id, body.libraryFileIds, body.prompt ?? '', 8);
+      if (libNotes.length) {
+        body.contextNotes = [...(body.contextNotes ?? []), ...libNotes];
+      }
       if (body.conversationId && body.turnId) {
         await patchConversationTurn(user.id, body.conversationId, body.turnId, {
           status: req.signal.aborted ? 'cancelled' : 'failed',

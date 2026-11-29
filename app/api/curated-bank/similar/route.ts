@@ -1,19 +1,36 @@
 import { NextResponse } from 'next/server';
-import { jsonError, readJson } from '@/lib/server/http';
+import { currentUser } from '@/lib/server/auth';
+import { HttpError, jsonError, readJson } from '@/lib/server/http';
 import { findSimilarCuratedQuestions } from '@/lib/server/curated-bank';
 import { enforceRateLimit } from '@/lib/server/rate-limit';
+import {
+  enforceDailyQuota,
+  extractRequestMeta,
+  getPlanDailyQuotas,
+  logUserActivity,
+} from '@/lib/server/security-monitor';
 import type { CuratedQuestionType } from '@/lib/curated-bank/types';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function POST(req: Request) {
+  const meta = extractRequestMeta(req);
+  let userId: string | null = null;
   try {
-    const ip =
-      req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
-      req.headers.get('x-real-ip')?.trim() ||
-      'anon';
-    enforceRateLimit('curated-bank-similar', ip, 45, 60_000);
+    const user = await currentUser().catch(() => null);
+    userId = user?.id ?? null;
+    enforceRateLimit('curated-bank-similar', userId ?? meta.ip, 45, 60_000);
+    const quotas = getPlanDailyQuotas(user?.plan);
+    await enforceDailyQuota({
+      scope: 'curated_bank_similar',
+      actorKey: userId ? `user:${userId}` : `ip:${meta.ip}`,
+      limit: quotas.curatedBankSimilar,
+      label: 'đổi câu tương tự',
+      ip: meta.ip,
+      userId,
+      path: meta.path,
+    });
 
     const body = await readJson<{
       uid?: unknown;
@@ -53,8 +70,28 @@ export async function POST(req: Request) {
       limit: typeof body.limit === 'number' ? body.limit : 6,
     });
 
+    void logUserActivity({
+      userId,
+      ip: meta.ip,
+      userAgent: meta.userAgent,
+      action: 'curated_bank.similar',
+      method: meta.method,
+      path: meta.path,
+      statusCode: 200,
+    });
+
     return NextResponse.json(result, { headers: { 'Cache-Control': 'no-store' } });
   } catch (err) {
+    const statusCode = err instanceof HttpError ? err.status : 500;
+    void logUserActivity({
+      userId,
+      ip: meta.ip,
+      userAgent: meta.userAgent,
+      action: 'curated_bank.similar',
+      method: meta.method,
+      path: meta.path,
+      statusCode,
+    });
     return jsonError(err);
   }
 }

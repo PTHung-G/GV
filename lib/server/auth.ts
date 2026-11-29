@@ -140,7 +140,7 @@ const USER_SELECT = `id, email, name, password_hash, avatar_color, points,
   school, subject_focus, phone, created_at, last_login_at`;
 
 function isConfiguredAdminEmail(email: string): boolean {
-  const raw = process.env.ADMIN_EMAILS ?? 'pthung310106@gmail.com';
+  const raw = process.env.ADMIN_EMAILS ?? '';
   const set = new Set(
     raw
       .split(',')

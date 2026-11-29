@@ -11,6 +11,7 @@ import { sceneToSvg } from '@/lib/geometry/svg';
 import { tikzDocument } from '@/lib/geometry/tikz';
 import { renderUniversalFigure, type UniversalFigureSpec } from '@/lib/geometry/universal-figure';
 import { LatexUnavailableError, compileTikz, figurePrefix, namespaceSvgIds } from '@/lib/server/latex';
+import { generateExamImage } from '@/lib/server/image-gen';
 
 const MAX_FIGURES = 8;
 
@@ -22,6 +23,7 @@ export type EmbedResult = { html: string; warnings: string[] };
 export async function embedFigures(
   html: string,
   onProgress?: (done: number, total: number) => void,
+  opts?: { ownerId?: string },
 ): Promise<EmbedResult> {
   const matches = [...html.matchAll(PLACEHOLDER)];
   if (!matches.length) return { html, warnings: [] };
@@ -53,6 +55,27 @@ export async function embedFigures(
 
     try {
       const kind = (spec as { kind?: string }).kind;
+      if (kind === 'ai_image') {
+        const aiSpec = spec as unknown as {
+          prompt?: string;
+          style?: string | null;
+          caption?: string;
+        };
+        const img = await generateExamImage({
+          ownerId: opts?.ownerId ?? 'system',
+          prompt: String(aiSpec.prompt ?? ''),
+          style: aiSpec.style ?? null,
+        });
+        const capText = typeof aiSpec.caption === 'string' ? aiSpec.caption : '';
+        const capHtml = capText ? `<figcaption>${escapeHtml(capText)}</figcaption>` : '';
+        replacements.push({
+          from: whole,
+          to: `<figure class="doc-figure"${blockAttr} contenteditable="false" data-rendered="true"><img src="${escapeHtml(img.url)}" alt="${escapeHtml(capText || 'Hình minh họa AI')}" style="width:65%;max-width:100%;height:auto;" />${capHtml}</figure>`,
+        });
+        drawn += 1;
+        continue;
+      }
+
       let rawSvg: string;
       if (
         kind === 'script' ||

@@ -127,14 +127,22 @@ export function SystemBankExplorer() {
 
     const timer = setTimeout(() => {
       void fetch(basePath(`/api/curated-bank/questions?${params.toString()}`), { cache: 'no-store' })
-        .then((r) => r.json())
-        .then((data: { total?: number; items?: CuratedQuestion[] }) => {
+        .then(async (r) => {
+          const data = (await r.json()) as {
+            total?: number;
+            items?: CuratedQuestion[];
+            error?: string;
+          };
+          if (!r.ok) throw new Error(data.error || 'Không tải được danh sách câu hỏi.');
+          return data;
+        })
+        .then((data) => {
           if (!active) return;
           setQuestions(Array.isArray(data.items) ? data.items : []);
           setTotal(typeof data.total === 'number' ? data.total : 0);
         })
-        .catch(() => {
-          if (active) setError('Không tải được danh sách câu hỏi.');
+        .catch((err) => {
+          if (active) setError(err instanceof Error ? err.message : 'Không tải được danh sách câu hỏi.');
         })
         .finally(() => {
           if (active) setLoading(false);

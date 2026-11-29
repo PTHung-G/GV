@@ -95,11 +95,11 @@ export default function HomePage() {
 
             <h1
               id="hero-title"
-              className="mx-auto mt-6 max-w-[820px] text-[40px] leading-[1.08] font-semibold tracking-[-0.04em] text-balance sm:text-[58px] lg:text-[66px]"
+              className="mx-auto mt-6 max-w-[820px] text-[36px] leading-[1.1] font-semibold tracking-[-0.04em] text-balance sm:text-[58px] lg:text-[66px]"
             >
               Soạn đề chuẩn xác,
               <br />
-              chấm bài <RotatingPhrase />.
+              chấm bài <span className="whitespace-nowrap"><RotatingPhrase />.</span>
             </h1>
 
             <p className="mx-auto mt-5 max-w-[580px] text-[15.5px] leading-7 text-ink-2 sm:text-[17px]">

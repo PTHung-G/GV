@@ -12,6 +12,7 @@ import {
   Copy,
   FileEdit,
   FileOutput,
+  FileText,
   Image as ImageIcon,
   KeyRound,
   Loader2,
@@ -26,160 +27,14 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { renderMathInHtml } from '@/lib/math';
+import { formatAssistantMessageHtml } from '@/lib/chat-markdown';
 import { sanitizeExamHtml } from '@/lib/html-sanitize';
 import { reconcileStructure, type StructuredExam } from '@/lib/structured-exam';
 import { generateExam, patchExamQuestions, planExam, streamChatReply, verifyExam } from '@/lib/chat-exam-client';
 import type { AgentTool } from '@/lib/server/chat-exam-types';
 import { loadCustomPrompts, subscribeCustomPrompts } from '@/lib/custom-prompts';
 import { SLASH_PROMPTS, type SlashPromptItem } from './floating-ask-bar';
-
-function formatInlineMarkdown(escaped: string): string {
-  return escaped
-    .replace(/\*\*([^*\n]+)\*\*/g, '<strong class="font-semibold text-ink">$1</strong>')
-    .replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>')
-    .replace(
-      /`([^`\n]+)`/g,
-      '<code class="rounded-sm bg-surface-2 px-1 py-0.5 font-mono text-[11.5px] text-ink">$1</code>',
-    );
-}
-
-function formatAssistantMessageHtml(raw: string): string {
-  if (!raw) return '';
-  // Normalize \(...\) and \[...\] (including multi-line display math) into $...$ / $$...$$ so KaTeX renders all formulas.
-  const normalizedMath = raw
-    .replace(/\\\[([\s\S]*?)\\\]/g, (_m, inner: string) => `\n$$${inner.replace(/\s*\r?\n\s*/g, ' ').trim()}$$\n`)
-    .replace(/\\\(([\s\S]*?)\\\)/g, (_m, inner: string) => `$${inner.trim()}$`);
-
-  const escaped = normalizedMath
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
-
-  const lines = escaped.split(/\r?\n/);
-  const out: string[] = [];
-  let inUl = false;
-  let inOl = false;
-
-  const closeLists = () => {
-    if (inUl) {
-      out.push('</ul>');
-      inUl = false;
-    }
-    if (inOl) {
-      out.push('</ol>');
-      inOl = false;
-    }
-  };
-
-  const splitPipeRow = (row: string) =>
-    row
-      .trim()
-      .replace(/^\|/, '')
-      .replace(/\|$/, '')
-      .split('|')
-      .map((cell) => cell.trim());
-
-  const isSeparatorRow = (row: string) =>
-    /^\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?$/.test(row.trim());
-
-  for (let i = 0; i < lines.length; i += 1) {
-    const trimmed = lines[i].trim();
-    if (!trimmed) {
-      closeLists();
-      continue;
-    }
-
-    // GFM Markdown table
-    if (trimmed.includes('|') && i + 1 < lines.length && isSeparatorRow(lines[i + 1])) {
-      closeLists();
-      const headers = splitPipeRow(trimmed);
-      i += 1; // skip separator row
-      const bodyRows: string[][] = [];
-      while (i + 1 < lines.length && lines[i + 1].trim().includes('|') && !/^#{1,4}\s/.test(lines[i + 1].trim())) {
-        i += 1;
-        bodyRows.push(splitPipeRow(lines[i]));
-      }
-      out.push(
-        '<div class="my-2 overflow-x-auto rounded-md border border-line"><table class="w-full border-collapse text-[12px]"><thead><tr class="border-b border-line bg-surface-2">',
-        headers.map((h) => `<th class="px-2 py-1.5 text-left font-semibold text-ink">${formatInlineMarkdown(h)}</th>`).join(''),
-        '</tr></thead><tbody>',
-        bodyRows
-          .map(
-            (r) =>
-              `<tr class="border-b border-line/60 last:border-0">${r
-                .map((c) => `<td class="px-2 py-1.5 align-top text-ink-2">${formatInlineMarkdown(c)}</td>`)
-                .join('')}</tr>`,
-          )
-          .join(''),
-        '</tbody></table></div>',
-      );
-      continue;
-    }
-
-    if (/^-{3,}$/.test(trimmed)) {
-      closeLists();
-      out.push('<hr class="my-2.5 border-line" />');
-      continue;
-    }
-    const h4 = trimmed.match(/^####\s+(.+)$/);
-    if (h4) {
-      closeLists();
-      out.push(`<h5 class="mt-2.5 mb-1 text-[12.5px] font-semibold text-ink">${formatInlineMarkdown(h4[1])}</h5>`);
-      continue;
-    }
-    const h3 = trimmed.match(/^###\s+(.+)$/);
-    if (h3) {
-      closeLists();
-      out.push(`<h4 class="mt-3 mb-1 text-[13px] font-semibold text-ink">${formatInlineMarkdown(h3[1])}</h4>`);
-      continue;
-    }
-    const h2 = trimmed.match(/^##?\s+(.+)$/);
-    if (h2) {
-      closeLists();
-      out.push(`<h3 class="mt-3 mb-1.5 text-[13.5px] font-semibold text-ink">${formatInlineMarkdown(h2[1])}</h3>`);
-      continue;
-    }
-    const bq = trimmed.match(/^&gt;\s*(.+)$/);
-    if (bq) {
-      closeLists();
-      out.push(
-        `<blockquote class="my-1.5 border-l-2 border-accent/50 pl-2.5 text-[12.5px] text-ink-2">${formatInlineMarkdown(bq[1])}</blockquote>`,
-      );
-      continue;
-    }
-    const ul = trimmed.match(/^[-*•]\s+(.+)$/);
-    if (ul) {
-      if (inOl) {
-        out.push('</ol>');
-        inOl = false;
-      }
-      if (!inUl) {
-        out.push('<ul class="my-1.5 list-disc space-y-1 pl-4">');
-        inUl = true;
-      }
-      out.push(`<li>${formatInlineMarkdown(ul[1])}</li>`);
-      continue;
-    }
-    const ol = trimmed.match(/^(\d+)[.)]\s+(.+)$/);
-    if (ol) {
-      if (inUl) {
-        out.push('</ul>');
-        inUl = false;
-      }
-      if (!inOl) {
-        out.push(`<ol start="${Number(ol[1])}" class="my-1.5 list-decimal space-y-1 pl-4">`);
-        inOl = true;
-      }
-      out.push(`<li>${formatInlineMarkdown(ol[2])}</li>`);
-      continue;
-    }
-
-    closeLists();
-    out.push(`<p class="my-1.5 first:mt-0 last:mb-0">${formatInlineMarkdown(trimmed)}</p>`);
-  }
-  closeLists();
-  return renderMathInHtml(out.join(''));
-}
+import { FileLibraryDialog, type LibraryFileItem } from './file-library-dialog';
 
 function extractDraftUnits(rawHtml: string): Array<{ label: string; html: string; renderedHtml: string }> {
   if (typeof window === 'undefined' || !rawHtml.trim()) return [];
@@ -302,6 +157,10 @@ export function AiPanel({
   onOpenBank,
   bankNotes = [],
   onRemoveBankNote,
+  selectedLibraryIds: controlledSelectedLibraryIds,
+  onChangeSelectedLibraryIds,
+  libraryRefreshTick = 0,
+  onLibraryFilesChanged,
   selectedSnippet,
   onClearSelectedSnippet,
   pendingPrompt,
@@ -322,6 +181,10 @@ export function AiPanel({
   onOpenBank?: () => void;
   bankNotes?: Array<{ id: string; label: string; content: string }>;
   onRemoveBankNote?: (id: string) => void;
+  selectedLibraryIds?: string[];
+  onChangeSelectedLibraryIds?: (ids: string[] | ((prev: string[]) => string[])) => void;
+  libraryRefreshTick?: number;
+  onLibraryFilesChanged?: () => void;
   selectedSnippet?: string | null;
   onClearSelectedSnippet?: () => void;
   pendingPrompt?: { id: string; text: string } | null;
@@ -367,8 +230,27 @@ export function AiPanel({
   const [ocrBusy, setOcrBusy] = useState(false);
   const [attachedOcr, setAttachedOcr] = useState<{ count: number; content: string } | null>(null);
   const ocrInputRef = useRef<HTMLInputElement>(null);
+  const [libraryFiles, setLibraryFiles] = useState<LibraryFileItem[]>([]);
+  const [internalSelectedLibraryIds, setInternalSelectedLibraryIds] = useState<string[]>([]);
+  const selectedLibraryIds = controlledSelectedLibraryIds ?? internalSelectedLibraryIds;
+  const setSelectedLibraryIds = onChangeSelectedLibraryIds ?? setInternalSelectedLibraryIds;
+  const [fileLibraryOpen, setFileLibraryOpen] = useState(false);
   const [panelWidth, setPanelWidth] = useState(368);
   const consumedPromptRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!user) return;
+    let active = true;
+    fetch(basePath('/api/libraries'), { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { files?: LibraryFileItem[] } | null) => {
+        if (active && Array.isArray(d?.files)) setLibraryFiles(d.files);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [user, libraryRefreshTick]);
 
   useEffect(() => {
     try {
@@ -656,6 +538,7 @@ export function AiPanel({
           turnId: botId,
           plannerHistory: history,
           exam: examContent ? { title: examTitle, content: examContent } : undefined,
+          ...(selectedLibraryIds.length ? { libraryFileIds: selectedLibraryIds } : {}),
           ...(contextNotes.length ? { contextNotes } : {}),
           reasoning: REASONING[level],
         },
@@ -725,6 +608,7 @@ export function AiPanel({
             prompt,
             examTitle,
             currentExam: examContent ? { title: examTitle, content: examContent } : undefined,
+            ...(selectedLibraryIds.length ? { libraryFileIds: selectedLibraryIds } : {}),
             ...(contextNotes.length ? { contextNotes } : {}),
             reasoning: REASONING[level],
           },
@@ -803,6 +687,7 @@ export function AiPanel({
             prompt: planned.templatePrompt || prompt,
             examTitle,
             currentExam: { title: examTitle, content: examContent },
+            ...(selectedLibraryIds.length ? { libraryFileIds: selectedLibraryIds } : {}),
             ...(contextNotes.length ? { contextNotes } : {}),
             reasoning: REASONING[level],
           },
@@ -853,6 +738,7 @@ export function AiPanel({
           examTitle,
           contextSource: examContent ? 'current_exam' : 'none',
           ...(planned.action ? { action: planned.action } : {}),
+          ...(selectedLibraryIds.length ? { libraryFileIds: selectedLibraryIds } : {}),
           ...(contextNotes.length ? { contextNotes } : {}),
           prompt: planned.templatePrompt || prompt,
           planned: true,
@@ -991,6 +877,24 @@ export function AiPanel({
           item.label.toLowerCase().includes(slashQuery),
       )
     : [];
+
+  const atMatch = /(?:^|\s)@([^\s@]*)$/.exec(input);
+  const atQuery = atMatch ? atMatch[1].toLowerCase() : '';
+  const atFileMatches = atMatch
+    ? libraryFiles
+        .filter(
+          (f) =>
+            !atQuery ||
+            f.title.toLowerCase().includes(atQuery) ||
+            f.fileName.toLowerCase().includes(atQuery) ||
+            f.folder.toLowerCase().includes(atQuery),
+        )
+        .slice(0, 6)
+    : [];
+
+  const selectedLibraryFiles = selectedLibraryIds
+    .map((id) => libraryFiles.find((f) => f.id === id))
+    .filter((f): f is LibraryFileItem => Boolean(f));
 
   return (
     <aside
@@ -1459,8 +1363,32 @@ export function AiPanel({
             onClick={onOpenBank}
             className="inline-flex h-6 items-center gap-1 rounded-md border border-dashed border-line-strong px-2 text-[11px] text-ink-3 transition-colors hover:bg-surface-2 hover:text-ink"
           >
-            <Plus className="size-3" /> Kho tài liệu
+            <Plus className="size-3" /> Kho câu
           </button>
+          <button
+            type="button"
+            onClick={() => (user ? setFileLibraryOpen(true) : openDialog('Đăng nhập để dùng Kho tài liệu cá nhân'))}
+            className="inline-flex h-6 items-center gap-1 rounded-md border border-dashed border-line-strong px-2 text-[11px] text-ink-3 transition-colors hover:bg-surface-2 hover:text-ink"
+          >
+            <FileText className="size-3" /> + Tải / Chọn file
+          </button>
+          {selectedLibraryFiles.map((file) => (
+            <span
+              key={file.id}
+              className="inline-flex h-6 max-w-[170px] items-center gap-1 rounded-md bg-ok-soft px-2 text-[11px] font-medium text-ok"
+            >
+              <FileText className="size-3 shrink-0" />
+              <span className="truncate">{file.title}</span>
+              <button
+                type="button"
+                aria-label={`Bỏ tài liệu ${file.title}`}
+                onClick={() => setSelectedLibraryIds((prev) => prev.filter((id) => id !== file.id))}
+                className="hover:text-ink"
+              >
+                <X className="size-3" />
+              </button>
+            </span>
+          ))}
           {bankNotes.map((note) => (
             <span
               key={note.id}
@@ -1484,6 +1412,40 @@ export function AiPanel({
 
       {/* Composer */}
       <div className="relative shrink-0 px-3 pt-1.5 pb-2.5">
+        {atMatch && (
+          <div className="absolute inset-x-3 bottom-full z-20 mb-1 overflow-hidden rounded-lg border border-line-strong bg-surface p-1 shadow-[var(--shadow-lg)]">
+            {atFileMatches.length === 0 ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setInput((prev) => prev.replace(/@[^\s@]*$/, '').trimEnd());
+                  setFileLibraryOpen(true);
+                }}
+                className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-accent hover:bg-surface-2"
+              >
+                <span>+ Tải tài liệu mới vào Kho cá nhân…</span>
+              </button>
+            ) : (
+              atFileMatches.map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => {
+                    setSelectedLibraryIds((prev) => (prev.includes(f.id) ? prev : [...prev, f.id]));
+                    setInput((prev) => prev.replace(/@[^\s@]*$/, '').trimEnd() + (prev.replace(/@[^\s@]*$/, '').trim() ? ' ' : ''));
+                  }}
+                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] hover:bg-surface-2"
+                >
+                  <span className="flex min-w-0 items-center gap-1.5 font-medium text-ink">
+                    <FileText className="size-3.5 shrink-0 text-accent" />
+                    <span className="truncate">{f.title}</span>
+                  </span>
+                  <span className="shrink-0 text-[11px] text-ink-4">{f.folder}</span>
+                </button>
+              ))
+            )}
+          </div>
+        )}
         {slashMatches.length > 0 && (
           <div className="absolute inset-x-3 bottom-full z-20 mb-1 overflow-hidden rounded-lg border border-line-strong bg-surface p-1 shadow-[var(--shadow-lg)]">
             {slashMatches.map((item) => (
@@ -1635,6 +1597,16 @@ export function AiPanel({
           Trợ lý AI có thể mắc sai sót. Hãy kiểm tra kỹ nội dung nhé.
         </p>
       </div>
+      <FileLibraryDialog
+        open={fileLibraryOpen}
+        onClose={() => setFileLibraryOpen(false)}
+        selectedIds={selectedLibraryIds}
+        onChangeSelected={setSelectedLibraryIds}
+        onFilesUpdated={(files) => {
+          setLibraryFiles(files);
+          onLibraryFilesChanged?.();
+        }}
+      />
     </aside>
   );
 }

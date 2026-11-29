@@ -21,6 +21,7 @@ import { compactHtmlForAi } from '@/lib/html-sanitize';
 import { memoryPrompt, readMemory } from '@/lib/server/memory';
 import { assertSufficientCredits, markAiUsageFailed, withAiUsageContext } from '@/lib/server/credits';
 import { getAgentSkill } from '@/lib/server/agent-skills';
+import { buildLibraryContextNotes } from '@/lib/server/file-library';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -58,8 +59,10 @@ type ReplyRequest = {
   turnId?: string;
   mode?: 'chat' | 'review_exam';
   prompt?: string;
+  pagePath?: string;
   examTitle?: string;
   currentExam?: { title?: string; content: string };
+  libraryFileIds?: string[];
   contextNotes?: string[];
   reasoning?: ReasoningLevel;
 };
@@ -147,12 +150,30 @@ export async function POST(req: NextRequest) {
       for (const note of body.contextNotes ?? []) {
         userParts.push(`---\nNgữ cảnh bổ sung:\n${note}`);
       }
+      const libNotes = await buildLibraryContextNotes(user.id, body.libraryFileIds, body.prompt ?? '', 8);
+      for (const note of libNotes) {
+        userParts.push(`---\nNgữ liệu từ tệp tài liệu đã chọn:\n${note}`);
+      }
 
       const linterSkill = mode === 'review_exam' ? getAgentSkill('exam_qa_linter')?.instructions : '';
+      const websiteGuideSkill = mode === 'chat' ? getAgentSkill('website_guide')?.instructions : '';
+      const currentPage = body.pagePath?.trim();
+      const isEditorPage = !currentPage || currentPage.startsWith('/doc/');
+      const pageContextNote = currentPage
+        ? `\n\nNGỮ CẢNH TRANG HIỆN TẠI:\n- Người dùng đang ở đường dẫn: ${currentPage}.\n${
+            isEditorPage
+              ? '- Người dùng ĐANG ở trong Trình soạn đề A4 (có thể sửa đề, tạo đáp án, xuất đề trực tiếp).'
+              : '- Người dùng ĐANG Ở NGOÀI Trình soạn đề A4 (không có tờ đề nào đang mở để sửa trực tiếp). Nếu người dùng yêu cầu sửa đề, chèn câu vào đề, tạo đáp án cho đề đang mở hoặc xuất Word/PDF/trộn mã đề, hãy giải thích rõ rằng thao tác chỉnh sửa/xuất đề trực tiếp chỉ thực hiện được trong Trình soạn đề A4 và hướng dẫn họ mở đề tại [Đề thi của tôi](/my-exams). Vẫn hỗ trợ giải đáp kiến thức, tư vấn và hướng dẫn thao tác trên trang hiện tại bình thường.'
+          }`
+        : '';
+      const systemContent =
+        mode === 'review_exam'
+          ? `${REVIEW_SYSTEM}\n\n${linterSkill ?? ''}`
+          : `${CHAT_SYSTEM}${pageContextNote}\n\n${websiteGuideSkill ?? ''}`;
       const messages = [
         {
           role: 'system' as const,
-          content: mode === 'review_exam' ? `${REVIEW_SYSTEM}\n\n${linterSkill ?? ''}` : CHAT_SYSTEM,
+          content: systemContent,
         },
         ...(remembered ? [{ role: 'system' as const, content: remembered }] : []),
         ...(history.at(-1)?.role === 'user' ? history.slice(0, -1) : history),

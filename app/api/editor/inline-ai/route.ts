@@ -9,7 +9,7 @@ import { compactHtmlForAi, sanitizeExamHtml } from '@/lib/html-sanitize';
 import { parseInlineEditExamMarkdown } from '@/lib/exam-markdown';
 import { embedFigures } from '@/lib/geometry/embed';
 import { assertSufficientCredits, withAiUsageContext } from '@/lib/server/credits';
-import { getAgentSkill } from '@/lib/server/agent-skills';
+import { getAgentSkill, getVisualSkillPrompt } from '@/lib/server/agent-skills';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -34,18 +34,7 @@ Quy tắc:
 - Trả về TRỌN VẸN toàn bộ khối câu hỏi đã sửa (giữ nguyên số thứ tự "Câu n." ở đầu câu, đầy đủ đề bài + phương án A..D hoặc a)..d) nếu có, không bỏ sót phương án, không lặp đề gốc).
 - Công thức toán giữ nguyên định dạng $...$ hoặc $$...$$ (viết thẳng \\frac, \\sqrt, KHÔNG double-escape \\\\).
 - Có thể dùng <u>...</u> khi gạch chân từ, bảng Markdown | ... | ... |.
-- HÌNH VẼ MINH HỌA (QUAN TRỌNG khi giáo viên yêu cầu vẽ hình / thêm hình / sửa hình):
-  * TUYỆT ĐỐI KHÔNG mô tả hình vẽ bằng lời, và TUYỆT ĐỐI KHÔNG tự đoán tọa độ \`<svg>\` cho hình học phẳng (đường tròn, tiếp tuyến, giao điểm, tam giác, đường cao, hình thang...) vì sẽ bị lệch điểm!
-  * Thay vào đó, PHẢI dùng bộ giải hình học của máy chủ trong \`:::figure ... :::\` để máy chủ tính tọa độ chính xác tuyệt đối:
-    1) 5 dạng chuẩn:
-       - \`semicircle-tangents\`: \`{"kind":"semicircle-tangents","params":{"r":2.5,"angle":55,"showIJ":true},"caption":"Hình 1"}\` (đường tròn đường kính AB, tiếp tuyến tại C cắt tiếp tuyến A, B ở M, N, I = OM ∩ AC, J = ON ∩ BC)
-       - \`circle-tangents\`: \`{"kind":"circle-tangents","params":{"r":2,"d":4},"caption":"Hình 1"}\`
-       - \`triangle-right\`: \`{"kind":"triangle-right","params":{"ab":6,"ac":8,"altitude":true},"caption":"Hình 1"}\`
-       - \`triangle-sides\`: \`{"kind":"triangle-sides","params":{"a":5,"b":6,"c":7},"caption":"Hình 1"}\`
-       - \`parabola\`: \`{"kind":"parabola","params":{"a":1,"b":-2,"c":-1},"caption":"Hình 1"}\`
-    2) Mọi hình Toán 2D/3D phức tạp hoặc đồ thị hàm số khác: dùng \`{"kind":"script","code":"const O=pt('O',0,0,'below'); const A=pt('A',-3,0,'below left'); circle('O',3); seg('O','A');","caption":"Hình 1"}\` (JavaScript chạy trên sandbox \`@mathigon/euclid\` với các hàm: \`pt(name, xOrPoint, y?, anchor?)\`, \`seg(a,b,...)\`, \`dashed(a,b,...)\`, \`circle(center, rOrThrough)\`, \`rightAngle(at,from,to)\`, \`label(name,anchor,text?)\`, \`project3D(x,y,z)\`, \`axes(xMin,xMax)\`, \`plot(fn,xMin,xMax)\`, \`Point\`, \`Line\`, \`Circle\`, \`Triangle\`, \`intersections\`, \`deg(d)\`).
-    3) Hóa học: \`{"kind":"chemistry","smiles":"CC(=O)O","caption":"Hình 1"}\`. Biểu đồ Địa lý/Thống kê: \`{"kind":"chart","vegaLite":{"data":{"values":[...]},"mark":"bar","encoding":{...}},"caption":"Biểu đồ 1"}\`. Sơ đồ Sinh/Sử/Văn: \`{"kind":"mermaid","code":"graph TD\\nA-->B","caption":"Sơ đồ 1"}\`.
-  * CHỈ tự vẽ \`<svg viewBox="0 0 380 260" ...>\` trực tiếp trong \`:::figure\` cho mạch điện Vật lý / bảng biến thiên / dụng cụ thí nghiệm.`;
+- ${getVisualSkillPrompt()}`;
 
 const LATEX_SYSTEM = `[latex-assistant] Bạn chuyển đổi mô tả tiếng Việt hoặc ảnh chụp công thức toán học thành mã LaTeX chuẩn KaTeX.
 
@@ -258,7 +247,9 @@ export async function POST(req: NextRequest) {
               /<svg\b[^>]*data-rendered=["']true["'][^>]*>[\s\S]*?<\/svg>/gi,
               (match) => originalSvgs[svgIdx++] ?? match,
             );
-            const embedded = await embedFigures(restoredHtml);
+            const embedded = await embedFigures(restoredHtml, undefined, {
+              ownerId: userId ?? 'system',
+            });
             if (embedded.html.includes('data-figure-error')) {
               throw new Error(embedded.warnings[0] || 'Dữ liệu hình vẽ :::figure không hợp lệ, hãy kiểm tra lại JSON hoặc vẽ SVG trực tiếp.');
             }

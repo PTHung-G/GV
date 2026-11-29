@@ -5,6 +5,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { plan, PlanError } from '@/lib/server/planner';
 import { errorBody, newRequestId, type ChatExamPlanRequest } from '@/lib/server/chat-exam-types';
 import { assertSufficientCredits, withAiUsageContext } from '@/lib/server/credits';
+import { buildLibraryContextNotes } from '@/lib/server/file-library';
 
 export const runtime = 'nodejs';
 
@@ -37,6 +38,12 @@ export async function POST(req: NextRequest) {
       const history = await ownedConversationHistory(user.id, body.conversationId);
       body.plannerHistory = history.at(-1)?.role === 'user' ? history.slice(0, -1) : history;
     } else body.plannerHistory = [];
+    if (Array.isArray(body.libraryFileIds) && body.libraryFileIds.length > 0) {
+      const libNotes = await buildLibraryContextNotes(user.id, body.libraryFileIds, body.message ?? '', 6);
+      if (libNotes.length) {
+        body.contextNotes = [...(body.contextNotes ?? []), ...libNotes];
+      }
+    }
     await assertSufficientCredits(user.id, 'chat-exam-plan', '/api/chat-exam/plan');
     const { plan: result, model } = await withAiUsageContext(
       {

@@ -99,6 +99,7 @@ export type ChatExamRequest = {
   /** Steps the assistant announced, echoed so the UI can tick them off. */
   planSteps?: string[];
   libraryIds?: string[];
+  libraryFileIds?: string[];
   contextNotes?: string[];
   agentTurnId?: string;
 };
@@ -107,8 +108,10 @@ export type ChatExamPlanRequest = {
   conversationId?: string;
   turnId?: string;
   message: string;
+  pagePath?: string;
   exam?: ExamPayload;
   selection?: string;
+  libraryFileIds?: string[];
   contextNotes?: string[];
   requireApproval?: boolean;
   planned?: boolean;

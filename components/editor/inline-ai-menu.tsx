@@ -7,6 +7,7 @@ import {
   Bold,
   Check,
   GitCompareArrows,
+  GripHorizontal,
   HelpCircle,
   Highlighter,
   Italic,
@@ -22,6 +23,7 @@ import { basePath } from '@/lib/api-url';
 import { renderMathInHtml } from '@/lib/math';
 import { sanitize } from '@/lib/editor-model';
 import { buildVisualDiffHtml } from '@/lib/text-diff';
+import { useDraggableOffset } from '@/lib/use-draggable-offset';
 import { cn } from '@/lib/utils';
 
 export type InlineAiTarget = {
@@ -270,6 +272,7 @@ export function InlineAiMenu({
   const [mounted, setMounted] = useState(false);
   const [selectionBar, setSelectionBar] = useState<InlineAiTarget | null>(null);
   const [aiTarget, setAiTarget] = useState<InlineAiTarget | null>(null);
+  const { offset: dragOffset, onDragStart: onDragPopoverStart } = useDraggableOffset(aiTarget);
   const [mode, setMode] = useState<'edit' | 'ask'>('edit');
   const [highlightBox, setHighlightBox] = useState<{
     top: number;
@@ -854,12 +857,17 @@ export function InlineAiMenu({
               aria-label="Sửa với AI"
               className="no-print fixed z-50 w-[416px] max-w-[calc(100vw-24px)] overflow-y-auto rounded-lg border border-line-strong bg-surface p-3 shadow-[var(--shadow-lg)]"
               style={{
-                top: popoverTop ?? Math.max(56, Math.min(aiTarget.top, window.innerHeight - 410)),
+                top: popoverTop ?? Math.max(12, Math.min(aiTarget.top, window.innerHeight - 410)),
                 left: Math.max(12, Math.min(aiTarget.left, window.innerWidth - 428)),
-                maxHeight: 'calc(100dvh - 72px)',
+                maxHeight: 'calc(100dvh - 24px)',
+                transform: `translate3d(${dragOffset.x}px, ${dragOffset.y}px, 0)`,
               }}
             >
-              <div className="flex items-center justify-between gap-2 pb-2">
+              <div
+                onPointerDown={onDragPopoverStart}
+                title="Kéo để di chuyển hộp thoại"
+                className="flex cursor-grab items-center justify-between gap-2 pb-2 select-none active:cursor-grabbing"
+              >
                 <div className="flex items-center gap-1 rounded-md bg-surface-2 p-0.5 text-[11.5px]">
                   <button
                     type="button"
@@ -898,6 +906,7 @@ export function InlineAiMenu({
                   <span className="max-w-[140px] truncate rounded-sm bg-accent-soft px-1.5 py-0.5 text-[10.5px] font-medium text-accent">
                     {aiTarget.scopeLabel ?? `${aiTarget.wordCount} từ`}
                   </span>
+                  <GripHorizontal className="size-3.5 shrink-0 text-ink-4" aria-hidden />
                   <button
                     type="button"
                     aria-label={busy || result || askAnswerHtml || error ? 'Thu gọn sửa với AI' : 'Đóng sửa với AI'}

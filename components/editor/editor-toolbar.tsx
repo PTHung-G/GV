@@ -255,7 +255,7 @@ export function EditorToolbar({
       aria-orientation="horizontal"
       className="no-print relative z-20 flex h-10 shrink-0 items-center gap-1 border-b border-line bg-surface px-2"
     >
-      <ScrollHint className="flex h-full min-w-0 flex-1 basis-0 flex-nowrap items-center">
+      <ScrollHint className="flex h-full min-w-0 flex-1 basis-0 flex-nowrap items-center overflow-hidden [&[data-scrollable=true]>div]:[mask-image:linear-gradient(to_right,black_90%,transparent_100%)]">
         <div className="scrollbar-none flex h-full min-w-0 flex-1 flex-nowrap items-center overflow-x-auto overflow-y-hidden [&::-webkit-scrollbar]:hidden">
           <div className="flex w-[max-content] shrink-0 flex-nowrap items-center gap-x-0.5">
             <ToolButton

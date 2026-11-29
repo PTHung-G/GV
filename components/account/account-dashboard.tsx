@@ -10,7 +10,10 @@ import {
   History,
   KeyRound,
   Layers,
+  Lock,
   LogOut,
+  MessageSquareHeart,
+  Pencil,
   RefreshCw,
   ShieldCheck,
   Sparkles,
@@ -19,6 +22,7 @@ import {
 import { SiteHeader } from '@/components/site-header';
 import { AVATAR_SWATCHES } from '@/lib/avatar-colors';
 import { basePath } from '@/lib/api-url';
+import { getPlanDailyQuotas } from '@/lib/plan-quotas';
 import { useAuth, type User } from '@/lib/auth-context';
 import { cn } from '@/lib/utils';
 
@@ -89,7 +93,22 @@ type AccountOverview = {
   plans: Record<string, PlanInfo>;
 };
 
-type TabKey = 'wallet' | 'history' | 'profile' | 'security';
+type TabKey = 'wallet' | 'history' | 'feedback' | 'profile' | 'security';
+
+type UserFeedbackItem = {
+  id: string;
+  category: 'survey' | 'improvement' | 'bug';
+  rating: number;
+  favoriteFeature: string;
+  improvementNote: string;
+  detail: string;
+  pagePath: string;
+  status: 'pending' | 'reviewed';
+  creditsAwarded: number;
+  adminReply: string;
+  reviewedAt: string | null;
+  createdAt: string;
+};
 
 const LEDGER_KIND_LABEL: Record<string, string> = {
   welcome: 'Quà chào mừng',
@@ -145,6 +164,37 @@ export function AccountDashboard() {
   // Sessions revoke state
   const [revokingSessions, setRevokingSessions] = useState(false);
   const [sessionMessage, setSessionMessage] = useState('');
+
+  // Saved user feedback / survey items
+  const [feedbackItems, setFeedbackItems] = useState<UserFeedbackItem[]>([]);
+  const [feedbackLoading, setFeedbackLoading] = useState(false);
+
+  const loadFeedbackItems = useCallback(async () => {
+    setFeedbackLoading(true);
+    try {
+      const res = await fetch(basePath('/api/feedback'), { cache: 'no-store' });
+      if (!res.ok) return;
+      const payload = (await res.json()) as { items?: UserFeedbackItem[] };
+      if (Array.isArray(payload.items)) setFeedbackItems(payload.items);
+    } catch {
+      /* ignore */
+    } finally {
+      setFeedbackLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    try {
+      const sp = new URLSearchParams(window.location.search);
+      if (sp.get('tab') === 'feedback') setTab('feedback');
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  useEffect(() => {
+    if (user) void loadFeedbackItems();
+  }, [user, loadFeedbackItems]);
 
   const loadOverview = useCallback(async () => {
     setLoading(true);
@@ -424,11 +474,12 @@ export function AccountDashboard() {
             ) : null}
 
             {/* Tabs */}
-            <div className="flex flex-wrap gap-1.5 border-b border-line pb-2">
+            <div className="flex gap-1.5 overflow-x-auto border-b border-line pb-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:flex-wrap">
               {(
                 [
                   { id: 'wallet', label: 'Ví Credit & Biểu phí', icon: Coins },
                   { id: 'history', label: 'Lịch sử giao dịch & AI', icon: History },
+                  { id: 'feedback', label: 'Khảo sát & Góp ý', icon: MessageSquareHeart },
                   { id: 'profile', label: 'Hồ sơ cá nhân', icon: UserRound },
                   { id: 'security', label: 'Bảo mật & Phiên', icon: KeyRound },
                 ] as const
@@ -441,7 +492,7 @@ export function AccountDashboard() {
                     type="button"
                     onClick={() => setTab(t.id)}
                     className={cn(
-                      'inline-flex h-9 items-center gap-1.5 rounded-md px-3.5 text-[13.5px] font-medium transition-colors',
+                      'inline-flex h-9 shrink-0 items-center gap-1.5 rounded-md px-3.5 text-[13.5px] font-medium whitespace-nowrap transition-colors',
                       active
                         ? 'bg-accent text-white'
                         : 'bg-surface text-ink-2 hover:bg-surface-3 hover:text-ink',
@@ -457,15 +508,37 @@ export function AccountDashboard() {
             {/* Tab 1: Wallet & Pricing */}
             {tab === 'wallet' ? (
               <div className="grid gap-6 lg:grid-cols-12">
-                <div className="space-y-6 lg:col-span-7">
-                  <div className="rounded-lg border border-line bg-surface p-5">
+                <div className="min-w-0 space-y-6 lg:col-span-7">
+                  <div className="min-w-0 overflow-hidden rounded-lg border border-line bg-surface p-4 sm:p-5">
                     <h2 className="text-[16px] font-semibold text-ink">Bảng tính Credit theo từng tính năng AI</h2>
                     <p className="mt-1 text-[13px] text-ink-3">
                       Công thức minh bạch: <strong>1 credit ≈ 500 token quy đổi</strong> (Input × 0.25 + Output × 1.0),
                       khóa trong khung tối thiểu–tối đa của từng tác vụ. Các yêu cầu lỗi kỹ thuật hoặc Gợi ý gõ tiếp
                       đều <strong>không bị trừ credit (0 cr)</strong>.
                     </p>
-                    <div className="mt-4 overflow-x-auto">
+                    {/* Mobile cards */}
+                    <div className="mt-4 space-y-2.5 sm:hidden">
+                      {(data?.pricing ?? []).map((p) => (
+                        <div key={p.key} className="rounded-md border border-line bg-surface-2/50 p-3">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-medium text-[13px] text-ink">{p.label}</span>
+                            <span className="shrink-0 font-semibold tabular-nums text-[12px]">
+                              {p.freeOnSuccess || p.maxCredits === 0 ? (
+                                <span className="rounded-sm bg-ok-soft px-2 py-0.5 text-[11px] text-ok">
+                                  Miễn phí
+                                </span>
+                              ) : (
+                                <span className="text-ink">
+                                  {p.minCredits} – {p.maxCredits} cr
+                                </span>
+                              )}
+                            </span>
+                          </div>
+                          <p className="mt-1 text-[12px] leading-relaxed text-ink-3">{p.description}</p>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="mt-4 hidden overflow-x-auto sm:block">
                       <table className="w-full text-left text-[13px]">
                         <thead>
                           <tr className="border-b border-line text-[11.5px] uppercase tracking-wider text-ink-3">
@@ -498,8 +571,8 @@ export function AccountDashboard() {
                   </div>
                 </div>
 
-                <div className="space-y-6 lg:col-span-5">
-                  <div className="rounded-lg border border-line bg-surface p-5">
+                <div className="min-w-0 space-y-6 lg:col-span-5">
+                  <div className="min-w-0 overflow-hidden rounded-lg border border-line bg-surface p-4 sm:p-5">
                     <h2 className="text-[16px] font-semibold text-ink">Phân bổ sử dụng của bạn</h2>
                     {!data?.featureBreakdown.length ? (
                       <p className="mt-3 text-[13px] text-ink-3">
@@ -545,39 +618,56 @@ export function AccountDashboard() {
                       {Object.entries(data?.plans ?? {}).map(([key, plan]) => {
                         const isCurrent = data?.user.plan === key;
                         const isLocked = key !== 'free';
+                        const q = getPlanDailyQuotas(key);
                         return (
                           <div
                             key={key}
                             aria-disabled={isLocked || undefined}
                             className={cn(
-                              'flex items-center justify-between rounded-md border p-3',
+                              'rounded-md border p-3',
                               isCurrent
                                 ? 'border-accent bg-accent-soft'
                                 : isLocked
-                                  ? 'border-line bg-surface-2 opacity-65'
+                                  ? 'border-line bg-surface-2 opacity-80'
                                   : 'border-line bg-surface-2',
                             )}
                           >
-                            <div>
-                              <div className="flex items-center gap-2">
-                                <span className="text-[14px] font-semibold text-ink">{plan.label}</span>
-                                {isCurrent ? (
-                                  <span className="rounded-sm bg-accent px-1.5 py-0.5 text-[10.5px] font-semibold text-white">
-                                    Đang dùng
-                                  </span>
-                                ) : isLocked ? (
-                                  <span className="rounded-sm bg-surface-3 px-1.5 py-0.5 text-[10.5px] font-semibold text-ink-3">
-                                    Coming soon
-                                  </span>
-                                ) : null}
+                            <div className="flex items-start justify-between gap-2">
+                              <div>
+                                <div className="flex items-center gap-2">
+                                  <span className="text-[14px] font-semibold text-ink">{plan.label}</span>
+                                  {isCurrent ? (
+                                    <span className="rounded-sm bg-accent px-1.5 py-0.5 text-[10.5px] font-semibold text-white">
+                                      Đang dùng
+                                    </span>
+                                  ) : isLocked ? (
+                                    <span className="rounded-sm bg-surface-3 px-1.5 py-0.5 text-[10.5px] font-semibold text-ink-3">
+                                      Coming soon
+                                    </span>
+                                  ) : null}
+                                </div>
+                                <p className="mt-0.5 text-[12px] font-medium text-ink-2">
+                                  {plan.monthlyQuota.toLocaleString('vi-VN')} credit AI / tháng
+                                </p>
                               </div>
-                              <p className="text-[12px] text-ink-3">
-                                {plan.monthlyQuota.toLocaleString('vi-VN')} credit / tháng
-                              </p>
+                              <span className="shrink-0 text-[13px] font-semibold tabular-nums text-ink-3">
+                                {plan.priceVnd === 0 ? '0 đ' : 'Coming soon'}
+                              </span>
                             </div>
-                            <span className="text-[13.5px] font-semibold tabular-nums text-ink-3">
-                              {plan.priceVnd === 0 ? '0 đ' : 'Sắp ra mắt'}
-                            </span>
+                            <div className="mt-2 grid grid-cols-2 gap-1.5 border-t border-line/60 pt-2 text-[11px] text-ink-3">
+                              <span>
+                                Kho câu: <strong className="text-ink-2">{q.curatedBankQuery.toLocaleString('vi-VN')}/ngày</strong>
+                              </span>
+                              <span>
+                                Đổi câu: <strong className="text-ink-2">{q.curatedBankSimilar.toLocaleString('vi-VN')}/ngày</strong>
+                              </span>
+                              <span>
+                                Thư viện: <strong className="text-ink-2">{q.libraryUpload.toLocaleString('vi-VN')} tệp/ngày</strong>
+                              </span>
+                              <span>
+                                Tạo ảnh chất lượng: <strong className="text-ink-2">{q.imageGenerate.toLocaleString('vi-VN')}/ngày</strong>
+                              </span>
+                            </div>
                           </div>
                         );
                       })}
@@ -590,12 +680,43 @@ export function AccountDashboard() {
             {/* Tab 2: Ledger & AI Events */}
             {tab === 'history' ? (
               <div className="space-y-6">
-                <section className="rounded-lg border border-line bg-surface p-5">
+                <section className="min-w-0 overflow-hidden rounded-lg border border-line bg-surface p-4 sm:p-5">
                   <h2 className="text-[16px] font-semibold text-ink">Sổ cái giao dịch Credit gần đây</h2>
                   <p className="mt-0.5 text-[13px] text-ink-3">
                     Mọi biến động cộng/trừ credit đều được đối soát nguyên tử kèm số dư ngay sau giao dịch.
                   </p>
-                  <div className="mt-4 overflow-x-auto">
+                  {/* Mobile cards */}
+                  <div className="mt-4 space-y-2 sm:hidden">
+                    {!data?.ledger.length ? (
+                      <p className="py-6 text-center text-[13px] text-ink-3">Chưa có giao dịch credit nào.</p>
+                    ) : (
+                      data.ledger.map((row) => (
+                        <div key={row.id} className="rounded-md border border-line bg-surface-2/50 p-3 text-[12.5px]">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="rounded-sm bg-surface-3 px-2 py-0.5 text-[11px] font-medium text-ink-2">
+                              {LEDGER_KIND_LABEL[row.kind] ?? row.kind}
+                            </span>
+                            <span
+                              className={cn(
+                                'font-semibold tabular-nums',
+                                row.delta >= 0 ? 'text-ok' : 'text-danger',
+                              )}
+                            >
+                              {row.delta >= 0 ? `+${row.delta.toLocaleString('vi-VN')}` : row.delta.toLocaleString('vi-VN')} cr
+                            </span>
+                          </div>
+                          <p className="mt-1.5 text-ink">{row.note}</p>
+                          <div className="mt-1.5 flex items-center justify-between text-[11px] text-ink-3">
+                            <span>{formatDateTime(row.created_at)}</span>
+                            <span className="tabular-nums font-medium text-ink-2">
+                              Số dư: {row.balance_after.toLocaleString('vi-VN')} cr
+                            </span>
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                  <div className="mt-4 hidden overflow-x-auto sm:block">
                     <table className="w-full text-left text-[13px]">
                       <thead>
                         <tr className="border-b border-line text-[11.5px] uppercase tracking-wider text-ink-3">
@@ -937,6 +1058,93 @@ export function AccountDashboard() {
                     ))}
                   </div>
                 </div>
+              </div>
+            ) : null}
+
+            {tab === 'feedback' ? (
+              <div className="space-y-4">
+                <section className="rounded-lg border border-line bg-surface p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h2 className="text-[16px] font-semibold text-ink">
+                        Khảo sát &amp; Góp ý đã lưu (tối đa 1.000 Credit AI)
+                      </h2>
+                      <p className="mt-0.5 text-[12.5px] text-ink-3">
+                        Mỗi phần chỉ gửi 1 lần. Phần <strong>Chờ duyệt</strong> có thể chỉnh sửa lại; phần <strong>Đã duyệt</strong> được khóa cố định để bạn xem lại và đọc phản hồi từ Admin.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => window.dispatchEvent(new CustomEvent('sdt:open-feedback'))}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-md bg-accent px-3.5 text-[13px] font-semibold text-white hover:bg-accent-hover"
+                    >
+                      <MessageSquareHeart className="size-4" />
+                      Mở bảng khảo sát
+                    </button>
+                  </div>
+
+                  {feedbackLoading ? (
+                    <p className="py-8 text-center text-[13px] text-ink-3">Đang tải góp ý đã lưu...</p>
+                  ) : feedbackItems.length === 0 ? (
+                    <div className="mt-4 rounded-md border border-dashed border-line bg-surface-2/50 p-6 text-center text-[13px] text-ink-3">
+                      Bạn chưa gửi phần khảo sát nào. Khảo sát sẽ tự động gợi ý khi Credit AI còn dưới 300, hoặc bạn có thể bấm nút <strong>Mở bảng khảo sát</strong> ở trên bất cứ lúc nào.
+                    </div>
+                  ) : (
+                    <div className="mt-4 space-y-3">
+                      {feedbackItems.map((item) => {
+                        const partLabel =
+                          item.category === 'bug'
+                            ? '3. Báo lỗi / Bug (+350 cr)'
+                            : item.category === 'improvement'
+                              ? '2. Đề xuất cải thiện (+150 cr)'
+                              : '1. Khảo sát trải nghiệm (+500 cr)';
+                        return (
+                          <div
+                            key={item.id}
+                            className="rounded-lg border border-line bg-surface-2/40 p-4 text-[13px]"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="font-semibold text-ink">
+                                {partLabel}
+                                {item.category === 'survey'
+                                  ? ` · ${item.rating}★ (${item.favoriteFeature})`
+                                  : ''}
+                              </div>
+                              {item.status === 'reviewed' ? (
+                                <span className="inline-flex items-center gap-1 rounded bg-ok-soft px-2.5 py-0.5 text-[11.5px] font-semibold text-ok">
+                                  <Lock className="size-3" />
+                                  Đã duyệt · +{item.creditsAwarded} cr (Đã khóa)
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    window.dispatchEvent(
+                                      new CustomEvent('sdt:open-feedback', { detail: { tab: 'form' } }),
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 rounded bg-warn-soft px-2.5 py-0.5 text-[11.5px] font-semibold text-warn hover:opacity-80"
+                                >
+                                  <Pencil className="size-3" /> Chờ duyệt · Chỉnh sửa
+                                </button>
+                              )}
+                            </div>
+                            {item.improvementNote && (
+                              <p className="mt-1.5 text-ink-2">{item.improvementNote}</p>
+                            )}
+                            {item.detail && <p className="mt-1 text-ink-2">{item.detail}</p>}
+                            {item.adminReply && (
+                              <div className="mt-2.5 rounded border border-accent/25 bg-accent-soft/50 p-2.5 text-[12.5px] text-ink">
+                                <strong className="text-accent">Phản hồi từ Admin: </strong>
+                                {item.adminReply}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
               </div>
             ) : null}
           </div>

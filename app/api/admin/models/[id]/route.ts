@@ -16,7 +16,7 @@ import { HttpError, jsonError, readJson, requireDatabase } from '@/lib/server/ht
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-const VALID_CAPABILITIES = new Set(['chat', 'fast', 'deep', 'vision']);
+const VALID_CAPABILITIES = new Set(['chat', 'fast', 'deep', 'vision', 'image']);
 
 type PatchModelBody = {
   action?: 'reset_circuit';

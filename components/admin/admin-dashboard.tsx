@@ -28,10 +28,11 @@ import { SiteHeader } from '@/components/site-header';
 import { AiPipelinePanel } from '@/components/admin/ai-pipeline-panel';
 import { AdminAlertsPanel } from '@/components/admin/admin-alerts-panel';
 import { basePath } from '@/lib/api-url';
+import { PLAN_DAILY_QUOTAS } from '@/lib/plan-quotas';
 import { useAuth } from '@/lib/auth-context';
 import { cn } from '@/lib/utils';
 
-type AdminTab = 'overview' | 'pipeline' | 'users' | 'events' | 'audit';
+type AdminTab = 'overview' | 'pipeline' | 'users' | 'events' | 'audit' | 'feedback';
 type ChartMetric = 'calls' | 'credits' | 'tokens' | 'costUsd' | 'newUsers';
 
 type AdminOverview = {
@@ -275,6 +276,82 @@ export function AdminDashboard() {
   const [events, setEvents] = useState<AdminEventRow[]>([]);
   const [eventsTotal, setEventsTotal] = useState(0);
   const [auditLogs, setAuditLogs] = useState<AdminAuditRow[]>([]);
+  const [secIpFilter, setSecIpFilter] = useState('');
+  const [secStatusFilter, setSecStatusFilter] = useState<'all' | 'errors' | 'blocked'>('all');
+  const [feedbackItems, setFeedbackItems] = useState<
+    Array<{
+      id: string;
+      userId: string;
+      userName: string;
+      userEmail: string;
+      userPlan: string;
+      category: 'survey' | 'improvement' | 'bug';
+      rating: number;
+      favoriteFeature: string;
+      improvementNote: string;
+      detail: string;
+      pagePath: string;
+      status: 'pending' | 'reviewed';
+      creditsAwarded: number;
+      adminReply: string;
+      reviewedAt: string | null;
+      createdAt: string;
+    }>
+  >([]);
+  const [feedbackPendingCount, setFeedbackPendingCount] = useState(0);
+  const [feedbackDrafts, setFeedbackDrafts] = useState<
+    Record<string, { credits: string; reply: string; saving?: boolean }>
+  >({});
+  const [securityData, setSecurityData] = useState<{
+    retentionDays: number;
+    limits: {
+      curatedBankQueryAuth: number;
+      curatedBankQueryAnon: number;
+      curatedBankSimilarAuth: number;
+      curatedBankSimilarAnon: number;
+      libraryUpload: number;
+      imageGenerate: number;
+    };
+    alerts: Array<{
+      id: string;
+      kind: string;
+      severity: 'critical' | 'warning' | 'info';
+      ip: string;
+      actor_label: string;
+      title: string;
+      message: string;
+      hit_count: number;
+      status: 'open' | 'acknowledged' | 'resolved';
+      last_seen_at: string;
+    }>;
+    openAlertCount: number;
+    logs: Array<{
+      id: string;
+      user_id: string | null;
+      user_name?: string | null;
+      user_email?: string | null;
+      ip: string;
+      user_agent: string;
+      action: string;
+      method: string;
+      path: string;
+      status_code: number;
+      created_at: string;
+    }>;
+    topIps: Array<{
+      ip: string;
+      totalHits: number;
+      errorHits: number;
+      blockedHits: number;
+      lastSeen: string;
+    }>;
+    todayQuotas: Array<{
+      scope: string;
+      actor_key: string;
+      count: number;
+      updated_at: string;
+    }>;
+  } | null>(null);
 
   const [loading, setLoading] = useState(false);
   const [banner, setBanner] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
@@ -317,7 +394,14 @@ export function AdminDashboard() {
     try {
       const sp = new URLSearchParams(window.location.search);
       const t = sp.get('tab');
-      if (t === 'overview' || t === 'pipeline' || t === 'users' || t === 'events' || t === 'audit') {
+      if (
+        t === 'overview' ||
+        t === 'pipeline' ||
+        t === 'users' ||
+        t === 'events' ||
+        t === 'audit' ||
+        t === 'feedback'
+      ) {
         setTab(t);
       }
       const saved = window.localStorage.getItem('sdt.admin.desktopAlerts');
@@ -328,6 +412,88 @@ export function AdminDashboard() {
       /* ignore */
     }
   }, []);
+
+  const loadFeedback = useCallback(async () => {
+    if (!isAdmin) return;
+    try {
+      const res = await fetch(basePath('/api/admin/feedback'), { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (Array.isArray(data.items)) setFeedbackItems(data.items);
+      if (typeof data.pendingCount === 'number') setFeedbackPendingCount(data.pendingCount);
+    } catch {
+      /* ignore */
+    }
+  }, [isAdmin]);
+
+  useEffect(() => {
+    void loadFeedback();
+  }, [loadFeedback, tab]);
+
+  const handleSaveFeedbackReview = async (id: string) => {
+    const item = feedbackItems.find((f) => f.id === id);
+    const defaultCredits =
+      item?.category === 'bug' ? '350' : item?.category === 'improvement' ? '150' : '500';
+    const draft = feedbackDrafts[id] ?? { credits: defaultCredits, reply: '' };
+    setFeedbackDrafts((prev) => ({ ...prev, [id]: { ...draft, saving: true } }));
+    try {
+      const res = await fetch(basePath('/api/admin/feedback'), {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id,
+          creditsAwarded: Number(draft.credits) || 0,
+          adminReply: draft.reply,
+        }),
+      });
+      const data = (await res.json().catch(() => null)) as { error?: string; deltaGranted?: number } | null;
+      if (!res.ok) throw new Error(data?.error ?? 'Không lưu được đánh giá.');
+      setBanner({
+        kind: 'ok',
+        text: `Đã duyệt góp ý & phản hồi người dùng${data?.deltaGranted ? ` (+${data.deltaGranted} credit)` : ''}.`,
+      });
+      void loadFeedback();
+    } catch (err) {
+      setBanner({ kind: 'err', text: err instanceof Error ? err.message : 'Lỗi duyệt góp ý.' });
+    } finally {
+      setFeedbackDrafts((prev) => ({
+        ...prev,
+        [id]: { ...(prev[id] ?? draft), saving: false },
+      }));
+    }
+  };
+
+  const loadSecurityMonitor = useCallback(async () => {
+    if (!isAdmin) return;
+    try {
+      const qs = new URLSearchParams();
+      if (secIpFilter.trim()) qs.set('ip', secIpFilter.trim());
+      if (secStatusFilter !== 'all') qs.set('statusFilter', secStatusFilter);
+      const res = await fetch(basePath(`/api/admin/security?${qs.toString()}`), { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
+      setSecurityData(data);
+    } catch {
+      /* ignore */
+    }
+  }, [isAdmin, secIpFilter, secStatusFilter]);
+
+  useEffect(() => {
+    void loadSecurityMonitor();
+  }, [loadSecurityMonitor, tab]);
+
+  const handleSecurityAlertStatus = async (id: string, status: 'acknowledged' | 'resolved') => {
+    try {
+      const res = await fetch(basePath('/api/admin/security'), {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id, status }),
+      });
+      if (res.ok) void loadSecurityMonitor();
+    } catch {
+      /* ignore */
+    }
+  };
 
   const loadAlertSummary = useCallback(async () => {
     if (!isAdmin) return;
@@ -800,7 +966,7 @@ export function AdminDashboard() {
             ) : null}
 
             {/* Tab Navigation */}
-            <div className="flex flex-wrap gap-1.5 border-b border-line pb-2">
+            <div className="flex gap-1.5 overflow-x-auto border-b border-line pb-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:flex-wrap">
               {(
                 [
                   { id: 'overview', label: 'Tổng quan & Tracking', icon: BarChart3 },
@@ -812,6 +978,11 @@ export function AdminDashboard() {
                   },
                   { id: 'events', label: 'Nhật ký AI & Token', icon: Cpu },
                   { id: 'audit', label: 'Audit & Bảo mật', icon: ShieldCheck },
+                  {
+                    id: 'feedback',
+                    label: `Góp ý & Khảo sát${feedbackPendingCount > 0 ? ` (${feedbackPendingCount})` : ''}`,
+                    icon: FileText,
+                  },
                 ] as const
               ).map((t) => {
                 const Icon = t.icon;
@@ -822,7 +993,7 @@ export function AdminDashboard() {
                     type="button"
                     onClick={() => setTab(t.id)}
                     className={cn(
-                      'inline-flex h-9 items-center gap-1.5 rounded-md px-3.5 text-[13.5px] font-medium transition-colors',
+                      'inline-flex h-9 shrink-0 items-center gap-1.5 rounded-md px-3.5 text-[13.5px] font-medium whitespace-nowrap transition-colors',
                       active
                         ? 'bg-accent text-white'
                         : 'bg-surface text-ink-2 hover:bg-surface-3 hover:text-ink',
@@ -1015,7 +1186,7 @@ export function AdminDashboard() {
 
                 {/* Feature Breakdown + Model Breakdown & Top Users */}
                 <div className="grid gap-6 lg:grid-cols-12">
-                  <section className="rounded-lg border border-line bg-surface p-5 lg:col-span-7">
+                  <section className="min-w-0 overflow-hidden rounded-lg border border-line bg-surface p-4 sm:p-5 lg:col-span-7">
                     <h2 className="text-[16px] font-semibold text-ink">Phân tích theo Tính năng AI ({days}d)</h2>
                     <div className="mt-3 overflow-x-auto">
                       <table className="w-full text-left text-[13px]">
@@ -1065,8 +1236,8 @@ export function AdminDashboard() {
                     </div>
                   </section>
 
-                  <div className="space-y-6 lg:col-span-5">
-                    <section className="rounded-lg border border-line bg-surface p-5">
+                  <div className="min-w-0 space-y-6 lg:col-span-5">
+                    <section className="min-w-0 overflow-hidden rounded-lg border border-line bg-surface p-4 sm:p-5">
                       <h2 className="text-[16px] font-semibold text-ink">Theo Model AI ({days}d)</h2>
                       <div className="mt-3 space-y-2.5">
                         {!overview.byModel.length ? (
@@ -1091,7 +1262,7 @@ export function AdminDashboard() {
                       </div>
                     </section>
 
-                    <section className="rounded-lg border border-line bg-surface p-5">
+                    <section className="min-w-0 overflow-hidden rounded-lg border border-line bg-surface p-4 sm:p-5">
                       <h2 className="text-[16px] font-semibold text-ink">Top người dùng ({days}d)</h2>
                       <div className="mt-3 divide-y divide-line">
                         {overview.topUsers.map((u) => (
@@ -1490,7 +1661,270 @@ export function AdminDashboard() {
 
             {/* TAB 4: AUDIT & SECURITY */}
             {tab === 'audit' ? (
-              <section className="rounded-lg border border-line bg-surface p-5 space-y-4">
+              <div className="space-y-6">
+                {/* 1. Anomaly Alerts */}
+                <section className="min-w-0 overflow-hidden rounded-lg border border-line bg-surface p-4 sm:p-5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h2 className="text-[16px] font-semibold text-ink">
+                        Cảnh báo bất thường &amp; Chống cào dữ liệu
+                      </h2>
+                      <p className="text-[12.5px] text-ink-3">
+                        Tự động phát hiện dò mật khẩu (401/403), vượt giới hạn tốc độ (429), truy vấn tần suất cao và vượt hạn mức ngày.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void loadSecurityMonitor()}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-md border border-line bg-surface-2 px-3 text-[12.5px] font-medium text-ink hover:bg-surface-3"
+                    >
+                      Làm mới
+                    </button>
+                  </div>
+
+                  {!securityData?.alerts.length ? (
+                    <div className="rounded-md border border-dashed border-line bg-surface-2/50 p-4 text-center text-[13px] text-ink-3">
+                      Hệ thống an toàn — chưa ghi nhận cảnh báo bất thường nào.
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {securityData.alerts.map((a) => (
+                        <div
+                          key={a.id}
+                          className={cn(
+                            'rounded-md border p-3 text-[13px]',
+                            a.status === 'resolved'
+                              ? 'border-line bg-surface-2/40 opacity-70'
+                              : a.severity === 'critical'
+                                ? 'border-danger/40 bg-danger-soft/40'
+                                : 'border-warn-line bg-warn-soft/40',
+                          )}
+                        >
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span
+                                  className={cn(
+                                    'rounded px-1.5 py-0.5 text-[10.5px] font-bold uppercase',
+                                    a.severity === 'critical'
+                                      ? 'bg-danger text-white'
+                                      : 'bg-warn text-white',
+                                  )}
+                                >
+                                  {a.severity}
+                                </span>
+                                <span className="rounded bg-surface-3 px-1.5 py-0.5 font-mono text-[11px] text-ink">
+                                  IP: {a.ip}
+                                </span>
+                                <span className="text-[11px] font-semibold text-ink-2">
+                                  ×{a.hit_count} lần
+                                </span>
+                                <span className="text-[11px] text-ink-3">
+                                  · {fmtDateTime(a.last_seen_at)}
+                                </span>
+                              </div>
+                              <p className="mt-1 font-semibold text-ink">{a.title}</p>
+                              <p className="mt-0.5 text-[12.5px] text-ink-2">{a.message}</p>
+                            </div>
+                            {a.status !== 'resolved' ? (
+                              <div className="flex shrink-0 items-center gap-1.5">
+                                {a.status === 'open' ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleSecurityAlertStatus(a.id, 'acknowledged')}
+                                    className="h-7 rounded border border-line bg-surface px-2.5 text-[11.5px] font-medium text-ink hover:bg-surface-2"
+                                  >
+                                    Đã xem
+                                  </button>
+                                ) : null}
+                                <button
+                                  type="button"
+                                  onClick={() => void handleSecurityAlertStatus(a.id, 'resolved')}
+                                  className="h-7 rounded bg-ok px-2.5 text-[11.5px] font-medium text-white hover:opacity-90"
+                                >
+                                  Xử lý xong
+                                </button>
+                              </div>
+                            ) : (
+                              <span className="rounded bg-ok-soft px-2 py-0.5 text-[11px] font-medium text-ok">
+                                Đã xử lý
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
+
+                {/* 2. Daily Quota Policy & Top IPs (24h) */}
+                <div className="grid gap-6 lg:grid-cols-12">
+                  <section className="min-w-0 overflow-hidden rounded-lg border border-line bg-surface p-4 sm:p-5 lg:col-span-7 space-y-3">
+                    <h3 className="text-[15px] font-semibold text-ink">
+                      Truy vết IP hoạt động (24 giờ qua)
+                    </h3>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-[12.5px]">
+                        <thead>
+                          <tr className="border-b border-line text-[11px] uppercase tracking-wider text-ink-3">
+                            <th className="py-2 pr-3 font-semibold">Địa chỉ IP</th>
+                            <th className="py-2 pr-3 text-right font-semibold">Tổng lượt</th>
+                            <th className="py-2 pr-3 text-right font-semibold">Lỗi (&ge;400)</th>
+                            <th className="py-2 text-right font-semibold">Bị chặn (401/403/429)</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-line">
+                          {!securityData?.topIps.length ? (
+                            <tr>
+                              <td colSpan={4} className="py-6 text-center text-ink-3">
+                                Chưa có lưu lượng IP nào trong 24h qua.
+                              </td>
+                            </tr>
+                          ) : (
+                            securityData.topIps.map((row) => (
+                              <tr key={row.ip} className="hover:bg-surface-2">
+                                <td className="py-2 pr-3 font-mono text-[12px] text-ink">{row.ip}</td>
+                                <td className="py-2 pr-3 text-right tabular-nums text-ink">
+                                  {row.totalHits}
+                                </td>
+                                <td className="py-2 pr-3 text-right tabular-nums text-ink-2">
+                                  {row.errorHits}
+                                </td>
+                                <td
+                                  className={cn(
+                                    'py-2 text-right tabular-nums font-semibold',
+                                    row.blockedHits > 0 ? 'text-danger' : 'text-ink-3',
+                                  )}
+                                >
+                                  {row.blockedHits}
+                                </td>
+                              </tr>
+                            ))
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </section>
+
+                  <section className="min-w-0 overflow-hidden rounded-lg border border-line bg-surface p-4 sm:p-5 lg:col-span-5 space-y-3">
+                    <h3 className="text-[15px] font-semibold text-ink">
+                      Hạn mức truy vấn / ngày (theo gói)
+                    </h3>
+                    <div className="space-y-1.5 text-[12px] text-ink-2">
+                      <div className="flex justify-between gap-2 rounded bg-surface-2 px-3 py-2">
+                        <span>Kho câu hỏi</span>
+                        <strong className="tabular-nums text-right text-ink">
+                          Khách {PLAN_DAILY_QUOTAS.guest.curatedBankQuery} · Free {PLAN_DAILY_QUOTAS.free.curatedBankQuery} · Pro {PLAN_DAILY_QUOTAS.pro.curatedBankQuery.toLocaleString('vi-VN')} · Trường {PLAN_DAILY_QUOTAS.school.curatedBankQuery.toLocaleString('vi-VN')}
+                        </strong>
+                      </div>
+                      <div className="flex justify-between gap-2 rounded bg-surface-2 px-3 py-2">
+                        <span>Đổi câu tương tự</span>
+                        <strong className="tabular-nums text-right text-ink">
+                          Khách {PLAN_DAILY_QUOTAS.guest.curatedBankSimilar} · Free {PLAN_DAILY_QUOTAS.free.curatedBankSimilar} · Pro {PLAN_DAILY_QUOTAS.pro.curatedBankSimilar.toLocaleString('vi-VN')} · Trường {PLAN_DAILY_QUOTAS.school.curatedBankSimilar.toLocaleString('vi-VN')}
+                        </strong>
+                      </div>
+                      <div className="flex justify-between gap-2 rounded bg-surface-2 px-3 py-2">
+                        <span>Tải tài liệu thư viện</span>
+                        <strong className="tabular-nums text-right text-ink">
+                          Free {PLAN_DAILY_QUOTAS.free.libraryUpload} · Pro {PLAN_DAILY_QUOTAS.pro.libraryUpload} · Trường {PLAN_DAILY_QUOTAS.school.libraryUpload.toLocaleString('vi-VN')} tệp
+                        </strong>
+                      </div>
+                      <div className="flex justify-between gap-2 rounded bg-surface-2 px-3 py-2">
+                        <span>Tạo ảnh chất lượng</span>
+                        <strong className="tabular-nums text-right text-ink">
+                          Free {PLAN_DAILY_QUOTAS.free.imageGenerate} · Pro {PLAN_DAILY_QUOTAS.pro.imageGenerate} · Trường {PLAN_DAILY_QUOTAS.school.imageGenerate} ảnh/ngày
+                        </strong>
+                      </div>
+                    </div>
+                  </section>
+                </div>
+
+                {/* 3. User Activity Logs (30-day retention) */}
+                <section className="min-w-0 overflow-hidden rounded-lg border border-line bg-surface p-4 sm:p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-[15px] font-semibold text-ink">
+                        Nhật ký truy cập &amp; Truy vết IP ({securityData?.retentionDays ?? 30} ngày gần nhất)
+                      </h3>
+                      <p className="text-[12px] text-ink-3">
+                        Tự động lưu IP, hành động, đường dẫn, mã phản hồi và tự dọn bản ghi quá {securityData?.retentionDays ?? 30} ngày.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="search"
+                        value={secIpFilter}
+                        onChange={(e) => setSecIpFilter(e.target.value)}
+                        placeholder="Lọc theo IP..."
+                        className="h-8 w-36 rounded-md border border-line bg-surface px-2.5 text-[12.5px] text-ink outline-none focus:border-accent"
+                      />
+                      <select
+                        value={secStatusFilter}
+                        onChange={(e) =>
+                          setSecStatusFilter(e.target.value as 'all' | 'errors' | 'blocked')
+                        }
+                        aria-label="Lọc mã trạng thái"
+                        className="h-8 rounded-md border border-line bg-surface px-2 text-[12.5px] text-ink outline-none focus:border-accent"
+                      >
+                        <option value="all">Tất cả trạng thái</option>
+                        <option value="errors">Chỉ lỗi (&ge;400)</option>
+                        <option value="blocked">Bị chặn (401/403/429)</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-[12px]">
+                      <thead>
+                        <tr className="border-b border-line text-[11px] uppercase tracking-wider text-ink-3">
+                          <th className="py-2 pr-3 font-semibold">Thời gian</th>
+                          <th className="py-2 pr-3 font-semibold">IP</th>
+                          <th className="py-2 pr-3 font-semibold">Người dùng</th>
+                          <th className="py-2 pr-3 font-semibold">Hành động</th>
+                          <th className="py-2 pr-3 font-semibold">Đường dẫn</th>
+                          <th className="py-2 text-right font-semibold">HTTP</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-line">
+                        {!securityData?.logs.length ? (
+                          <tr>
+                            <td colSpan={6} className="py-6 text-center text-ink-3">
+                              Chưa có nhật ký truy cập nào khớp bộ lọc.
+                            </td>
+                          </tr>
+                        ) : (
+                          securityData.logs.map((l) => (
+                            <tr key={l.id} className="hover:bg-surface-2">
+                              <td className="py-2 pr-3 whitespace-nowrap text-ink-3">
+                                {fmtDateTime(l.created_at)}
+                              </td>
+                              <td className="py-2 pr-3 font-mono text-ink">{l.ip}</td>
+                              <td className="py-2 pr-3 text-ink-2">
+                                {l.user_email ?? l.user_name ?? 'Khách'}
+                              </td>
+                              <td className="py-2 pr-3 font-mono text-ink">{l.action}</td>
+                              <td className="py-2 pr-3 font-mono text-ink-3">{l.path}</td>
+                              <td className="py-2 text-right font-mono font-semibold">
+                                <span
+                                  className={cn(
+                                    'rounded px-1.5 py-0.5 text-[11px]',
+                                    l.status_code >= 400
+                                      ? 'bg-danger-soft text-danger'
+                                      : 'bg-ok-soft text-ok',
+                                  )}
+                                >
+                                  {l.status_code}
+                                </span>
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+
+                {/* 4. Existing Admin Audit Logs */}
+                <section className="min-w-0 overflow-hidden rounded-lg border border-line bg-surface p-4 sm:p-5 space-y-4">
                 <div className="flex flex-wrap items-center gap-2">
                   <div className="relative min-w-[220px] flex-1">
                     <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-4" />
@@ -1565,6 +1999,178 @@ export function AdminDashboard() {
                     </tbody>
                   </table>
                 </div>
+              </section>
+              </div>
+            ) : null}
+
+            {/* TAB 5: USER FEEDBACK & SURVEY REWARDS */}
+            {tab === 'feedback' ? (
+              <section className="min-w-0 overflow-hidden rounded-lg border border-line bg-surface p-4 sm:p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-[16px] font-semibold text-ink">
+                      Góp ý &amp; Khảo sát người dùng ({feedbackItems.length})
+                    </h2>
+                    <p className="text-[12.5px] text-ink-3">
+                      Đọc nhận xét / báo lỗi từ giáo viên, phản hồi trực tiếp và cấp thưởng Credit (0 hoặc 500–1.000 cr tùy mức độ đóng góp).
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void loadFeedback()}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-md border border-line bg-surface-2 px-3 text-[12.5px] font-medium text-ink hover:bg-surface-3"
+                  >
+                    Làm mới
+                  </button>
+                </div>
+
+                {!feedbackItems.length ? (
+                  <div className="rounded-md border border-dashed border-line bg-surface-2/50 p-6 text-center text-[13px] text-ink-3">
+                    Chưa có góp ý hay khảo sát nào được gửi lên.
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {feedbackItems.map((fb) => {
+                      const defaultPendingCredits =
+                        fb.category === 'bug' ? '350' : fb.category === 'improvement' ? '150' : '500';
+                      const draft = feedbackDrafts[fb.id] ?? {
+                        credits: fb.status === 'reviewed' ? String(fb.creditsAwarded) : defaultPendingCredits,
+                        reply: fb.adminReply ?? '',
+                      };
+                      const catLabel =
+                        fb.category === 'bug'
+                          ? '3. Báo lỗi (350 cr)'
+                          : fb.category === 'improvement'
+                            ? '2. Đề xuất cải thiện (150 cr)'
+                            : '1. Khảo sát trải nghiệm (500 cr)';
+                      return (
+                        <div
+                          key={fb.id}
+                          className={cn(
+                            'rounded-lg border p-4 space-y-3',
+                            fb.status === 'pending'
+                              ? 'border-accent/40 bg-accent-soft/20'
+                              : 'border-line bg-surface-2/40',
+                          )}
+                        >
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]">
+                                <span className="rounded bg-surface-3 px-2 py-0.5 font-semibold text-ink">
+                                  {catLabel}
+                                </span>
+                                <span className="rounded bg-amber-100 px-1.5 py-0.5 font-semibold text-amber-800">
+                                  {fb.rating} ★
+                                </span>
+                                {fb.favoriteFeature ? (
+                                  <span className="rounded bg-surface-2 px-2 py-0.5 text-ink-2">
+                                    Hay dùng: {fb.favoriteFeature}
+                                  </span>
+                                ) : null}
+                                <span className="font-mono text-ink-3">{fb.pagePath}</span>
+                              </div>
+                              <p className="mt-1.5 text-[13.5px] font-semibold text-ink">
+                                {fb.userName}{' '}
+                                <span className="font-normal text-ink-3">({fb.userEmail})</span>
+                              </p>
+                              <p className="text-[11.5px] text-ink-3">{fmtDateTime(fb.createdAt)}</p>
+                            </div>
+                            {fb.status === 'reviewed' ? (
+                              <span className="rounded bg-ok-soft px-2.5 py-1 text-[11.5px] font-semibold text-ok">
+                                Đã duyệt · +{fb.creditsAwarded} cr
+                              </span>
+                            ) : (
+                              <span className="rounded bg-warn-soft px-2.5 py-1 text-[11.5px] font-semibold text-warn">
+                                Chờ duyệt
+                              </span>
+                            )}
+                          </div>
+
+                          {fb.improvementNote ? (
+                            <p className="text-[13px] font-medium text-ink">
+                              Cải thiện: <span className="font-normal text-ink-2">{fb.improvementNote}</span>
+                            </p>
+                          ) : null}
+                          {fb.detail ? (
+                            <p className="whitespace-pre-wrap rounded border border-line bg-surface p-2.5 text-[12.5px] text-ink-2">
+                              {fb.detail}
+                            </p>
+                          ) : null}
+
+                          <div className="grid gap-2.5 border-t border-line/70 pt-3 sm:grid-cols-12 sm:items-end">
+                            <div className="sm:col-span-4 space-y-1">
+                              <label className="block text-[11.5px] font-medium text-ink-2">
+                                Cấp thưởng Credit (0 · 150 · 350 · 500 · 1.000)
+                              </label>
+                              <div className="flex flex-wrap items-center gap-1">
+                                {[0, 150, 350, 500, 1000].map((preset) => (
+                                  <button
+                                    key={preset}
+                                    type="button"
+                                    onClick={() =>
+                                      setFeedbackDrafts((prev) => ({
+                                        ...prev,
+                                        [fb.id]: { ...draft, credits: String(preset) },
+                                      }))
+                                    }
+                                    className={cn(
+                                      'h-7 rounded border px-2 text-[11px] font-semibold tabular-nums',
+                                      draft.credits === String(preset)
+                                        ? 'border-accent bg-accent text-white'
+                                        : 'border-line bg-surface text-ink-2 hover:bg-surface-2',
+                                    )}
+                                  >
+                                    {preset}
+                                  </button>
+                                ))}
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={5000}
+                                  value={draft.credits}
+                                  onChange={(e) =>
+                                    setFeedbackDrafts((prev) => ({
+                                      ...prev,
+                                      [fb.id]: { ...draft, credits: e.target.value },
+                                    }))
+                                  }
+                                  className="h-7 w-20 rounded border border-line bg-surface px-2 text-[12px] text-ink outline-none focus:border-accent"
+                                />
+                              </div>
+                            </div>
+                            <div className="sm:col-span-6 space-y-1">
+                              <label className="block text-[11.5px] font-medium text-ink-2">
+                                Phản hồi gửi người dùng
+                              </label>
+                              <input
+                                type="text"
+                                value={draft.reply}
+                                onChange={(e) =>
+                                  setFeedbackDrafts((prev) => ({
+                                    ...prev,
+                                    [fb.id]: { ...draft, reply: e.target.value },
+                                  }))
+                                }
+                                placeholder="Cảm ơn thầy/cô đã góp ý! Admin đã ghi nhận và cộng Credit..."
+                                className="h-8 w-full rounded border border-line bg-surface px-2.5 text-[12.5px] text-ink outline-none focus:border-accent"
+                              />
+                            </div>
+                            <div className="sm:col-span-2">
+                              <button
+                                type="button"
+                                disabled={draft.saving}
+                                onClick={() => void handleSaveFeedbackReview(fb.id)}
+                                className="inline-flex h-8 w-full items-center justify-center rounded bg-accent px-3 text-[12px] font-semibold text-white hover:bg-accent-hover disabled:opacity-50"
+                              >
+                                {draft.saving ? 'Đang lưu...' : fb.status === 'reviewed' ? 'Cập nhật' : 'Duyệt & Cấp'}
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </section>
             ) : null}
           </div>

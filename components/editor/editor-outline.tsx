@@ -5,12 +5,15 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
   BookOpen,
+  Check,
   ChevronDown,
   ChevronRight,
   ChevronsLeft,
+  Eye,
   FilePlus2,
   FileText,
   FileUp,
+  Folder,
   FolderKanban,
   GraduationCap,
   Image as ImageIcon,
@@ -18,11 +21,15 @@ import {
   LayoutGrid,
   ListTree,
   Loader2,
+  Pencil,
   Plus,
   Search,
   Sparkles,
+  Trash2,
+  Upload,
   Zap,
 } from 'lucide-react';
+import { type LibraryFileItem } from './file-library-dialog';
 import { buildOutline } from '@/lib/editor-model';
 import { useDocs } from '@/lib/docs-store';
 import { useAuth } from '@/lib/auth-context';
@@ -69,7 +76,7 @@ const TEMPLATES: Array<{ title: string; hint: string; html: string }> = [
   },
 ];
 
-type LeftTab = 'outline' | 'templates' | 'docs' | 'bank';
+type LeftTab = 'outline' | 'templates' | 'docs' | 'bank' | 'files';
 
 const KEEP_UPPERCASE_TOKENS = new Set([
   'I',
@@ -182,6 +189,10 @@ export function EditorOutline({
   onInsertHtml,
   onAttachBankNote,
   onImportDocxFile,
+  selectedLibraryIds = [],
+  onToggleLibraryFile,
+  libraryRefreshTick = 0,
+  onLibraryFilesChanged,
 }: {
   docId?: string;
   docTitle?: string;
@@ -195,6 +206,10 @@ export function EditorOutline({
   onInsertHtml?: (snippet: string) => void;
   onAttachBankNote?: (note: PickedBankNote) => void;
   onImportDocxFile?: (file: File) => Promise<void>;
+  selectedLibraryIds?: string[];
+  onToggleLibraryFile?: (id: string) => void;
+  libraryRefreshTick?: number;
+  onLibraryFilesChanged?: () => void;
 }) {
   const router = useRouter();
   const { user } = useAuth();
@@ -225,6 +240,173 @@ export function EditorOutline({
   const [sysTotal, setSysTotal] = useState<number>(0);
   const [sysLoading, setSysLoading] = useState(false);
   const [sysError, setSysError] = useState('');
+  const [previewBankItem, setPreviewBankItem] = useState<
+    | { kind: 'mine'; q: BankQuestion; srcTitle: string; preview: string }
+    | { kind: 'system'; q: CuratedQuestion }
+    | null
+  >(null);
+
+  // User File Library state (lazy-loaded when teacher opens 'Tài liệu')
+  const [libraryFiles, setLibraryFiles] = useState<LibraryFileItem[]>([]);
+  const [libraryLoading, setLibraryLoading] = useState(false);
+  const [libraryError, setLibraryError] = useState('');
+  const [librarySearch, setLibrarySearch] = useState('');
+  const [libraryFolder, setLibraryFolder] = useState('ALL');
+  const [uploadFolder, setUploadFolder] = useState('Tài liệu chung');
+  const [uploadingLibrary, setUploadingLibrary] = useState(false);
+  const [previewFileId, setPreviewFileId] = useState<string | null>(null);
+  const [previewContent, setPreviewContent] = useState('');
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [editingFileId, setEditingFileId] = useState<string | null>(null);
+  const [editFileTitle, setEditFileTitle] = useState('');
+  const [editFileFolder, setEditFileFolder] = useState('');
+  const [savingFileEdit, setSavingFileEdit] = useState(false);
+  const libraryInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (tab !== 'files' || !user) return;
+    let active = true;
+    setLibraryLoading(true);
+    setLibraryError('');
+    fetch(basePath('/api/libraries'), { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error('Không tải được thư viện tài liệu'))))
+      .then((d: { files?: LibraryFileItem[] }) => {
+        if (active && Array.isArray(d.files)) setLibraryFiles(d.files);
+      })
+      .catch((err) => {
+        if (active) setLibraryError(err instanceof Error ? err.message : 'Lỗi tải thư viện');
+      })
+      .finally(() => {
+        if (active) setLibraryLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [tab, user, libraryRefreshTick]);
+
+  const libraryFolders = useMemo(() => {
+    const set = new Set<string>();
+    for (const f of libraryFiles) {
+      if (f.folder) set.add(f.folder);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'vi'));
+  }, [libraryFiles]);
+
+  const filteredLibraryFiles = useMemo(() => {
+    const q = librarySearch.trim().toLowerCase();
+    return libraryFiles.filter((f) => {
+      if (libraryFolder !== 'ALL' && f.folder !== libraryFolder) return false;
+      if (!q) return true;
+      return (
+        f.title.toLowerCase().includes(q) ||
+        f.fileName.toLowerCase().includes(q) ||
+        f.folder.toLowerCase().includes(q) ||
+        (f.summary ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [libraryFiles, libraryFolder, librarySearch]);
+
+  const handleUploadLibraryFiles = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    setUploadingLibrary(true);
+    setLibraryError('');
+    try {
+      const uploadedIds: string[] = [];
+      for (const file of Array.from(fileList)) {
+        const fd = new FormData();
+        fd.append('file', file);
+        fd.append('folder', uploadFolder.trim() || 'Tài liệu chung');
+        const res = await fetch(basePath('/api/libraries'), {
+          method: 'POST',
+          body: fd,
+        });
+        const data = (await res.json().catch(() => null)) as { file?: LibraryFileItem; error?: string } | null;
+        if (!res.ok || !data?.file) {
+          throw new Error(data?.error ?? `Không tải lên được ${file.name}`);
+        }
+        uploadedIds.push(data.file.id);
+      }
+      const listRes = await fetch(basePath('/api/libraries'), { cache: 'no-store' });
+      const listData = (await listRes.json().catch(() => null)) as { files?: LibraryFileItem[] } | null;
+      if (Array.isArray(listData?.files)) {
+        setLibraryFiles(listData.files);
+      }
+      for (const id of uploadedIds) {
+        if (!selectedLibraryIds.includes(id)) {
+          onToggleLibraryFile?.(id);
+        }
+      }
+      onLibraryFilesChanged?.();
+    } catch (err) {
+      setLibraryError(err instanceof Error ? err.message : 'Lỗi tải file');
+    } finally {
+      setUploadingLibrary(false);
+      if (libraryInputRef.current) libraryInputRef.current.value = '';
+    }
+  };
+
+  const handleDeleteLibraryFile = async (id: string) => {
+    setLibraryError('');
+    try {
+      const res = await fetch(basePath(`/api/libraries/${encodeURIComponent(id)}`), { method: 'DELETE' });
+      if (!res.ok) throw new Error('Không xóa được tài liệu');
+      setLibraryFiles((prev) => prev.filter((f) => f.id !== id));
+      if (selectedLibraryIds.includes(id)) onToggleLibraryFile?.(id);
+      if (previewFileId === id) {
+        setPreviewFileId(null);
+        setPreviewContent('');
+      }
+      onLibraryFilesChanged?.();
+    } catch (err) {
+      setLibraryError(err instanceof Error ? err.message : 'Lỗi xóa tài liệu');
+    }
+  };
+
+  const handlePreviewLibraryFile = async (id: string) => {
+    if (previewFileId === id) {
+      setPreviewFileId(null);
+      setPreviewContent('');
+      return;
+    }
+    setPreviewFileId(id);
+    setPreviewLoading(true);
+    setPreviewContent('');
+    try {
+      const res = await fetch(basePath(`/api/libraries/${encodeURIComponent(id)}`), { cache: 'no-store' });
+      const data = (await res.json().catch(() => null)) as { file?: { fullText?: string } } | null;
+      setPreviewContent(data?.file?.fullText ?? 'Không có nội dung trích xuất.');
+    } catch {
+      setPreviewContent('Không đọc được nội dung tài liệu.');
+    } finally {
+      setPreviewLoading(false);
+    }
+  };
+
+  const handleSaveLibraryFileEdit = async (id: string) => {
+    const nextTitle = editFileTitle.trim();
+    const nextFolder = editFileFolder.trim() || 'Chung';
+    if (!nextTitle) return;
+    setSavingFileEdit(true);
+    setLibraryError('');
+    try {
+      const res = await fetch(basePath(`/api/libraries/${encodeURIComponent(id)}`), {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: nextTitle, folder: nextFolder }),
+      });
+      const data = (await res.json().catch(() => null)) as { error?: string } | null;
+      if (!res.ok) throw new Error(data?.error ?? 'Không cập nhật được tài liệu.');
+      setLibraryFiles((prev) =>
+        prev.map((f) => (f.id === id ? { ...f, title: nextTitle, folder: nextFolder } : f)),
+      );
+      setEditingFileId(null);
+      onLibraryFilesChanged?.();
+    } catch (err) {
+      setLibraryError(err instanceof Error ? err.message : 'Lỗi cập nhật tài liệu.');
+    } finally {
+      setSavingFileEdit(false);
+    }
+  };
 
   const outline = useMemo(() => (typeof window === 'undefined' ? [] : buildOutline(html)), [html]);
   const hasContent = useMemo(() => html.replace(/<[^>]+>/g, '').trim().length > 0, [html]);
@@ -340,7 +522,7 @@ export function EditorOutline({
   }, [docs, docSearch]);
 
   useEffect(() => {
-    if (tab !== 'bank' || bankSource !== 'mine' || bankEnv || bankLoading) return;
+    if (tab !== 'bank' || bankSource !== 'mine' || bankEnv) return;
     let active = true;
     setBankLoading(true);
     setBankError('');
@@ -358,8 +540,9 @@ export function EditorOutline({
       });
     return () => {
       active = false;
+      setBankLoading(false);
     };
-  }, [tab, bankSource, bankEnv, bankLoading]);
+  }, [tab, bankSource, bankEnv]);
 
   useEffect(() => {
     if (tab !== 'bank' || bankSource !== 'system' || sysCatalog) return;
@@ -502,20 +685,41 @@ export function EditorOutline({
       className="no-print flex h-full w-[264px] shrink-0 flex-col border-r border-line bg-surface max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-40 max-md:w-[min(86vw,276px)] max-md:shadow-[var(--shadow-lg)]"
     >
       {/* Top Workspace Header */}
-      <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-line px-3">
+      <div className="flex h-12 shrink-0 items-center justify-between gap-1.5 border-b border-line px-3">
         <Link
           href="/my-exams"
           onClick={() => onFlush?.()}
           title="Về kho đề của tôi"
-          className="flex min-w-0 items-center gap-2 rounded-md py-1 pr-1.5 text-left transition-colors hover:bg-surface-2"
+          className="flex min-w-0 flex-1 items-center gap-2 rounded-md py-0.5 pr-1 text-left transition-colors hover:bg-surface-2"
         >
           <span className="grid size-6 shrink-0 place-items-center rounded-full bg-accent text-[10.5px] font-semibold text-white">
             {userInitials}
           </span>
-          <span className="truncate text-[13px] font-semibold text-ink">
-            {user?.name ?? 'Không gian soạn đề'}
-          </span>
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-[13px] font-semibold leading-tight text-ink">
+              {user?.name ?? 'Không gian soạn đề'}
+            </div>
+            {user ? (
+              <div className="mt-0.5 flex items-center gap-1 text-[10.5px] leading-none text-ink-3">
+                <Zap className="size-2.5 shrink-0 fill-amber-500 text-amber-500" />
+                <span className="tabular-nums font-medium text-ink-2">
+                  {user.credits.toLocaleString('vi-VN')}
+                </span>
+                <span>credit</span>
+              </div>
+            ) : null}
+          </div>
         </Link>
+        {user ? (
+          <Link
+            href="/account"
+            onClick={() => onFlush?.()}
+            title="Xem chi tiết tài khoản & credit"
+            className="shrink-0 rounded bg-accent-soft px-1.5 py-0.5 text-[9.5px] font-semibold uppercase text-accent transition-opacity hover:opacity-80"
+          >
+            {user.plan}
+          </Link>
+        ) : null}
         <button
           type="button"
           onClick={onClose}
@@ -578,30 +782,43 @@ export function EditorOutline({
         ) : null}
       </div>
 
-      {/* 4-way Panel Switcher */}
-      <div className="mx-3 mb-2 grid grid-cols-4 gap-0.5 rounded-md bg-surface-2 p-0.5">
+      {/* 5-way Panel Switcher (Icon + full label, zero truncation) */}
+      <div className="mx-2.5 mb-2 grid grid-cols-5 gap-1 rounded-lg border border-line/60 bg-surface-2/90 p-1">
         {(
           [
-            { id: 'outline', label: 'Mục lục', ariaLabel: 'Mục lục' },
-            { id: 'templates', label: 'Mẫu đề', ariaLabel: 'Mẫu đề thi' },
-            { id: 'docs', label: 'Đề lưu', ariaLabel: 'Đề lưu' },
-            { id: 'bank', label: 'Kho câu', ariaLabel: 'Kho câu' },
+            { id: 'outline', label: 'Mục lục', ariaLabel: 'Mục lục', Icon: ListTree, badge: 0 },
+            { id: 'templates', label: 'Mẫu đề', ariaLabel: 'Mẫu đề thi', Icon: LayoutGrid, badge: 0 },
+            { id: 'docs', label: 'Đề lưu', ariaLabel: 'Đề lưu', Icon: FileText, badge: 0 },
+            { id: 'bank', label: 'Kho câu', ariaLabel: 'Kho câu', Icon: BookOpen, badge: 0 },
+            {
+              id: 'files',
+              label: 'Tài liệu',
+              ariaLabel: 'Thư viện tài liệu',
+              Icon: Folder,
+              badge: selectedLibraryIds.length,
+            },
           ] as const
-        ).map((t) => (
+        ).map(({ id, label, ariaLabel, Icon, badge }) => (
           <button
-            key={t.id}
+            key={id}
             type="button"
-            aria-label={t.ariaLabel}
-            aria-pressed={tab === t.id}
-            onClick={() => setTab(t.id)}
+            aria-label={ariaLabel}
+            aria-pressed={tab === id}
+            onClick={() => setTab(id)}
             className={cn(
-              'h-7 rounded-sm px-1 text-[11.5px] font-medium whitespace-nowrap transition-colors',
-              tab === t.id
-                ? 'bg-surface text-ink shadow-[var(--shadow-xs)]'
-                : 'text-ink-3 hover:text-ink',
+              'relative flex flex-col items-center justify-center gap-0.5 rounded-md px-0.5 py-1.5 text-[10px] leading-tight font-medium whitespace-nowrap transition-all',
+              tab === id
+                ? 'bg-surface text-accent shadow-[var(--shadow-xs)]'
+                : 'text-ink-3 hover:bg-surface/50 hover:text-ink',
             )}
           >
-            {t.label}
+            <Icon className="size-3.5 shrink-0" />
+            <span>{label}</span>
+            {badge > 0 && (
+              <span className="absolute right-0.5 top-0.5 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-emerald-600 px-1 text-[9px] font-semibold leading-none text-white">
+                {badge}
+              </span>
+            )}
           </button>
         ))}
       </div>
@@ -718,7 +935,7 @@ export function EditorOutline({
                       title={item.label}
                       onClick={() => scrollToBlock(item.index)}
                       className={cn(
-                        'group relative flex w-full items-center gap-1.5 rounded-sm py-1 pr-2 text-left text-[12.5px] transition-colors',
+                        'group relative flex w-full items-center gap-1.5 rounded-sm py-1 pr-2 text-left text-[12px] leading-6 transition-colors',
                         parentSectionIdx !== null ? 'pl-6' : 'pl-2.5',
                         isActive
                           ? 'bg-surface-2 font-medium text-ink before:absolute before:top-1.5 before:bottom-1.5 before:left-2.5 before:w-[2px] before:rounded-full before:bg-accent'
@@ -735,8 +952,10 @@ export function EditorOutline({
                           {qPrefix}
                         </span>
                       ) : null}
-                      <span className="min-w-0 flex-1 truncate">
-                        {item.cleanText || item.label}
+                      <span className="min-w-0 flex-1 overflow-hidden whitespace-nowrap [mask-image:linear-gradient(to_right,black_86%,transparent_100%)] [&_.katex]:text-[11px]">
+                        <SidebarMathText
+                          text={item.mathCleanText || item.cleanText || item.label}
+                        />
                       </span>
                     </button>
                   </li>
@@ -909,9 +1128,9 @@ export function EditorOutline({
                               </span>
                             ) : null}
                           </div>
-                          <p className="mt-1 line-clamp-2 text-[11.5px] leading-snug text-ink-3">
-                            {preview || '(Câu có công thức / hình vẽ)'}
-                          </p>
+                          <div className="mt-1 line-clamp-3 text-[11.5px] leading-snug text-ink-2">
+                            <SidebarMathText text={preview || '(Câu có công thức / hình vẽ)'} />
+                          </div>
                           <div className="mt-2 flex items-center gap-1">
                             <button
                               type="button"
@@ -922,6 +1141,17 @@ export function EditorOutline({
                               className="inline-flex h-6 flex-1 items-center justify-center gap-1 rounded-sm bg-surface-2 px-1.5 text-[11px] font-medium text-ink-2 transition-colors hover:bg-accent-soft hover:text-accent"
                             >
                               <Plus className="size-3" /> Chèn vào đề
+                            </button>
+                            <button
+                              type="button"
+                              title="Xem chi tiết câu hỏi"
+                              aria-label={`Xem ${q.label}`}
+                              onClick={() =>
+                                setPreviewBankItem({ kind: 'mine', q, srcTitle, preview })
+                              }
+                              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-sm border border-line text-ink-3 transition-colors hover:border-ink-3 hover:text-ink"
+                            >
+                              <Eye className="size-3" />
                             </button>
                             {onAttachBankNote ? (
                               <button
@@ -1061,6 +1291,15 @@ export function EditorOutline({
                               >
                                 <Plus className="size-3" /> Chèn vào đề
                               </button>
+                              <button
+                                type="button"
+                                title="Xem chi tiết câu hỏi"
+                                aria-label="Xem chi tiết câu hỏi"
+                                onClick={() => setPreviewBankItem({ kind: 'system', q })}
+                                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-sm border border-line text-ink-3 transition-colors hover:border-ink-3 hover:text-ink"
+                              >
+                                <Eye className="size-3" />
+                              </button>
                               {onAttachBankNote ? (
                                 <button
                                   type="button"
@@ -1095,6 +1334,284 @@ export function EditorOutline({
                   </>
                 )}
               </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 5: USER FILE LIBRARY (Tài liệu AI) */}
+        {tab === 'files' && (
+          <div className="px-2.5 pb-4 space-y-2.5">
+            {!user ? (
+              <div className="rounded-md border border-border-1 bg-surface-2/60 p-3 text-center">
+                <p className="text-[12px] font-medium text-ink-2">Đăng nhập để dùng Thư viện tài liệu</p>
+                <p className="mt-1 text-[11px] text-ink-4">
+                  Tải lên PDF, Word, giáo án để AI lấy đúng thông tin khi soạn đề.
+                </p>
+              </div>
+            ) : (
+              <>
+                <div className="rounded-md border border-border-1 bg-surface-2/40 p-2 space-y-2">
+                  <div className="flex items-center gap-1.5">
+                    <Folder className="h-3.5 w-3.5 shrink-0 text-ink-3" />
+                    <input
+                      type="text"
+                      list="library-folder-suggestions"
+                      value={uploadFolder}
+                      onChange={(e) => setUploadFolder(e.target.value)}
+                      placeholder="Tên thư mục (vd: Sinh 12)"
+                      className="h-7 min-w-0 flex-1 rounded border border-border-1 bg-surface px-2 text-[11.5px] text-ink placeholder:text-ink-4 focus:border-ink focus:outline-none"
+                    />
+                    <datalist id="library-folder-suggestions">
+                      {libraryFolders.map((folder) => (
+                        <option key={folder} value={folder} />
+                      ))}
+                    </datalist>
+                  </div>
+                  <input
+                    ref={libraryInputRef}
+                    type="file"
+                    multiple
+                    accept=".pdf,.docx,.txt,.md,.csv,.html,.htm"
+                    className="hidden"
+                    onChange={(e) => void handleUploadLibraryFiles(e.target.files)}
+                  />
+                  <button
+                    type="button"
+                    disabled={uploadingLibrary}
+                    onClick={() => libraryInputRef.current?.click()}
+                    className="flex h-8 w-full items-center justify-center gap-1.5 rounded-md bg-ink px-2.5 text-[12px] font-medium text-surface transition-opacity hover:opacity-90 disabled:opacity-50"
+                  >
+                    {uploadingLibrary ? (
+                      <>
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        Đang xử lý & tách đoạn...
+                      </>
+                    ) : (
+                      <>
+                        <Upload className="h-3.5 w-3.5" />
+                        Tải tài liệu (.pdf, .docx, .txt)
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                {libraryError && (
+                  <p className="rounded bg-red-50 px-2 py-1.5 text-[11px] text-red-700 border border-red-200">
+                    {libraryError}
+                  </p>
+                )}
+
+                <div className="space-y-1.5">
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute left-2 top-2 h-3.5 w-3.5 text-ink-4" />
+                    <input
+                      type="text"
+                      value={librarySearch}
+                      onChange={(e) => setLibrarySearch(e.target.value)}
+                      placeholder="Tìm tài liệu..."
+                      className="h-7 w-full rounded-md border border-border-1 bg-surface pl-7 pr-2 text-[11.5px] text-ink placeholder:text-ink-4 focus:border-ink focus:outline-none"
+                    />
+                  </div>
+
+                  {libraryFolders.length > 0 && (
+                    <div className="flex flex-wrap gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setLibraryFolder('ALL')}
+                        className={cn(
+                          'rounded px-1.5 py-0.5 text-[10.5px] font-medium transition-colors',
+                          libraryFolder === 'ALL'
+                            ? 'bg-ink text-surface'
+                            : 'bg-surface-2 text-ink-3 hover:text-ink',
+                        )}
+                      >
+                        Tất cả ({libraryFiles.length})
+                      </button>
+                      {libraryFolders.map((folder) => (
+                        <button
+                          key={folder}
+                          type="button"
+                          onClick={() => {
+                            setLibraryFolder(folder);
+                            setUploadFolder(folder);
+                          }}
+                          className={cn(
+                            'rounded px-1.5 py-0.5 text-[10.5px] font-medium transition-colors truncate max-w-[120px]',
+                            libraryFolder === folder
+                              ? 'bg-ink text-surface'
+                              : 'bg-surface-2 text-ink-3 hover:text-ink',
+                          )}
+                        >
+                          {folder}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {selectedLibraryIds.length > 0 && (
+                  <div className="flex items-center justify-between rounded-md border border-emerald-200 bg-emerald-50/80 px-2.5 py-1.5 text-[11px] text-emerald-800">
+                    <span className="font-medium">
+                      Đang chọn {selectedLibraryIds.length} tài liệu cho AI
+                    </span>
+                  </div>
+                )}
+
+                {libraryLoading ? (
+                  <div className="flex items-center justify-center py-6 text-[12px] text-ink-3 gap-1.5">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    Đang tải thư viện...
+                  </div>
+                ) : filteredLibraryFiles.length === 0 ? (
+                  <div className="rounded-md border border-dashed border-border-1 p-4 text-center">
+                    <FileText className="mx-auto h-5 w-5 text-ink-4" />
+                    <p className="mt-1.5 text-[11.5px] font-medium text-ink-2">
+                      {libraryFiles.length === 0 ? 'Chưa có tài liệu nào' : 'Không thấy tài liệu khớp'}
+                    </p>
+                    <p className="mt-0.5 text-[10.5px] text-ink-4">
+                      Tải giáo án, đề cương hoặc PDF để chọn nhanh vào AI.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    {filteredLibraryFiles.map((f) => {
+                      const selected = selectedLibraryIds.includes(f.id);
+                      const isPreviewing = previewFileId === f.id;
+                      return (
+                        <div
+                          key={f.id}
+                          className={cn(
+                            'rounded-md border p-2 transition-colors',
+                            selected
+                              ? 'border-emerald-300 bg-emerald-50/50'
+                              : 'border-border-1 bg-surface hover:border-border-2',
+                          )}
+                        >
+                          <div className="flex items-start justify-between gap-1.5">
+                            <div className="min-w-0 flex-1">
+                              <p className="truncate text-[12px] font-medium text-ink" title={f.title}>
+                                {f.title}
+                              </p>
+                              <p className="mt-0.5 truncate text-[10.5px] text-ink-4">
+                                {f.folder} · {f.chunkCount} đoạn · {(f.sizeBytes / 1024).toFixed(1)} KB
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="mt-2 flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => onToggleLibraryFile?.(f.id)}
+                              className={cn(
+                                'flex h-6 flex-1 items-center justify-center gap-1 rounded px-2 text-[11px] font-medium transition-colors',
+                                selected
+                                  ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                                  : 'bg-surface-2 text-ink-2 hover:bg-surface-3 hover:text-ink',
+                              )}
+                            >
+                              {selected ? (
+                                <>
+                                  <Check className="h-3 w-3" />
+                                  Đang chọn
+                                </>
+                              ) : (
+                                <>
+                                  <Plus className="h-3 w-3" />
+                                  Đưa vào AI
+                                </>
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              title="Đổi tên / Chuyển thư mục"
+                              aria-label={`Sửa ${f.title}`}
+                              onClick={() => {
+                                if (editingFileId === f.id) {
+                                  setEditingFileId(null);
+                                } else {
+                                  setEditingFileId(f.id);
+                                  setEditFileTitle(f.title);
+                                  setEditFileFolder(f.folder);
+                                }
+                              }}
+                              className={cn(
+                                'flex h-6 w-6 items-center justify-center rounded border border-border-1 text-ink-3 hover:text-ink',
+                                editingFileId === f.id && 'bg-surface-2 text-ink',
+                              )}
+                            >
+                              <Pencil className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              title="Xem nội dung trích xuất"
+                              aria-label={`Xem ${f.title}`}
+                              onClick={() => void handlePreviewLibraryFile(f.id)}
+                              className={cn(
+                                'flex h-6 w-6 items-center justify-center rounded border border-border-1 text-ink-3 hover:text-ink',
+                                isPreviewing && 'bg-surface-2 text-ink',
+                              )}
+                            >
+                              <Eye className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              title="Xóa tài liệu"
+                              aria-label={`Xóa ${f.title}`}
+                              onClick={() => void handleDeleteLibraryFile(f.id)}
+                              className="flex h-6 w-6 items-center justify-center rounded border border-border-1 text-ink-3 hover:border-red-200 hover:bg-red-50 hover:text-red-600"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          </div>
+
+                          {editingFileId === f.id && (
+                            <div className="mt-2 space-y-1.5 rounded border border-border-1 bg-surface-2/60 p-2">
+                              <input
+                                type="text"
+                                value={editFileTitle}
+                                onChange={(e) => setEditFileTitle(e.target.value)}
+                                placeholder="Tên tài liệu"
+                                className="h-7 w-full rounded border border-border-1 bg-surface px-2 text-[11.5px] text-ink focus:border-ink focus:outline-none"
+                              />
+                              <input
+                                type="text"
+                                list="library-folder-suggestions"
+                                value={editFileFolder}
+                                onChange={(e) => setEditFileFolder(e.target.value)}
+                                placeholder="Thư mục"
+                                className="h-7 w-full rounded border border-border-1 bg-surface px-2 text-[11.5px] text-ink focus:border-ink focus:outline-none"
+                              />
+                              <div className="flex justify-end gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingFileId(null)}
+                                  className="h-6 rounded px-2 text-[11px] text-ink-3 hover:bg-surface-2"
+                                >
+                                  Huỷ
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={savingFileEdit || !editFileTitle.trim()}
+                                  onClick={() => void handleSaveLibraryFileEdit(f.id)}
+                                  className="h-6 rounded bg-ink px-2.5 text-[11px] font-medium text-surface disabled:opacity-50"
+                                >
+                                  {savingFileEdit ? 'Đang lưu...' : 'Lưu'}
+                                </button>
+                              </div>
+                            </div>
+                          )}
+
+                          {isPreviewing && (
+                            <div className="mt-2 max-h-40 overflow-y-auto rounded border border-border-1 bg-surface-2/60 p-2 text-[11px] leading-relaxed text-ink-2 whitespace-pre-wrap">
+                              {previewLoading ? 'Đang tải nội dung...' : previewContent}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
             )}
           </div>
         )}
@@ -1135,6 +1652,19 @@ export function EditorOutline({
             <GraduationCap className="size-3.5 text-ink-3" aria-hidden />
             <span>Chấm bài thi</span>
           </Link>
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new CustomEvent('sdt:open-feedback'))}
+            className="flex h-7 items-center justify-between gap-2 rounded-md px-2 text-[12px] font-medium text-accent transition-colors hover:bg-accent-soft"
+          >
+            <span className="inline-flex items-center gap-2">
+              <Sparkles className="size-3.5" aria-hidden />
+              <span>Góp ý nhận Credit</span>
+            </span>
+            <span className="rounded bg-accent-soft px-1.5 py-0.5 text-[10px] font-semibold">
+              +500–1k
+            </span>
+          </button>
         </nav>
 
         <div className="flex items-center justify-between pt-0.5">
@@ -1174,6 +1704,142 @@ export function EditorOutline({
             Ghi đè mẫu đề
           </button>
         </div>
+      </Dialog>
+
+      <Dialog
+        open={previewBankItem !== null}
+        onClose={() => setPreviewBankItem(null)}
+        className="max-w-2xl"
+        labelledBy="bank-preview-title"
+      >
+        {previewBankItem && (() => {
+          const isSystem = previewBankItem.kind === 'system';
+          const sysQ = isSystem ? previewBankItem.q : null;
+          const mineQ = !isSystem ? previewBankItem.q : null;
+          const rawHtml = sysQ
+            ? renderCuratedQuestionHtml(sysQ, 1)
+            : mineQ
+              ? materializeQuestion(mineQ)
+              : '';
+          const renderedHtml = renderMathInHtml(sanitizeExamHtml(rawHtml));
+          const cog = sysQ ? cognitiveLabel(sysQ.cognitive) : '';
+
+          return (
+            <div className="space-y-3">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    {sysQ ? (
+                      <>
+                        <span className="rounded bg-surface-2 px-2 py-0.5 font-medium text-ink-2">
+                          {curatedTypeLabel(sysQ.type)}
+                        </span>
+                        {cog ? (
+                          <span className="rounded bg-accent-soft px-2 py-0.5 font-medium text-accent">
+                            {cog}
+                          </span>
+                        ) : null}
+                        <span className="rounded bg-surface-2 px-2 py-0.5 text-ink-3">
+                          {sysQ.subjectName} · Lớp {sysQ.grade}
+                        </span>
+                      </>
+                    ) : mineQ ? (
+                      <>
+                        <span className="rounded bg-surface-2 px-2 py-0.5 font-semibold text-ink">
+                          {mineQ.label}
+                        </span>
+                        {previewBankItem.kind === 'mine' && previewBankItem.srcTitle ? (
+                          <span className="text-ink-4">{previewBankItem.srcTitle}</span>
+                        ) : null}
+                      </>
+                    ) : null}
+                  </div>
+                  <h3 id="bank-preview-title" className="mt-1.5 text-[15px] font-semibold text-ink">
+                    {sysQ?.primaryNodeName || mineQ?.label || 'Xem trước câu hỏi'}
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPreviewBankItem(null)}
+                  className="rounded-md px-2 py-1 text-[12px] text-ink-3 hover:bg-surface-2 hover:text-ink"
+                >
+                  Đóng
+                </button>
+              </div>
+
+              <div className="max-h-[55vh] overflow-y-auto rounded-lg border border-line bg-surface p-4">
+                <div
+                  className="doc-surface !min-h-0 !p-0 !shadow-none text-[14px] leading-relaxed text-ink"
+                  dangerouslySetInnerHTML={{ __html: renderedHtml }}
+                />
+
+                {sysQ && (sysQ.answer || sysQ.solution) ? (
+                  <div className="mt-4 space-y-2 rounded-md border border-emerald-200 bg-emerald-50/70 p-3 text-[13px] text-emerald-950">
+                    {sysQ.answer ? (
+                      <div>
+                        <span className="font-semibold">Đáp án: </span>
+                        <SidebarMathText text={sysQ.answer} />
+                      </div>
+                    ) : null}
+                    {sysQ.solution ? (
+                      <div className="leading-relaxed">
+                        <span className="font-semibold">Hướng dẫn giải: </span>
+                        <SidebarMathText text={sysQ.solution} />
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                {onAttachBankNote ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (sysQ) {
+                        onAttachBankNote({
+                          id: `sys-${sysQ.uid}`,
+                          label: sysQ.primaryNodeName || sysQ.subjectName,
+                          content: `${sysQ.stem}${sysQ.options?.length ? '\n' + sysQ.options.join(' | ') : ''}`.slice(
+                            0,
+                            600,
+                          ),
+                        });
+                      } else if (mineQ && previewBankItem.kind === 'mine') {
+                        onAttachBankNote({
+                          id: `bank-${mineQ.id}`,
+                          label: mineQ.label,
+                          content: `${mineQ.label}: ${previewBankItem.preview.slice(0, 600)}`,
+                        });
+                      }
+                      setPreviewBankItem(null);
+                    }}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-md border border-line px-3 text-[12.5px] font-medium text-ink-2 hover:border-accent hover:text-accent"
+                  >
+                    <Sparkles className="size-3.5" /> Gắn vào AI
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (sysQ) {
+                      const nextNum = outline.filter((o) => o.kind === 'question').length + 1;
+                      const snippet = renderCuratedQuestionHtml(sysQ, nextNum);
+                      onInsertHtml?.(`${snippet}<p><br></p>`);
+                    } else if (mineQ) {
+                      const snippet = materializeQuestion(mineQ);
+                      if (snippet) onInsertHtml?.(`${snippet}<p><br></p>`);
+                    }
+                    setPreviewBankItem(null);
+                  }}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-md bg-accent px-3.5 text-[12.5px] font-medium text-white hover:bg-accent-hover"
+                >
+                  <Plus className="size-3.5" /> Chèn vào đề
+                </button>
+              </div>
+            </div>
+          );
+        })()}
       </Dialog>
     </aside>
   );

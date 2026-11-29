@@ -23,7 +23,7 @@ import {
 import { basePath } from '@/lib/api-url';
 import { cn } from '@/lib/utils';
 
-type ModelCapability = 'chat' | 'fast' | 'deep' | 'vision';
+type ModelCapability = 'chat' | 'fast' | 'deep' | 'vision' | 'image';
 
 type PublicModelEndpoint = {
   id: string;
@@ -138,6 +138,7 @@ const CAP_OPTIONS: Array<{ id: ModelCapability; label: string }> = [
   { id: 'fast', label: 'Nhanh' },
   { id: 'deep', label: 'Suy luận kỹ' },
   { id: 'vision', label: 'Đọc ảnh (OCR)' },
+  { id: 'image', label: 'Tạo ảnh AI' },
 ];
 
 const EVENT_BADGE: Record<string, { label: string; cls: string }> = {
@@ -303,6 +304,7 @@ export function AiPipelinePanel({
               modelId: form.modelId.trim(),
               apiKey: form.apiKey.trim(),
               useEnvKey: form.useEnvKey,
+              capabilities: form.capabilities,
             };
       const res = await fetch(basePath('/api/admin/models/test'), {
         method: 'POST',
@@ -576,20 +578,20 @@ export function AiPipelinePanel({
         {/* Summary KPI Bar */}
         {data ? (
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <div className="rounded-md border border-line bg-surface-2 p-3">
+            <div className="min-w-0 overflow-hidden rounded-md border border-line bg-surface-2 p-3">
               <p className="text-[11.5px] text-ink-3">Model đang phục vụ Web</p>
               <p className="mt-1 truncate text-[14px] font-semibold text-accent">
                 {data.summary.activeServingName ?? 'Chưa có model bật'}
               </p>
             </div>
-            <div className="rounded-md border border-line bg-surface-2 p-3">
+            <div className="min-w-0 overflow-hidden rounded-md border border-line bg-surface-2 p-3">
               <p className="text-[11.5px] text-ink-3">Đang hoạt động tốt</p>
               <p className="mt-1 text-[18px] font-bold tabular-nums text-ok">
                 {data.summary.healthy} / {data.summary.enabled}
                 <span className="ml-1 text-[12px] font-normal text-ink-3">model bật</span>
               </p>
             </div>
-            <div className="rounded-md border border-line bg-surface-2 p-3">
+            <div className="min-w-0 overflow-hidden rounded-md border border-line bg-surface-2 p-3">
               <p className="text-[11.5px] text-ink-3">Đang ngắt mạch (Fallback)</p>
               <p
                 className={cn(
@@ -603,7 +605,7 @@ export function AiPipelinePanel({
                 </span>
               </p>
             </div>
-            <div className="rounded-md border border-line bg-surface-2 p-3">
+            <div className="min-w-0 overflow-hidden rounded-md border border-line bg-surface-2 p-3">
               <p className="text-[11.5px] text-ink-3">Bảo vệ API Key</p>
               <p className="mt-1 text-[13px] font-medium text-ink">
                 Mã hóa AES-256-GCM tại DB
@@ -665,7 +667,7 @@ export function AiPipelinePanel({
       </section>
 
       {/* Endpoints Management Table */}
-      <section className="rounded-lg border border-line bg-surface p-5">
+      <section className="min-w-0 overflow-hidden rounded-lg border border-line bg-surface p-4 sm:p-5">
         <h3 className="text-[15px] font-semibold text-ink">Danh sách cấu hình API Model ({endpoints.length})</h3>
         <div className="mt-3 overflow-x-auto">
           <table className="w-full text-left text-[13px]">

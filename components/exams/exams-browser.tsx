@@ -267,7 +267,7 @@ export function ExamsBrowser({ exams }: { exams: CommunityExam[] }) {
       <div
         role="group"
         aria-label="Lọc theo môn học"
-        className="mt-3 flex flex-wrap gap-1.5"
+        className="mt-3 flex flex-nowrap gap-1.5 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:flex-wrap sm:overflow-visible sm:pb-0"
       >
         <SubjectPill
           active={subject === null}
@@ -333,7 +333,7 @@ export function ExamsBrowser({ exams }: { exams: CommunityExam[] }) {
         <div
           className={cn(
             view === 'grid'
-              ? 'grid grid-cols-2 gap-3 min-[520px]:grid-cols-[repeat(auto-fill,210px)] min-[520px]:gap-5'
+              ? 'grid grid-cols-1 gap-3 min-[520px]:grid-cols-[repeat(auto-fill,210px)] min-[520px]:gap-5'
               : 'flex flex-col gap-2',
           )}
         >

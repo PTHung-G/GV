@@ -19,33 +19,37 @@ export function evaluatePromptQuality(raw: string): QualityCheck {
       hint: 'Nhập môn học, khối lớp, thời lượng hoặc dạng câu hỏi để AI soạn sát ma trận nhất.',
     };
   }
+  const wordCount = text.split(/\s+/).filter(Boolean).length;
   const hasSubject =
-    /toán|văn|ngữ văn|anh|tiếng anh|lý|vật lý|vật lí|hóa|hoá|sinh|sử|lịch sử|địa|gdcd|gdktpl|tin học|khoa học|khtn|công nghệ|môn\s+\S+|học phần|kinh tế|luật|lập trình|giải tích|xác suất|tài chính|marketing|y khoa|kỹ thuật|quản trị|kế toán|ielts|toeic|python|java|c\+\+|sql/.test(
+    /toán|văn|ngữ văn|anh|tiếng anh|english|lý|vật lý|vật lí|physics|hóa|hoá|chemistry|sinh|biology|sử|lịch sử|history|địa|geography|gdcd|gdktpl|tin học|khoa học|khtn|công nghệ|môn\s+\S+|học phần|kinh tế|luật|lập trình|giải tích|xác suất|tài chính|marketing|y khoa|kỹ thuật|quản trị|kế toán|ielts|toeic|python|java|c\+\+|sql/.test(
       text,
     );
   const hasGrade =
-    /lớp\s*\d+|thpt|thcs|tiểu học|khối\s*\d+|đại học|cao đẳng|tín chỉ|năm\s*[1-5]|chứng chỉ|sinh viên|học viên/.test(
+    /lớp\s*\d+|grade\s*\d+|thpt|thcs|tiểu học|khối\s*\d+|tuyển sinh|vào\s*10|đại học|cao đẳng|tín chỉ|năm\s*[1-5]|chứng chỉ|sinh viên|học viên/.test(
       text,
     );
-  const hasScale = /\d+\s*(câu|bài|phút|điểm)/.test(text);
+  const hasScale = /\d+\s*(câu|bài|phút|p\b|min|điểm|questions?|items?)/.test(text);
   const hasStructure =
-    /trắc nghiệm|tự luận|đúng.?sai|trả lời ngắn|thpt\s*2025|4 phần|giữa kì|giữa kỳ|cuối kì|cuối kỳ|kết thúc học phần|vận dụng|ma trận|chương/.test(
+    /trắc nghiệm|tự luận|đúng.?sai|trả lời ngắn|thpt\s*2025|4 phần|giữa kì|giữa kỳ|cuối kì|cuối kỳ|15 phút|45 phút|90 phút|kết thúc học phần|vận dụng|ma trận|chương|chủ đề|hội thoại|giao tiếp|đọc hiểu|ngữ pháp|từ vựng|reading|writing|listening|grammar|vocabulary|multiple choice/.test(
       text,
     );
+  const hasRichDetail = wordCount >= 18 || text.length >= 90;
 
-  const score = [hasSubject, hasGrade, hasScale, hasStructure].filter(Boolean).length;
-  if (score <= 1) {
+  const matchedCriteria = [hasSubject, hasGrade, hasScale, hasStructure].filter(Boolean).length;
+  const score = Math.min(4, matchedCriteria + (hasRichDetail && matchedCriteria < 4 ? 1 : 0));
+
+  if (score <= 1 && wordCount < 10) {
     return {
       score: 1,
       label: 'Mô tả còn ngắn',
-      hint: 'Gợi ý thêm môn / học phần, đối tượng (khối lớp hoặc đại học) và số câu hỏi để đề sát yêu cầu nhất.',
+      hint: 'Gợi ý thêm môn / học phần, khối lớp và số câu hỏi để đề sát yêu cầu nhất.',
     };
   }
-  if (score === 2) {
+  if (score <= 2) {
     return {
       score: 2,
       label: 'Khá rõ ràng',
-      hint: 'Có thể bổ sung thời gian làm bài hoặc chủ đề chương học.',
+      hint: 'Có thể bổ sung thời gian làm bài, số câu hoặc cấu trúc đề nếu cần.',
     };
   }
   if (score === 3) {

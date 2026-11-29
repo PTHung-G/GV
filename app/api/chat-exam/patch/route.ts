@@ -22,6 +22,8 @@ import { compactHtmlForAi, sanitizeExamHtml } from '@/lib/html-sanitize';
 import { embedFigures } from '@/lib/geometry/embed';
 import { parsePatchExamMarkdown } from '@/lib/exam-markdown';
 import { assertSufficientCredits, withAiUsageContext } from '@/lib/server/credits';
+import { getVisualSkillPrompt } from '@/lib/server/agent-skills';
+import { buildLibraryContextNotes } from '@/lib/server/file-library';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -132,16 +134,7 @@ QUY TẮC BẮT BUỘC:
    - Không dùng thẻ \`###\` cho câu hỏi.
    - Công thức toán viết bằng LaTeX trong \`$...$\` hoặc \`$$...$$\` (viết thẳng \`\\frac\`, \`\\sqrt\`, KHÔNG double-escape \`\\\\\`).
    - KHÔNG viết đáp án hay lời giải vào câu hỏi học sinh.
-4. HÌNH VẼ MINH HỌA (khi giáo viên yêu cầu thêm/thay hình vẽ):
-   - Với hình học Toán 2D/3D, đồ thị, Hóa học (SMILES), biểu đồ (Vega-Lite), sơ đồ (Mermaid), BẮT BUỘC dùng JSON trong \`:::figure\` (\`semicircle-tangents\`, \`circle-tangents\`, \`triangle-right\`, \`triangle-sides\`, \`parabola\`, \`script\`, \`chemistry\`, \`chart\`, \`mermaid\`) để máy chủ dựng SVG chuẩn xác:
-:::figure
-{"kind":"triangle-right","params":{"ab":6,"ac":8,"altitude":true},"caption":"Hình 1"}
-:::
-   - Với các hình khác, tự vẽ SVG sạch trong \`:::figure\`:
-:::figure
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 260" width="380" height="260" role="img" aria-label="...">...</svg>
-<caption>Hình 1</caption>
-:::`;
+4. ${getVisualSkillPrompt()}`;
 
 type PatchRequest = {
   conversationId?: string;
@@ -149,6 +142,7 @@ type PatchRequest = {
   prompt?: string;
   examTitle?: string;
   currentExam?: { title?: string; content: string };
+  libraryFileIds?: string[];
   contextNotes?: string[];
   reasoning?: ReasoningLevel;
 };
@@ -228,10 +222,12 @@ export async function POST(req: NextRequest) {
         .map((s) => `[${s.index}] (${s.sectionLabel} · ${s.questionLabel}):\n${compactHtmlForAi(s.html)}`)
         .join('\n\n');
 
+      const libNotes = await buildLibraryContextNotes(user.id, body.libraryFileIds, body.prompt ?? '', 6);
+      const allContextNotes = [...(body.contextNotes ?? []), ...libNotes];
       const userPrompt = [
         body.examTitle ? `Tên đề: ${body.examTitle}` : '',
         `Yêu cầu của giáo viên: ${body.prompt?.trim() || ''}`,
-        ...(body.contextNotes?.length ? [`Ghi chú bổ sung:\n${body.contextNotes.join('\n')}`] : []),
+        ...(allContextNotes.length ? [`Ghi chú bổ sung:\n${allContextNotes.join('\n')}`] : []),
         `---\nDanh sách các câu hỏi hiện có trong đề (chỉ trả về patches cho những câu cần sửa):\n${indexedSummary.slice(0, 26000)}`,
       ]
         .filter(Boolean)
@@ -296,7 +292,7 @@ export async function POST(req: NextRequest) {
           patchByIndex.clear();
           previewLabels.length = 0;
           for (const p of validPatches) {
-            const embedded = await embedFigures(p.html);
+            const embedded = await embedFigures(p.html, undefined, { ownerId: user.id });
             if (embedded.html.includes('data-figure-error') || embedded.warnings.length > 0) {
               throw new Error(
                 `figure_render_failed: ${embedded.warnings[0] || 'Hình vẽ :::figure không hợp lệ, hãy sửa lại JSON hoặc SVG.'}`,

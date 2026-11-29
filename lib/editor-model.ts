@@ -33,6 +33,8 @@ export type OutlineItem = {
   points?: string;
   /** Clean math-humanized body text without repeating badge/points. */
   cleanText?: string;
+  /** Question stem preserving `$...$` LaTeX delimiters for KaTeX sidebar rendering. */
+  mathCleanText?: string;
 };
 
 const HTML_BLOCK_TAGS = new Set(['P', 'H1', 'H2', 'H3', 'H4', 'LI', 'TABLE', 'DIV', 'BLOCKQUOTE', 'PRE']);
@@ -130,6 +132,25 @@ function extractReadableElementText(el: HTMLElement): string {
     mathSpan.replaceWith(document.createTextNode(` ${tex} `));
   });
   return humanizeMathPreview((clone.textContent ?? '').trim());
+}
+
+function extractElementWithLatex(el: HTMLElement): string {
+  const clone = el.cloneNode(true) as HTMLElement;
+  clone.querySelectorAll<HTMLElement>('span.doc-math').forEach((mathSpan) => {
+    const raw = (
+      mathSpan.dataset.latex ||
+      mathSpan.querySelector('annotation[encoding="application/x-tex"]')?.textContent ||
+      mathSpan.textContent ||
+      ''
+    ).trim();
+    if (!raw) {
+      mathSpan.remove();
+      return;
+    }
+    const wrapped = raw.startsWith('$') ? raw : `$${raw}$`;
+    mathSpan.replaceWith(document.createTextNode(` ${wrapped} `));
+  });
+  return (clone.textContent ?? '').replace(/\s+/g, ' ').trim();
 }
 
 function parseSectionMeta(text: string): { badge?: string; points?: string; cleanText: string } {
@@ -252,7 +273,15 @@ export function buildOutline(html: string): OutlineItem[] {
         return { index, kind, label: text, level, ...meta };
       }
       const meta = parseQuestionMeta(text);
-      return { index, kind, label: text, level: 4, ...meta };
+      const latexMeta = parseQuestionMeta(extractElementWithLatex(el));
+      return {
+        index,
+        kind,
+        label: text,
+        level: 4,
+        ...meta,
+        mathCleanText: latexMeta.cleanText,
+      };
     })
     .filter((item): item is OutlineItem => item !== null && Boolean(item.label));
 }

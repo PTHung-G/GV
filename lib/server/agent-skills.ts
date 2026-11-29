@@ -5,13 +5,21 @@
  * loads only the focused skill instructions it needs for the current task.
  */
 
+import {
+  WEBSITE_GUIDE_SKILL_DESCRIPTION,
+  WEBSITE_GUIDE_SKILL_INSTRUCTIONS,
+  WEBSITE_GUIDE_SKILL_TITLE,
+} from './website-guide-skill';
+
 export type AgentSkillId =
   | 'exam_authoring'
   | 'figure_builder'
+  | 'image_generation'
   | 'curated_bank'
   | 'exam_qa_linter'
   | 'answer_key_extractor'
-  | 'grading_verifier';
+  | 'grading_verifier'
+  | 'website_guide';
 
 export type AgentSkill = {
   id: AgentSkillId;
@@ -19,6 +27,31 @@ export type AgentSkill = {
   description: string;
   instructions: string;
 };
+
+export const VISUAL_SKILL_INSTRUCTIONS = `HÌNH VẼ & ẢNH MINH HỌA (dùng thẻ :::figure ... :::):
+Chọn đúng 1 trong 2 phương thức theo bản chất hình ảnh:
+
+1. TẠO ẢNH QUA IMAGE API (\`ai_image\`):
+   - Áp dụng cho: hình ảnh đời thực, hữu cơ hoặc minh họa giàu chi tiết mà SVG/sơ đồ không thể hiện tự nhiên được (con người, nhân vật trong ngữ cảnh giao tiếp, động thực vật, phong cảnh, bối cảnh lịch sử/văn học/đời sống, thí nghiệm trực quan).
+   - Cú pháp:
+:::figure
+{"kind":"ai_image","prompt":"<mô tả chi tiết bằng tiếng Anh>","caption":"Hình 1"}
+:::
+   - Phong cách mặc định: nét mực đen trắng rõ nét trên nền trắng, không tô màu, không đổ bóng đậm (chuẩn in đề thi); chỉ đổi sang màu sắc hoặc phong cách khác khi người dùng yêu cầu rõ.
+   - Tuyệt đối KHÔNG dùng SVG hình khối/người que hay Mermaid hộp chữ để thay thế cho hình minh họa con người hoặc bối cảnh đời thực.
+
+2. DỰNG HÌNH HỌC THUẬT & SVG THỦ CÔNG:
+   - Hình học phẳng 2D chuẩn xác (tuyệt đối không tự đoán tọa độ SVG):
+     * \`triangle-right\` (ab, ac, altitude), \`triangle-sides\` (a, b, c), \`circle-tangents\` (r, d), \`semicircle-tangents\` (r, angle 25..155, showIJ), \`parabola\` (a, b, c).
+   - Toán 2D/3D phức tạp & đồ thị hàm số: \`{"kind":"script","code":"...","caption":"Hình 1"}\` (sandbox \`@mathigon/euclid\`: \`pt, seg, dashed, circle, rightAngle, label, project3D, axes, plot, Point, Line, Circle, Triangle, intersections\`).
+   - Hóa học: \`{"kind":"chemistry","smiles":"...","caption":"Hình 1"}\`.
+   - Biểu đồ thống kê / Địa lý: \`{"kind":"chart","vegaLite":{...},"caption":"Biểu đồ 1"}\`.
+   - Sơ đồ quy trình / phân nhánh: \`{"kind":"mermaid","code":"graph TD\\nA[\\"Nhãn\\"] --> B[\\"Nhãn\\"]","caption":"Sơ đồ 1"}\`.
+   - SVG thủ công (\`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 260" width="380" height="260">...</svg>\` kèm \`<caption>...</caption>\`): chỉ dùng cho sơ đồ kỹ thuật đơn giản như mạch điện, bảng biến thiên, trục số (dùng màu cụ thể \`#111827\`, \`fill="none"\`, không dùng \`var(--...)\`).`;
+
+export function getVisualSkillPrompt(): string {
+  return VISUAL_SKILL_INSTRUCTIONS;
+}
 
 const SKILLS: Record<AgentSkillId, AgentSkill> = {
   exam_authoring: {
@@ -59,8 +92,25 @@ SỞ GIÁO DỤC VÀ ĐÀO TẠO … | **ĐỀ KIỂM TRA … NĂM HỌC 2025 �
 4. Địa lý / Thống kê: \`{"kind":"chart","vegaLite":{"data":{"values":[...]},"mark":"bar","encoding":{...}},"caption":"Biểu đồ 1"}\`.
 5. Sinh học / Lịch sử / Quy trình / Lưới thức ăn / Sơ đồ lai: \`{"kind":"mermaid","code":"graph TD\\nA[Cỏ] --> B[Châu chấu]","caption":"Hình 1"}\`.
    - Lưu ý Mermaid: đặt nhãn có ký tự đặc biệt/dấu ngoặc trong dấu ngoặc kép \`A["Nhãn (chi tiết)"]\`.
-6. Hình tự do (mạch điện, thí nghiệm): \`{"kind":"svg","svg":"<svg xmlns=\\"http://www.w3.org/2000/svg\\" viewBox=\\"0 0 380 260\\" width=\\"380\\" height=\\"260\\">...</svg>","caption":"Hình 1"}\` (không dùng CSS \`var(--...)\`, dùng màu cụ thể như \`#111827\`, \`#f8fafc\`, \`fill="none"\`).
-7. LUÔN kiểm tra hình bằng tool \`verify_figure\` trước khi chốt.`,
+6. Hình tự do đơn giản (mạch điện, thí nghiệm): \`{"kind":"svg","svg":"<svg xmlns=\\"http://www.w3.org/2000/svg\\" viewBox=\\"0 0 380 260\\" width=\\"380\\" height=\\"260\\">...</svg>","caption":"Hình 1"}\` (không dùng CSS \`var(--...)\`, dùng màu cụ thể như \`#111827\`, \`#f8fafc\`, \`fill="none"\`).
+7. LUÔN kiểm tra hình bằng tool \`verify_figure\` trước khi chốt. Lưu ý: nếu hình là con người, động vật, cảnh vật, bối cảnh Ngữ văn/Tiếng Anh/Lịch sử phức tạp không vẽ chuẩn bằng SVG được, chuyển sang skill \`image_generation\`.`,
+  },
+
+  image_generation: {
+    id: 'image_generation',
+    title: 'Tạo ảnh minh họa AI (Image API)',
+    description: 'Tạo ảnh minh họa phức tạp (con người, cảnh vật, sinh vật, thí nghiệm trực quan) qua Image API với mặc định nét đen trắng in đề.',
+    instructions: `QUY CHUẨN TẠO ẢNH MINH HỌA AI (IMAGE GENERATION API):
+1. KHI NÀO DÙNG:
+   - Dùng cho hình ảnh phức tạp mà SVG không vẽ tự nhiên được: con người, hoạt động học sinh, động vật, thực vật chi tiết, bối cảnh Ngữ văn/Tiếng Anh/Lịch sử, dụng cụ thí nghiệm trực quan.
+   - KHÔNG dùng cho hình học phẳng có tọa độ/góc chính xác, đồ thị hàm số, bảng biến thiên hay sơ đồ khối (những loại này dùng \`figure_builder\`).
+2. PHONG CÁCH MẶC ĐỊNH (BẮT BUỘC):
+   - Mặc định LUÔN là **tranh nét đen trắng, chỉ vẽ đường viền mực đen trên nền trắng tinh, không tô màu, không đổ bóng đậm** để giáo viên in ra giấy A4 sắc nét và tiết kiệm mực.
+   - Khi truyền \`style\`: để trống hoặc \`"line_art"\` để hệ thống tự áp dụng chuẩn nét viền đen trắng.
+3. KHI NGƯỜI DÙNG YÊU CẦU STYLE KHÁC:
+   - Nếu giáo viên yêu cầu rõ (vd: *"tô màu"*, *"ảnh thực tế"*, *"màu nước"*, *"hoạt hình 3D"*...), hãy giữ đúng mô tả style đó trong \`prompt\` và truyền \`style\` tương ứng để model vẽ đúng ý người dùng.
+4. CHÈN VÀO ĐỀ THI:
+   - Khi gọi tool \`generate_image\` thành công, lấy \`url\` trả về và chèn vào đề bằng Markdown \`![Chú thích hình](url)\` hoặc thẻ \`<figure><img src="url" alt="..." /><figcaption>...</figcaption></figure>\`.`,
   },
 
   curated_bank: {
@@ -101,6 +151,13 @@ SỞ GIÁO DỤC VÀ ĐÀO TẠO … | **ĐỀ KIỂM TRA … NĂM HỌC 2025 �
 - Chỉ cho điểm từng ý dựa trên bằng chứng đọc được trực tiếp từ bài làm của học sinh.
 - Nếu vùng bài làm mờ/trống, ghi rõ không đọc được thay vì đoán điểm.
 - Điểm mỗi ý không được âm và không vượt quá \`maxPoints\` của ý đó.`,
+  },
+
+  website_guide: {
+    id: 'website_guide',
+    title: WEBSITE_GUIDE_SKILL_TITLE,
+    description: WEBSITE_GUIDE_SKILL_DESCRIPTION,
+    instructions: WEBSITE_GUIDE_SKILL_INSTRUCTIONS,
   },
 };
 

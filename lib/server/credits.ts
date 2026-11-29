@@ -17,6 +17,7 @@ export type AiFeatureKey =
   | 'chat-exam-reply'
   | 'inline-ai'
   | 'figure-gen'
+  | 'image-gen'
   | 'answer-key'
   | 'exam-image'
   | 'autocomplete'
@@ -75,6 +76,13 @@ export const FEATURE_PRICING: Record<AiFeatureKey, FeaturePricingRule> = {
     description: 'Dựng hình Toán 2D/3D, Hóa SMILES, biểu đồ Địa lý, sơ đồ Sinh học',
     minCredits: 2,
     maxCredits: 6,
+  },
+  'image-gen': {
+    key: 'image-gen',
+    label: 'Tạo ảnh chất lượng AI',
+    description: 'Sinh hình minh họa chất lượng cao theo mô tả đề thi qua Image API',
+    minCredits: 12,
+    maxCredits: 15,
   },
   'answer-key': {
     key: 'answer-key',
@@ -368,17 +376,25 @@ export async function recordAiUsage(input: {
   errorCode?: string | null;
   meta?: Record<string, unknown>;
   costRates?: ApiCostRates;
+  overrideCostUsd?: number;
+  overrideCredits?: number;
+  forceDirectCharge?: boolean;
 }): Promise<{ eventId: string | null; creditsCharged: number; balanceAfter: number | null }> {
   if (!isDatabaseConfigured()) {
     return { eventId: null, creditsCharged: 0, balanceAfter: null };
   }
 
   const store = usageContextStore.getStore();
-  const deferredToContext = Boolean(store);
-  const estimatedCostUsd = estimateApiCostUsd(input.model, input.usage, input.costRates);
+  const deferredToContext = Boolean(store) && !input.forceDirectCharge;
+  const estimatedCostUsd =
+    typeof input.overrideCostUsd === 'number'
+      ? input.overrideCostUsd
+      : estimateApiCostUsd(input.model, input.usage, input.costRates);
   const creditsCharged = deferredToContext
     ? 0
-    : calculateCreditsForUsage(input.feature, input.model, input.usage, input.status);
+    : typeof input.overrideCredits === 'number' && input.status === 'success'
+      ? input.overrideCredits
+      : calculateCreditsForUsage(input.feature, input.model, input.usage, input.status);
 
   try {
     const eventRow = await queryOne<{ id: string }>(

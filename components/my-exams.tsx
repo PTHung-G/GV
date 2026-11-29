@@ -224,7 +224,7 @@ export function MyExams() {
       />
 
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto w-full max-w-3xl px-6 py-7">
+        <div className="mx-auto w-full max-w-3xl px-3 py-5 sm:px-6 sm:py-7">
           <header className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <p className="text-[13.5px] text-ink-3">
@@ -430,7 +430,7 @@ export function MyExams() {
                             'grid size-7 place-items-center rounded-md transition-colors',
                             isPinned
                               ? 'text-accent hover:bg-accent-soft'
-                              : 'text-ink-4 opacity-0 group-hover:opacity-100 hover:bg-surface-3 hover:text-ink',
+                              : 'text-ink-4 max-sm:opacity-100 sm:opacity-0 sm:group-hover:opacity-100 hover:bg-surface-3 hover:text-ink',
                           )}
                         >
                           <Star className={cn('size-3.5', isPinned && 'fill-current')} />

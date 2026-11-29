@@ -20,6 +20,7 @@ type TestBody = {
   modelId?: string;
   apiKey?: string;
   useEnvKey?: boolean;
+  capabilities?: string[];
 };
 
 export async function POST(req: NextRequest) {
@@ -40,6 +41,7 @@ export async function POST(req: NextRequest) {
             modelId: ep.model_id,
             apiKey: decryptApiKey(ep.api_key_enc),
             timeoutMs: Math.min(ep.timeout_ms, 15_000),
+            capabilities: ep.capabilities,
           });
           return { id: ep.id, name: ep.name, modelId: ep.model_id, ...res };
         }),
@@ -61,6 +63,7 @@ export async function POST(req: NextRequest) {
         modelId: row.model_id,
         apiKey: decryptApiKey(row.api_key_enc),
         timeoutMs: Math.min(row.timeout_ms, 15_000),
+        capabilities: row.capabilities,
       });
       return NextResponse.json({ id: row.id, name: row.name, ...result });
     }
@@ -81,6 +84,7 @@ export async function POST(req: NextRequest) {
       modelId,
       apiKey,
       timeoutMs: 15_000,
+      capabilities: body.capabilities,
     });
     return NextResponse.json(result);
   } catch (err) {

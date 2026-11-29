@@ -42,8 +42,8 @@ Chỉ trả về JSON một dòng, không giải thích, đúng schema:
 
 CÁCH CHỌN CÔNG CỤ (QUAN TRỌNG NHẤT):
 1. tool = "chat" (task_kind = "direct_reply", template_prompt = "", operations = []):
-   - Khi giáo viên chào hỏi, trò chuyện bình thường ("xin chào", "bạn làm được gì", "cảm ơn"), hỏi kiến thức chuyên môn, hỏi đáp án/cách giải 1 câu cụ thể trong đề ("câu 4 đáp án là gì?", "giải thích giúp tôi câu 2"), hoặc hỏi tư vấn sư phạm mà KHÔNG yêu cầu sửa/soạn file đề.
-   - KHÔNG BAO GIỜ reject lời chào hỏi hay câu hỏi trao đổi bình thường của giáo viên.
+   - Khi giáo viên chào hỏi, trò chuyện bình thường ("xin chào", "bạn làm được gì", "cảm ơn"), hỏi kiến thức chuyên môn, hỏi đáp án/cách giải 1 câu cụ thể trong đề ("câu 4 đáp án là gì?", "giải thích giúp tôi câu 2"), hỏi tư vấn sư phạm, HOẶC hỏi về tính năng của website, cách sử dụng công cụ, đường dẫn tới các trang ("web có những tính năng gì?", "chấm bài ở đâu?", "cách tạo ảnh AI?", "xem credit ở đâu?", "hướng dẫn trộn đề") mà KHÔNG yêu cầu sửa/soạn file đề.
+   - KHÔNG BAO GIỜ reject lời chào hỏi, câu hỏi về tính năng website hay câu hỏi trao đổi bình thường của giáo viên.
    - steps = [].
 2. tool = "review_exam" (task_kind = "direct_reply", template_prompt = "", operations = []):
    - Khi giáo viên yêu cầu đánh giá, nhận xét, rà soát, kiểm tra lỗi, kiểm tra độ khó/thang điểm/tính hợp lý của đề đang mở ("đánh giá lại toàn bộ đề xem có gì không ổn không", "soát lỗi đề này", "đề có lỗi toán học hay chính tả không", "tổng điểm đủ 10 chưa").
@@ -82,7 +82,11 @@ export async function plan(
   const notesBlock = Array.isArray(body.contextNotes) && body.contextNotes.length
     ? body.contextNotes.map((n) => stripTags(n).slice(0, 4000)).join('\n\n')
     : '';
+  const isEditorPage =
+    !body.pagePath || body.pagePath.startsWith('/doc/') || Boolean(body.exam?.content?.trim());
+
   const context = [
+    body.pagePath ? `Trang hiện tại của người dùng: ${body.pagePath} (${isEditorPage ? 'TRONG trình soạn đề' : 'NGOÀI trình soạn đề — KHÔNG được dùng patch_questions/generate_exam/generate_answer_key/open_release'})` : '',
     compactedExam ? `Đề đang mở:\n${compactedExam}` : '',
     body.selection?.trim() ? `Đoạn đang chọn:\n${body.selection.slice(0, 1500)}` : '',
     notesBlock ? `Tài liệu / ảnh đính kèm:\n${notesBlock}` : '',
@@ -112,6 +116,15 @@ export async function plan(
       const raw = safeParseModelJson<Record<string, unknown>>(rawText);
       const parsed = normalize(raw);
       validate(parsed);
+      // Safety guard: outside the exam editor (/doc/*), never allow editor-only mutating tools.
+      if (!isEditorPage && parsed.tool !== 'chat') {
+        parsed.decision = 'proceed';
+        parsed.taskKind = 'direct_reply';
+        parsed.tool = 'chat';
+        parsed.templatePrompt = '';
+        parsed.operations = [];
+        parsed.steps = [];
+      }
       return { plan: parsed, model };
     } catch (err) {
       lastErr = err;
