@@ -44,7 +44,7 @@ const DROP_SUBTREE = new Set([
 ]);
 
 const ATTRS = new Set(
-  'class id viewbox xmlns d x y x1 y1 x2 y2 cx cy r rx ry points fill stroke stroke-width stroke-dasharray stroke-linecap stroke-linejoin transform text-anchor dominant-baseline markerwidth markerheight refx refy orient markerunits marker-end marker-start marker-mid font-size font-weight font-family font-style dy dx opacity fill-opacity stroke-opacity preserveaspectratio colspan rowspan width height alt display mathvariant encoding columnalign rowspacing columnspacing stretchy fence separator accent accentunder notation scriptlevel data-page-break data-columns data-bank-uid data-bank-subject data-bank-node data-fig-scale data-fig-rotate data-fig-align style'.split(' '),
+  'class id viewbox xmlns d x y x1 y1 x2 y2 cx cy r rx ry points fill stroke stroke-width stroke-dasharray stroke-linecap stroke-linejoin transform text-anchor dominant-baseline markerwidth markerheight refx refy orient markerunits marker-end marker-start marker-mid font-size font-weight font-family font-style dy dx opacity fill-opacity stroke-opacity preserveaspectratio colspan rowspan width height alt display mathvariant encoding columnalign rowspacing columnspacing stretchy fence separator accent accentunder notation scriptlevel data-page-break data-columns data-bank-uid data-bank-subject data-bank-node data-fig-scale data-fig-base-width data-fig-rotate data-fig-align style'.split(' '),
 );
 
 const SVG_VAR_FALLBACKS: Record<string, string> = {

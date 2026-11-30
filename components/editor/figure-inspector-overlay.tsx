@@ -26,18 +26,61 @@ function readFigureState(fig: HTMLElement): {
   const rotateRaw = Number(fig.getAttribute('data-fig-rotate'));
   const alignRaw = fig.getAttribute('data-fig-align');
   return {
-    scale: Number.isFinite(scaleRaw) && scaleRaw >= 25 && scaleRaw <= 150 ? Math.round(scaleRaw) : 100,
+    scale: Number.isFinite(scaleRaw) && scaleRaw >= 25 && scaleRaw <= 200 ? Math.round(scaleRaw) : 100,
     rotate: Number.isFinite(rotateRaw) ? ((Math.round(rotateRaw) % 360) + 360) % 360 : 0,
     align: alignRaw === 'left' || alignRaw === 'right' ? alignRaw : 'center',
     hasSpec: fig.hasAttribute('data-figure'),
   };
 }
 
+function resolveBaseWidth(fig: HTMLElement, media: HTMLElement, pageZoom: number): number {
+  const stored = Number(fig.getAttribute('data-fig-base-width'));
+  if (Number.isFinite(stored) && stored >= 40 && stored <= 2000) {
+    return stored;
+  }
+
+  const zoomScale = Math.max(0.25, pageZoom / 100);
+  const inlineW = media.style.width?.trim() ?? '';
+  const attrW = Number(media.getAttribute('width'));
+  const renderedW = media.getBoundingClientRect().width / zoomScale;
+
+  let base = 0;
+  if (inlineW.endsWith('px')) {
+    const px = parseFloat(inlineW);
+    const prevScale = Number(fig.getAttribute('data-fig-scale'));
+    const factor = Number.isFinite(prevScale) && prevScale >= 25 ? prevScale / 100 : 1;
+    if (Number.isFinite(px) && px > 0) base = px / factor;
+  } else if (!inlineW.endsWith('%')) {
+    // Unscaled figure: current rendered width (or intrinsic width attribute) IS 100%
+    if (Number.isFinite(renderedW) && renderedW >= 40) {
+      base = renderedW;
+    } else if (Number.isFinite(attrW) && attrW >= 40) {
+      base = attrW;
+    }
+  } else {
+    // Legacy percentage width: normalize to current rendered width / scale
+    const prevScale = Number(fig.getAttribute('data-fig-scale'));
+    const factor = Number.isFinite(prevScale) && prevScale >= 25 ? prevScale / 100 : 1;
+    if (Number.isFinite(renderedW) && renderedW >= 40) {
+      base = renderedW / factor;
+    }
+  }
+
+  if (!Number.isFinite(base) || base < 40) {
+    base = Number.isFinite(attrW) && attrW >= 40 ? attrW : 320;
+  }
+
+  const rounded = Math.round(base);
+  fig.setAttribute('data-fig-base-width', String(rounded));
+  return rounded;
+}
+
 function applyFigureTransform(
   fig: HTMLElement,
   next: { scale: number; rotate: number; align: AlignMode },
+  pageZoom: number,
 ) {
-  const scale = Math.max(25, Math.min(150, Math.round(next.scale)));
+  const scale = Math.max(25, Math.min(200, Math.round(next.scale)));
   const rotate = ((Math.round(next.rotate) % 360) + 360) % 360;
   const align = next.align;
 
@@ -49,7 +92,9 @@ function applyFigureTransform(
 
   const media = fig.querySelector<HTMLElement>('svg, img');
   if (media) {
-    media.style.width = `${scale}%`;
+    const baseWidth = resolveBaseWidth(fig, media, pageZoom);
+    const targetPx = Math.max(40, Math.round(baseWidth * (scale / 100)));
+    media.style.width = `${targetPx}px`;
     media.style.maxWidth = '100%';
     media.style.height = 'auto';
     media.style.display = 'inline-block';
@@ -167,7 +212,7 @@ export function FigureInspectorOverlay({
       rotate: patch.rotate ?? state.rotate,
       align: patch.align ?? state.align,
     };
-    applyFigureTransform(selectedFigure, next);
+    applyFigureTransform(selectedFigure, next, zoom);
     setState((prev) => (prev ? { ...prev, ...next } : prev));
     requestAnimationFrame(() => {
       measure();
@@ -181,22 +226,27 @@ export function FigureInspectorOverlay({
     const startX = e.clientX;
     const startScale = state.scale;
     const startWidth = box.width;
+    const zoomScale = Math.max(0.25, zoom / 100);
     let mutated = false;
 
     const onMove = (ev: MouseEvent) => {
-      const dx = ev.clientX - startX;
+      const dx = (ev.clientX - startX) / zoomScale;
       if (!mutated && Math.abs(dx) < 3) return;
       if (!mutated) {
         onBeforeMutate();
         mutated = true;
       }
       const ratio = (startWidth + dx) / Math.max(40, startWidth);
-      const nextScale = Math.max(25, Math.min(150, Math.round(startScale * ratio)));
-      applyFigureTransform(selectedFigure, {
-        scale: nextScale,
-        rotate: state.rotate,
-        align: state.align,
-      });
+      const nextScale = Math.max(25, Math.min(200, Math.round(startScale * ratio)));
+      applyFigureTransform(
+        selectedFigure,
+        {
+          scale: nextScale,
+          rotate: state.rotate,
+          align: state.align,
+        },
+        zoom,
+      );
       setState((prev) => (prev ? { ...prev, scale: nextScale } : prev));
       measure();
     };
