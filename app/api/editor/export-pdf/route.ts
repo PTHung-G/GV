@@ -1,14 +1,35 @@
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 import { NextRequest, NextResponse } from 'next/server';
 import { chromium, type Browser } from '@playwright/test';
+import { parse, serialize, type DefaultTreeAdapterMap } from 'parse5';
+import { BASE_PATH } from '@/lib/api-url';
 import { currentUser } from '@/lib/server/auth';
+import { resolveCuratedFigureAsset } from '@/lib/server/curated-bank';
 import { HttpError, jsonError, readJson } from '@/lib/server/http';
 import { Semaphore, enforceRateLimit } from '@/lib/server/rate-limit';
+import { getObject } from '@/lib/server/storage';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 const pdfSemaphore = new Semaphore(2);
 let cachedBrowser: Browser | null = null;
+
+// Intercepted inside Chromium. This origin has no upstream HTTP server.
+const PRINT_URL = new URL('https://print.invalid/');
+const PRINT_CSP = "default-src 'none'; base-uri 'none'; form-action 'none'; img-src 'self' data:; style-src 'unsafe-inline'";
+const NON_PRINT_TAGS = new Set([
+  'base', 'meta', 'link', 'script', 'noscript', 'template', 'iframe', 'frame', 'frameset',
+  'object', 'embed', 'applet', 'audio', 'video', 'source', 'track', 'foreignobject',
+]);
+const CURATED_IMAGE_TYPES = new Map([
+  ['.png', 'image/png'], ['.jpg', 'image/jpeg'], ['.jpeg', 'image/jpeg'],
+  ['.webp', 'image/webp'], ['.gif', 'image/gif'], ['.svg', 'image/svg+xml'],
+]);
+const CURATED_IMAGE_PREFIX = '/api/curated-bank/assets/';
+const GENERATED_IMAGE_PREFIX = '/api/images/';
+const GENERATED_IMAGE_KEY = /^generated-images\/[a-z0-9_-]+\/[a-f0-9-]{36}\.png$/i;
 
 async function getBrowser(): Promise<Browser> {
   if (cachedBrowser && cachedBrowser.isConnected()) {
@@ -33,13 +54,57 @@ function safeFileName(title: string): string {
   return (ascii || 'tai-lieu-a4') + '.pdf';
 }
 
-function injectBaseHref(html: string, origin: string): string {
-  if (/<base\b/i.test(html)) return html;
-  const baseTag = `<base href="${origin.replace(/\/+$/, '')}/" />`;
-  if (/<head\b[^>]*>/i.test(html)) {
-    return html.replace(/<head\b[^>]*>/i, (m) => `${m}\n${baseTag}`);
+function printImagePath(pathname: string): string {
+  // Older documents store root-relative paths even on subpath installations.
+  return BASE_PATH && pathname.startsWith(`${BASE_PATH}/`) ? pathname.slice(BASE_PATH.length) : pathname;
+}
+
+function canLoadPrintImage(pathname: string): boolean {
+  return pathname.startsWith(CURATED_IMAGE_PREFIX) || (
+    pathname.startsWith(GENERATED_IMAGE_PREFIX) && GENERATED_IMAGE_KEY.test(pathname.slice(GENERATED_IMAGE_PREFIX.length))
+  );
+}
+
+function preparePrintHtml(html: string, requestOrigin: string): string {
+  const doc = parse(html, { scriptingEnabled: false });
+  const clean = (parent: DefaultTreeAdapterMap['parentNode']) => {
+    parent.childNodes = parent.childNodes.filter((node) => {
+      if (!('tagName' in node)) return true;
+      const tag = node.tagName.toLowerCase();
+      // Remove browser resource hints and navigation before handing HTML to Chromium.
+      if (NON_PRINT_TAGS.has(tag)) return false;
+      node.attrs = node.attrs.filter(({ name, value }) => {
+        if (name.startsWith('on') || ['srcset', 'ping', 'background'].includes(name)) return false;
+        if (name === 'href') return /^(use|textpath)$/.test(tag) && value.startsWith('#');
+        return name !== 'src' || tag === 'img';
+      });
+      if (tag === 'img') {
+        const src = node.attrs.find(({ name }) => name === 'src');
+        if (!src) return false;
+        if (!/^data:image\/(png|jpeg|gif|webp);base64,[a-z0-9+/=\s]+$/i.test(src.value)) {
+          const url = URL.parse(src.value, requestOrigin);
+          if (url?.origin !== requestOrigin || url.search || !canLoadPrintImage(printImagePath(url.pathname))) return false;
+          src.value = url.pathname;
+        }
+        node.attrs = node.attrs.filter(({ name }) => name !== 'loading');
+      }
+      clean(node);
+      return true;
+    });
+  };
+  clean(doc);
+  return serialize(doc);
+}
+
+async function loadPrintImage(pathname: string) {
+  const assetPath = printImagePath(pathname);
+  if (!canLoadPrintImage(assetPath)) return null;
+  if (assetPath.startsWith(CURATED_IMAGE_PREFIX)) {
+    const file = resolveCuratedFigureAsset(assetPath.slice(CURATED_IMAGE_PREFIX.length).split('/'));
+    const contentType = file ? CURATED_IMAGE_TYPES.get(path.extname(file).toLowerCase()) : undefined;
+    return file && contentType ? { body: await readFile(file), contentType } : null;
   }
-  return `<!doctype html><html><head>${baseTag}</head><body>${html}</body></html>`;
+  return { body: await getObject(assetPath.slice(GENERATED_IMAGE_PREFIX.length)), contentType: 'image/png' };
 }
 
 export async function POST(req: NextRequest) {
@@ -61,23 +126,41 @@ export async function POST(req: NextRequest) {
       throw new HttpError(413, 'Nội dung tài liệu quá lớn để xuất PDF.', 'payload_too_large');
     }
 
-    const port = process.env.PORT?.trim() || '3000';
-    const basePath = process.env.NEXT_PUBLIC_BASE_PATH?.trim() || '';
-    const localOrigin = `http://127.0.0.1:${port}${basePath}`;
-    const fullHtml = injectBaseHref(rawHtml, localOrigin);
-    const cookieHeader = req.headers.get('cookie') ?? '';
+    // Behind a reverse proxy Next may see the internal host. The browser origin
+    // is used only to strip same-origin image URLs down to allowlisted local paths.
+    const browserOrigin = URL.parse(req.headers.get('origin') ?? '');
+    const documentOrigin = browserOrigin && /^https?:$/.test(browserOrigin.protocol)
+      ? browserOrigin.origin
+      : req.nextUrl.origin;
+    const fullHtml = preparePrintHtml(rawHtml, documentOrigin);
 
     const pdfBuffer = await pdfSemaphore.run(async () => {
       const browser = await getBrowser();
       const context = await browser.newContext({
-        extraHTTPHeaders: cookieHeader ? { cookie: cookieHeader } : undefined,
+        javaScriptEnabled: false,
+        serviceWorkers: 'block',
+        acceptDownloads: false,
       });
       try {
         const page = await context.newPage();
-        await page.setContent(fullHtml, { waitUntil: 'networkidle', timeout: 20_000 }).catch(async () => {
-          await page.waitForLoadState('domcontentloaded').catch(() => {});
+        await context.route('**/*', async (route) => {
+          const request = route.request();
+          if (request.isNavigationRequest() && request.url() === PRINT_URL.href && request.frame() === page.mainFrame()) {
+            return route.fulfill({
+              contentType: 'text/html; charset=utf-8',
+              headers: { 'content-security-policy': PRINT_CSP, 'x-dns-prefetch-control': 'off' },
+              body: fullHtml,
+            });
+          }
+          const url = new URL(request.url());
+          if (request.method() === 'GET' && request.resourceType() === 'image' && url.origin === PRINT_URL.origin && !url.search) {
+            const image = await loadPrintImage(url.pathname).catch(() => null);
+            if (image) return route.fulfill(image);
+          }
+          return route.abort('blockedbyclient');
         });
         await page.emulateMedia({ media: 'print' });
+        await page.goto(PRINT_URL.href, { waitUntil: 'load', timeout: 20_000 });
         return await page.pdf({
           format: 'A4',
           printBackground: true,
