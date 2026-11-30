@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { basePath } from '@/lib/api-url';
 import { downloadDocx, safeDocxFilename } from '@/lib/docx-export';
+import { downloadPdf } from '@/lib/pdf-download';
 import { examContentHash } from '@/lib/exam-revision';
 import { parsePoints, type AnswerKeyQuestion } from '@/lib/grading/rubric';
 import { RubricEditorDialog, seedQuestionsFromHtml } from './rubric-editor-dialog';
@@ -80,6 +81,7 @@ export function ReleaseDialog({
   const [published, setPublished] = useState<{ id: string; title: string } | null>(null);
   const [printHtml, setPrintHtml] = useState('');
   const [printPending, setPrintPending] = useState(false);
+  const [pdfBusy, setPdfBusy] = useState(false);
   const [artifact, setArtifact] = useState<'exam' | 'key' | 'sheet'>('exam');
   const [ready, setReady] = useState(false);
   const [rubricOpen, setRubricOpen] = useState(false);
@@ -1020,7 +1022,7 @@ export function ReleaseDialog({
             </button>
           ) : (
             <span className="text-[12px] text-ink-3">
-              Chọn loại tài liệu ở trên rồi bấm In / Lưu PDF hoặc Tải Word.
+              Chọn loại tài liệu ở trên rồi bấm Tải PDF hoặc Tải Word.
             </span>
           )}
 
@@ -1049,19 +1051,23 @@ export function ReleaseDialog({
               ) : null}
               <button
                 type="button"
-                disabled={!ready}
+                disabled={!ready || !printHtml || pdfBusy}
                 onClick={() => {
-                  try {
-                    frame.current?.contentWindow?.focus();
-                    frame.current?.contentWindow?.print();
-                  } catch {
-                    setError('Không mở được hộp thoại in. Hãy mở trang bộ in để thử lại.');
-                  }
+                  if (!printHtml) return;
+                  const suffix =
+                    artifact === 'key' ? ' — Đáp án' : artifact === 'sheet' ? ' — Phiếu OMR' : '';
+                  setPdfBusy(true);
+                  setError('');
+                  void downloadPdf({ title: `${published.title}${suffix}`, html: printHtml })
+                    .catch((err) =>
+                      setError(err instanceof Error ? err.message : 'Không tạo được tệp PDF.'),
+                    )
+                    .finally(() => setPdfBusy(false));
                 }}
                 className="inline-flex h-9 items-center gap-1.5 rounded-md bg-accent px-4 text-[13px] font-semibold text-white hover:bg-accent-hover disabled:opacity-40"
               >
-                <Printer className="size-4" />
-                <span>In / Lưu PDF</span>
+                {pdfBusy ? <Loader2 className="size-4 animate-spin" /> : <FileDown className="size-4" />}
+                <span>{pdfBusy ? 'Đang tạo PDF...' : 'Tải PDF'}</span>
               </button>
             </div>
           ) : (

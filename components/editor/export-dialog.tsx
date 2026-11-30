@@ -6,6 +6,7 @@ import { basePath } from '@/lib/api-url';
 import { exportKeyStatus, exportPrintHtml, type ExportSnapshot } from '@/lib/editor-export';
 import { splitEmbeddedAnswerKey } from '@/lib/exam-answer-split';
 import { downloadDocx } from '@/lib/docx-export';
+import { downloadPdf } from '@/lib/pdf-download';
 import type { AnswerKeyQuestion } from '@/lib/grading/rubric';
 import { detectSheetCountsFromHtml, RubricEditorDialog } from './rubric-editor-dialog';
 import { cn } from '@/lib/utils';
@@ -36,6 +37,7 @@ export function ExportDialog({
   const [pending, setPending] = useState(false);
   const [aiBusy, setAiBusy] = useState(false);
   const [docxBusy, setDocxBusy] = useState(false);
+  const [pdfBusy, setPdfBusy] = useState(false);
   const [rubricOpen, setRubricOpen] = useState(false);
   const [error, setError] = useState('');
   const [ready, setReady] = useState(false);
@@ -396,10 +398,7 @@ export function ExportDialog({
           </div>
         </div>
 
-        <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-line bg-surface-2 px-5 py-3">
-          <p className="text-[12px] text-ink-3">
-            Mẹo in chuẩn A4: chọn <strong>Lưu dưới dạng PDF</strong>, khổ <strong>A4</strong>, tỷ lệ <strong>100%</strong>, tắt tiêu đề đầu/chân trang.
-          </p>
+        <footer className="flex flex-wrap items-center justify-end gap-2 border-t border-line bg-surface-2 px-5 py-3">
           <div className="flex items-center gap-2">
             <button
               type="button"
@@ -437,20 +436,24 @@ export function ExportDialog({
             ) : null}
             <button
               type="button"
-              disabled={!html || !ready || pending}
+              disabled={!html || !ready || pending || pdfBusy}
               onClick={() => {
+                if (!html) return;
                 if (artifact !== 'sheet') triggerSilentBankSync();
-                try {
-                  frame.current?.contentWindow?.focus();
-                  frame.current?.contentWindow?.print();
-                } catch {
-                  setError('Trình duyệt chặn hộp thoại in. Vui lòng thử lại.');
-                }
+                const suffix =
+                  artifact === 'key' ? ' — Đáp án' : artifact === 'sheet' ? ' — Phiếu OMR' : '';
+                setPdfBusy(true);
+                setError('');
+                void downloadPdf({ title: `${snapshot.title}${suffix}`, html })
+                  .catch((err) =>
+                    setError(err instanceof Error ? err.message : 'Không tạo được tệp PDF. Vui lòng thử lại.'),
+                  )
+                  .finally(() => setPdfBusy(false));
               }}
               className="inline-flex h-9 items-center gap-1.5 rounded-md bg-accent px-4 text-[13px] font-semibold text-white hover:bg-accent-hover disabled:opacity-40"
             >
-              <Printer className="size-4" />
-              <span>In / Lưu PDF</span>
+              {pdfBusy ? <Loader2 className="size-4 animate-spin" /> : <FileDown className="size-4" />}
+              <span>{pdfBusy ? 'Đang tạo PDF...' : 'Tải PDF'}</span>
             </button>
           </div>
         </footer>

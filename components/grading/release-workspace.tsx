@@ -4,6 +4,7 @@ import QRCode from "qrcode";
 import Link from "next/link";
 import { Printer, Loader2, ArrowLeft, Download, Users } from "lucide-react";
 import { basePath } from "@/lib/api-url";
+import { downloadPdf } from "@/lib/pdf-download";
 import { AppFrame } from "@/components/shell/app-frame";
 import { ShellHeader } from "@/components/shell/app-shell";
 import { ReleaseScan } from "./release-scan";
@@ -66,6 +67,7 @@ export function ReleaseWorkspace({ releaseId }: { releaseId: string }) {
     [gbBusy, setGbBusy] = useState(false);
   const [printHtml, setPrintHtml] = useState("");
   const [printPending, setPrintPending] = useState(false);
+  const [pdfBusy, setPdfBusy] = useState(false);
   const frame = useRef<HTMLIFrameElement>(null);
   // Gateways/CDNs may force X-Frame-Options on frame-navigations, so the
   // immutable print preview is fetched with the session and rendered via
@@ -357,21 +359,26 @@ export function ReleaseWorkspace({ releaseId }: { releaseId: string }) {
                 ))}
               </select>
               <button
-                disabled={!ready}
+                disabled={!ready || !printHtml || pdfBusy}
                 onClick={() => {
-                  try {
-                    frame.current?.contentWindow?.focus();
-                    frame.current?.contentWindow?.print();
-                  } catch {
-                    setError(
-                      "Không mở được in. Thử lại sau khi bản xem trước tải xong.",
-                    );
-                  }
+                  if (!printHtml) return;
+                  setPdfBusy(true);
+                  setError("");
+                  void downloadPdf({
+                    title: `${release?.title ?? "bo-de"} — ${kind}`,
+                    html: printHtml,
+                  })
+                    .catch((err) =>
+                      setError(
+                        err instanceof Error ? err.message : "Không tạo được tệp PDF.",
+                      ),
+                    )
+                    .finally(() => setPdfBusy(false));
                 }}
                 className="flex items-center gap-2 rounded-md bg-accent px-3 py-2 text-sm text-white disabled:opacity-40"
               >
-                <Printer className="size-4" />
-                In / Lưu PDF
+                {pdfBusy ? <Loader2 className="size-4 animate-spin" /> : <Download className="size-4" />}
+                {pdfBusy ? "Đang tạo PDF..." : "Tải PDF"}
               </button>
             </div>
             {printPending ? (
