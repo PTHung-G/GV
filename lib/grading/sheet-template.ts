@@ -584,13 +584,13 @@ function sheetBody(
       rowLabels;
   }
 
-  // Fills the space left over on a multiple-choice-only paper with the block a
-  // real exam sheet carries, instead of a blank half page.
-  const scoreBlockTop = gridTop + rows * mcRowH + 6 * MM;
-  const scoreBlockBottom = scoreBlockTop + 18 * MM;
+  // Pin the score/signature footer block to the bottom of the A4 sheet (above the bottom markers & footnote).
+  const scoreHeight = 18 * MM;
+  const mcGridBottom = gridTop + rows * mcRowH;
+  const scoreBlockTop = CONTENT_BOTTOM - ANCHOR_SAFE - scoreHeight - 3 * MM;
   const scoreBlock =
-    !hasObjectiveExt && essays.length === 0 && scoreBlockBottom < CONTENT_BOTTOM - ANCHOR_SAFE
-      ? `<div class="score" style="left:${mm(CONTENT_LEFT)};top:${mm(scoreBlockTop)};width:${mm(CONTENT_WIDTH)};height:${mm(18 * MM)}">
+    !hasObjectiveExt && essays.length === 0 && mcGridBottom + 4 * MM <= scoreBlockTop
+      ? `<div class="score" style="left:${mm(CONTENT_LEFT)};top:${mm(scoreBlockTop)};width:${mm(CONTENT_WIDTH)};height:${mm(scoreHeight)}">
            <div class="score-left">
              <div class="score-title">ĐIỂM BÀI THI</div>
              <div class="score-cells"><i></i><i></i><i></i></div>
