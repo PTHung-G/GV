@@ -12,6 +12,7 @@
  */
 import { parseFragment, serialize, type DefaultTreeAdapterMap } from 'parse5';
 import { renderMathInHtml } from './math';
+import { resolveGeneratedImageSrc } from './generated-image';
 
 type ChildNode = DefaultTreeAdapterMap['childNode'];
 type ParentNode = DefaultTreeAdapterMap['parentNode'];
@@ -108,7 +109,7 @@ function isSafeImgSrc(raw: string, origin?: string): string | null {
     return value;
   }
   if (/^\/(?!\/)/.test(value) && !/[<>\\]/.test(value)) {
-    return value;
+    return resolveGeneratedImageSrc(value);
   }
   if (origin) {
     try {

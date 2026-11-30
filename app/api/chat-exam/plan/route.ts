@@ -76,8 +76,8 @@ export async function POST(req: NextRequest) {
       requestId,
     });
   } catch (err) {
-    if (body.conversationId && body.turnId && !(err instanceof HttpError)) {
-      await patchConversationTurn(user.id, body.conversationId, body.turnId, { status: req.signal.aborted ? 'cancelled' : 'failed', text: 'Không lập được kế hoạch. Bạn có thể thử lại.' }).catch(() => {});
+    if (body.conversationId && body.turnId && (!(err instanceof HttpError) || err.status === 503)) {
+      await patchConversationTurn(user.id, body.conversationId, body.turnId, { status: req.signal.aborted ? 'cancelled' : 'failed', text: err instanceof HttpError ? err.message : 'Không lập được kế hoạch. Bạn có thể thử lại.' }).catch(() => {});
     }
     if (err instanceof HttpError) return jsonError(err);
     if (err instanceof PlanError) {

@@ -9,8 +9,10 @@
  *   proceed -> must return template_prompt when 'chat' is in operations
  *   ui_action / direct_reply -> must NOT carry template_prompt, agents or operations
  */
+import { HttpError } from './http';
 import { compactHtmlForAi } from '@/lib/html-sanitize';
 import { buildModelRetryFeedback, complete, safeParseModelJson } from './model';
+import { AGENT_TOOLS } from './chat-exam-types';
 import type {
   AgentTool,
   ChatExamAction,
@@ -28,7 +30,7 @@ Chỉ trả về JSON một dòng, không giải thích, đúng schema:
 {
   "decision": "proceed" | "clarify" | "confirm" | "reject",
   "task_kind": "generate" | "ui_action" | "direct_reply",
-  "tool": "chat" | "review_exam" | "patch_questions" | "generate_exam" | "generate_answer_key" | "open_release",
+  "tool": ${AGENT_TOOLS.map((tool) => `"${tool}"`).join(' | ')},
   "action": "replace" | "append",
   "template_prompt": string,
   "operations": string[],
@@ -64,6 +66,10 @@ CÁCH CHỌN CÔNG CỤ (QUAN TRỌNG NHẤT):
    - "action": chọn "append" CHỈ khi đề đang mở đã có nội dung và giáo viên muốn thêm/chèn/bổ sung câu mới vào cuối đề; chọn "replace" khi soạn mới hoặc viết lại toàn bộ đề hiện tại.
    - template_prompt PHẢI có nội dung rõ ràng (nếu thiếu môn/lớp/số câu thì tự chọn giả định hợp lý theo đề đang mở hoặc mặc định Toán 9 – 15 phút – 3 câu).
    - steps: 2 đến 4 dòng ngắn (<60 ký tự) mô tả cụ thể việc sẽ làm, ví dụ ["Đọc đề đang mở", "Soạn 6 câu trắc nghiệm và 3 câu tự luận", "Trình bày chuẩn A4"].
+7. tool = "generate_image" (task_kind = "ui_action", template_prompt = "", operations = []):
+   - Khi người dùng muốn tạo RIÊNG một ảnh minh họa trong trình soạn, chẳng hạn "tạo 2 bạn học sinh đang đối thoại", "vẽ tranh minh họa cho câu 3" hoặc "tạo một ảnh khác" ngay sau khi vừa tạo ảnh.
+   - Nếu người dùng muốn viết lời thoại, dùng chat. Nếu họ muốn soạn toàn bộ đề có hình, dùng generate_exam. Nếu họ hỏi cách tạo ảnh, dùng chat.
+   - Với decision = "proceed", steps = ["Tạo ảnh minh họa", "Hiện ảnh để xem trước"].
 
 Quy tắc khác:
 - Chỉ dùng "clarify" khi yêu cầu soạn đề quá mơ hồ (ví dụ "làm đề đi" khi đề trống hoàn toàn). Mỗi clarification phải có ít nhất 2 lựa chọn.
@@ -84,6 +90,17 @@ export async function plan(
     : '';
   const isEditorPage =
     !body.pagePath || body.pagePath.startsWith('/doc/') || Boolean(body.exam?.content?.trim());
+
+  // Unambiguous standalone image commands can work with just an image model.
+  const directImage = /^(?:(?:hãy|nhờ bạn)\s+)?(?:tạo|vẽ)\s+(?:(?:giúp|cho)\s+(?:tôi|mình)\s+)?(?:(?:một|1)\s+)?(?:ảnh|tranh)\s+\S/iu;
+  const isHowTo = /(?:như thế nào|bằng cách nào|ra sao)\s*[.?!]*$/iu.test(message);
+  const dialogueScene = /^tạo\s+(?:2|hai)\s+(?:bạn|em)\s+học sinh\s+đang\s+(?:đối thoại|trò chuyện)[.!]?$/iu;
+  if (isEditorPage && !isHowTo && (directImage.test(message) || dialogueScene.test(message))) {
+    return {
+      plan: normalize({ decision: 'proceed', tool: 'generate_image', steps: ['Tạo ảnh minh họa', 'Hiện ảnh để xem trước'] }),
+      model: 'local-image-routing',
+    };
+  }
 
   const context = [
     body.pagePath ? `Trang hiện tại của người dùng: ${body.pagePath} (${isEditorPage ? 'TRONG trình soạn đề' : 'NGOÀI trình soạn đề — KHÔNG được dùng patch_questions/generate_exam/generate_answer_key/open_release'})` : '',
@@ -127,6 +144,7 @@ export async function plan(
       }
       return { plan: parsed, model };
     } catch (err) {
+      if (err instanceof HttpError) throw err;
       lastErr = err;
       if (signal?.aborted || attempt >= 1) break;
       if (rawText.trim()) {
@@ -190,8 +208,7 @@ function normalize(raw: Record<string, unknown>): ChatExamPlan {
     : [];
 
   const rawTool = str(raw.tool);
-  const validTools: AgentTool[] = ['chat', 'review_exam', 'patch_questions', 'generate_exam', 'generate_answer_key', 'open_release'];
-  const tool: AgentTool = validTools.includes(rawTool as AgentTool)
+  const tool: AgentTool = AGENT_TOOLS.includes(rawTool as AgentTool)
     ? (rawTool as AgentTool)
     : taskKind === 'generate'
       ? 'generate_exam'
@@ -202,7 +219,7 @@ function normalize(raw: Record<string, unknown>): ChatExamPlan {
   const normalizedTaskKind: TaskKind =
     tool === 'generate_exam' || tool === 'patch_questions'
       ? 'generate'
-      : tool === 'generate_answer_key' || tool === 'open_release'
+      : tool === 'generate_answer_key' || tool === 'open_release' || tool === 'generate_image'
         ? 'ui_action'
         : 'direct_reply';
 

@@ -338,7 +338,10 @@ export async function assertSufficientCredits(
   if (row.status === 'suspended') {
     throw new HttpError(403, 'Tài khoản của bạn đang bị tạm khóa. Vui lòng liên hệ quản trị viên.', 'account_suspended');
   }
-  const hasLive = await hasActiveLiveProvider();
+  const hasLive = await hasActiveLiveProvider({
+    requiresImage: feature === 'image-gen',
+    requiresVision: feature === 'exam-image',
+  });
   if (!hasLive || rule.freeOnSuccess || rule.minCredits <= 0) return;
 
   if (row.credits < rule.minCredits) {

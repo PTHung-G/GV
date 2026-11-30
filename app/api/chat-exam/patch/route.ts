@@ -14,7 +14,7 @@ import {
   ownedConversationHistory,
   patchConversationTurn,
 } from '@/lib/server/conversations';
-import { jsonError } from '@/lib/server/http';
+import { HttpError, jsonError } from '@/lib/server/http';
 import { buildModelRetryFeedback, complete, providerKind, safeParseModelJson } from '@/lib/server/model';
 import { createSseWriter } from '@/lib/server/sse';
 import { errorBody, newRequestId, type ReasoningLevel } from '@/lib/server/chat-exam-types';
@@ -311,7 +311,7 @@ export async function POST(req: NextRequest) {
           }
           break;
         } catch (attemptErr) {
-          if (controller.signal.aborted || attempt >= MAX_PATCH_RETRIES) {
+          if (controller.signal.aborted || attemptErr instanceof HttpError || attempt >= MAX_PATCH_RETRIES) {
             throw attemptErr;
           }
           console.warn(`[chat-exam/patch] attempt ${attempt + 1} failed, retrying with error feedback:`, attemptErr);
@@ -382,19 +382,14 @@ export async function POST(req: NextRequest) {
           status: req.signal.aborted ? 'cancelled' : 'failed',
           text: req.signal.aborted
             ? 'Đã dừng yêu cầu.'
-            : 'Chưa sửa được các câu hỏi vừa nêu. Thầy cô thử nêu rõ số câu hoặc thử lại nhé.',
+            : err instanceof HttpError ? err.message : 'Chưa sửa được các câu hỏi vừa nêu. Thầy cô thử nêu rõ số câu hoặc thử lại nhé.',
         }).catch(() => {});
       }
       const message = err instanceof Error ? err.message : 'unknown';
       const code = message.startsWith('provider_') ? message.split(':')[0] : 'patch_failed';
-      sse.error(
-        errorBody(
-          502,
-          'Chưa sửa được câu hỏi lúc này. Hãy thử lại sau giây lát.',
-          code,
-          requestId,
-        ),
-      );
+      sse.error(err instanceof HttpError
+        ? errorBody(err.status, err.message, err.code, requestId)
+        : errorBody(502, 'Chưa sửa được câu hỏi lúc này. Hãy thử lại sau giây lát.', code, requestId));
     } finally {
       if (cancelled) clearInterval(cancelled);
     }

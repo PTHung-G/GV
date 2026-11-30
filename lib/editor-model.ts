@@ -1,4 +1,5 @@
 import { automaticChoices } from '@/lib/layout';
+import { resolveGeneratedImageSrc } from '@/lib/generated-image';
 
 export type BlockKind = 'title' | 'question' | 'section' | 'text' | 'choices' | 'pagebreak';
 
@@ -319,6 +320,10 @@ export function sanitize(html: string) {
       const name = attr.name.toLowerCase();
       if (name.startsWith('on') || (name === 'href' && attr.value.trim().toLowerCase().startsWith('javascript:'))) {
         el.removeAttribute(attr.name);
+      }
+      if (name === 'src' && el.tagName === 'IMG') {
+        const src = resolveGeneratedImageSrc(attr.value);
+        if (src !== attr.value) el.setAttribute(attr.name, src);
       }
     });
   });

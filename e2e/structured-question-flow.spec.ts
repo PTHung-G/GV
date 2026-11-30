@@ -19,7 +19,7 @@ async function mockEditor(page: Page, initial = document()) {
   let docs = [initial];
   let revision = 0;
   let messages: Array<Record<string, unknown>> = [];
-  const user = { id: 'structured-owner', name: 'Teacher', email: 'test@example.test', points: 0, avatarColor: '#000' };
+  const user = { id: 'structured-owner', name: 'Teacher', email: 'test@example.test', points: 0, credits: 500, avatarColor: '#000' };
   await page.route('**/api/auth/me', route => route.fulfill({ json: { user } }));
   await page.route('**/api/documents', async route => {
     if (route.request().method() === 'PUT') {

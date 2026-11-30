@@ -913,23 +913,20 @@ export function EditorWorkspace({ docId }: { docId: string }) {
       const connectedUnit = (target.unitBlocks ?? []).filter(
         (b) => b.isConnected && el.contains(b),
       );
+      if (!connectedUnit.length && target.blockEl?.isConnected && el.contains(target.blockEl)) {
+        connectedUnit.push(target.blockEl);
+      }
 
-      if (connectedUnit.length >= 1) {
+      if (connectedUnit.length) {
         if (mode === 'replace') {
+          const blockId = connectedUnit.length === 1 ? connectedUnit[0].getAttribute('data-sdt-block') : null;
+          if (blockId && tpl.content.children.length === 1) {
+            tpl.content.firstElementChild?.setAttribute('data-sdt-block', blockId);
+          }
           connectedUnit[0].before(tpl.content);
           for (const b of connectedUnit) b.remove();
         } else {
           connectedUnit[connectedUnit.length - 1].after(tpl.content);
-        }
-      } else if (target.blockEl && target.blockEl.isConnected && el.contains(target.blockEl)) {
-        const blockId = target.blockEl.getAttribute('data-sdt-block');
-        if (mode === 'replace') {
-          if (blockId && tpl.content.children.length === 1) {
-            (tpl.content.firstElementChild as HTMLElement).setAttribute('data-sdt-block', blockId);
-          }
-          target.blockEl.replaceWith(tpl.content);
-        } else {
-          target.blockEl.after(tpl.content);
         }
       } else if (target.range && el.contains(target.range.commonAncestorContainer)) {
         const range = target.range;

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useAuth } from '@/lib/auth-context';
 import { basePath } from '@/lib/api-url';
+import { imagePathForKey } from '@/lib/generated-image';
 import {
   ArrowUp,
   Check,
@@ -112,6 +113,7 @@ const TOOL_META: Record<AgentTool, { label: string; activeLabel: string; icon: t
   generate_exam: { label: 'Soạn / Sửa đề thi', activeLabel: 'Đang soạn đề thi…', icon: FileEdit },
   generate_answer_key: { label: 'Tạo Đáp án & Barem', activeLabel: 'Đang tạo đáp án & barem…', icon: KeyRound },
   open_release: { label: 'Xuất đề & Mã đề', activeLabel: 'Đang mở trung tâm xuất đề…', icon: FileOutput },
+  generate_image: { label: 'Tạo ảnh minh họa', activeLabel: 'Đang tạo ảnh minh họa…', icon: ImageIcon },
 };
 
 type Message = {
@@ -131,6 +133,7 @@ type Message = {
   applied?: boolean;
   issues?: string[];
   payload?: { html: string; previewHtml?: string; action: 'replace' | 'append'; structure?: StructuredExam };
+  imageKey?: string;
 };
 
 const SUGGESTIONS = [
@@ -630,7 +633,7 @@ export function AiPanel({
         return;
       }
 
-      if (planned.decision === 'clarify' && !planned.templatePrompt && selectedTool === 'generate_exam') {
+      if (planned.decision === 'clarify' && !planned.templatePrompt) {
         const q = (planned.clarifications[0] as { question?: string } | undefined)?.question ?? '';
         const opts = (planned.clarifications[0] as { options?: string[] } | undefined)?.options ?? [];
         serverCommitted = true;
@@ -646,6 +649,26 @@ export function AiPanel({
 
       setAttachedOcr(null);
       if (snippetSnapshot) onClearSelectedSnippet?.();
+
+      if (selectedTool === 'generate_image' && planned.decision === 'proceed') {
+        patch((m) => ({ ...m, stage: 'figures', status: 'Đang tạo ảnh minh họa…' }));
+        const image = await api('/api/images/generate', 'POST', {
+          prompt: snippetSnapshot ? `${prompt}\n\nNgữ cảnh câu hỏi: ${snippetSnapshot.slice(0, 2000)}` : prompt,
+          conversationId: session,
+          turnId: botId,
+        }, controller.signal) as { key: string; reply: string };
+        serverCommitted = true;
+        patch((m) => ({
+          ...m, text: image.reply, imageKey: image.key, streaming: false, stage: undefined, status: 'completed',
+        }));
+        return;
+      }
+      if (selectedTool === 'generate_image') {
+        patch((m) => ({
+          ...m, text: planned.reply || 'Bạn có thể mô tả rõ thêm ảnh muốn tạo rồi gửi lại.', streaming: false, stage: undefined,
+        }));
+        return;
+      }
 
       // Tool branch A: Direct conversational chat OR Exam Review/Audit (token-by-token streaming)
       if (selectedTool === 'chat' || selectedTool === 'review_exam') {
@@ -1188,6 +1211,34 @@ export function AiPanel({
                       )}
                     </div>
                   )}
+
+                  {m.imageKey && !m.streaming ? (() => {
+                    const src = imagePathForKey(m.imageKey);
+                    if (!src) return null;
+                    const inserted = m.applied || examContent?.includes(src);
+                    return (
+                      <div className="mt-2 rounded-lg border border-line bg-surface-2 p-2.5">
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img src={src} alt="Ảnh minh họa AI" className="mx-auto max-h-80 max-w-full rounded-md bg-white object-contain" />
+                        <button
+                          type="button"
+                          disabled={inserted}
+                          onClick={() => {
+                            if (inserted || identityRef.current !== identity || selectedRef.current !== conversationId) return;
+                            const figure = `<figure class="doc-figure" contenteditable="false" data-rendered="true"><img src="${src}" alt="Ảnh minh họa AI" style="width:65%;max-width:100%;height:auto" /></figure><p><br></p>`;
+                            if (onInsertSingleUnit) onInsertSingleUnit(figure);
+                            else onApply(figure);
+                            setMessages((current) => current.map((item) => item.id === m.id ? { ...item, applied: true } : item));
+                            void api(`/api/conversations/${conversationId}/turns/${m.id}`, 'PATCH', { applied: true })
+                              .catch((error) => setLoadError(error.message));
+                          }}
+                          className="mt-2.5 min-h-9 rounded-md bg-accent px-3 text-xs font-semibold text-white hover:bg-accent-hover disabled:bg-ok-soft disabled:text-ok"
+                        >
+                          {inserted ? 'Đã chèn vào đề' : 'Chèn vào đề'}
+                        </button>
+                      </div>
+                    );
+                  })() : null}
 
                   {/* Follow-up quick action & Regenerate on completed text/review replies */}
                   {!m.streaming &&

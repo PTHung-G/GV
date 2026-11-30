@@ -95,7 +95,7 @@ export async function readMultipleChoice(
     return { readings: [], model: 'none', warning: 'Không có ảnh hoặc không có câu trắc nghiệm.' };
   }
 
-  if (!(await hasActiveLiveProvider())) {
+  if (!(await hasActiveLiveProvider({ requiresVision: true }))) {
     return {
       readings: [],
       model: 'offline-deterministic',
@@ -223,7 +223,7 @@ export async function gradeEssayQuestion(
     return { steps: [], model: 'none', warning: 'Bài làm chưa có trang nào.' };
   }
 
-  if (!(await hasActiveLiveProvider())) {
+  if (!(await hasActiveLiveProvider({ requiresVision: true }))) {
     return {
       steps: [],
       model: 'offline-deterministic',
@@ -379,7 +379,7 @@ export async function gradeEssayBatch(
     return { byQuestion, model: 'none', warning: 'Bài làm chưa có trang nào.' };
   }
 
-  if (!(await hasActiveLiveProvider())) {
+  if (!(await hasActiveLiveProvider({ requiresVision: true }))) {
     return {
       byQuestion,
       model: 'offline-deterministic',

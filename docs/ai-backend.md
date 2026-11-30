@@ -106,9 +106,8 @@ clone can honestly go.
 
 ## Turning on a real model
 
-The backend runs offline by default — a deterministic provider fills in so the
-pipeline is testable with no key. To route it to a real OpenAI-compatible API,
-create `.env.local` (git-ignored, `chmod 600`):
+Configure models under **Admin → Model & Fallback** or configure an
+OpenAI-compatible API in `.env.local` (git-ignored, `chmod 600`):
 
 ```bash
 AI_API_KEY=<your key>
@@ -116,7 +115,9 @@ AI_MODEL=<model id>
 AI_BASE_URL=<provider base url, no trailing /chat/completions>
 ```
 
-Both the chat pipeline and OCR read these; one provider serves both paths.
+Enable **OCR** for models that accept image input. For a model seeded from the
+environment, set `AI_ENV_SUPPORTS_VISION=1` before first startup or enable OCR on its
+saved Admin entry. Configure image generation in **Model Tạo ảnh AI**.
 
 `lib/server/model.ts` calls `${AI_BASE_URL}/chat/completions`. Any provider that
 speaks that shape (OpenAI, Groq, Together, a local llama.cpp server, …) works
@@ -125,6 +126,8 @@ without code changes. For a different protocol, edit `complete()` only.
 **Never commit `.env.local`** — it is already covered by `.gitignore`.
 
 ## Verifying without a key
+
+Start the test server with `AI_FORCE_OFFLINE=1` and use an authenticated test session.
 
 ```bash
 curl -s -X POST localhost:3100/api/chat-exam/plan \
@@ -241,9 +244,9 @@ model drops it, the route retries once with an explicit reminder.
 
 ## Honest limits
 
-With `AI_API_KEY` unset the offline provider produces **fixed sample prose**
-shaped by the prompt — it is not a language model. Only exists so the pipeline
-is testable with no key.
+`AI_FORCE_OFFLINE=1` enables fixed sample prose for tests. Keep it disabled in
+production. The application reports an unavailable model when the required
+capability has no working configuration.
 
 With a real model configured, the content is genuinely generated. Verified: the
 planner writes its own `templatePrompt`, the generator produces real questions,

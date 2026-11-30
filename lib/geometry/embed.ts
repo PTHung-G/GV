@@ -12,6 +12,7 @@ import { tikzDocument } from '@/lib/geometry/tikz';
 import { renderUniversalFigure, type UniversalFigureSpec } from '@/lib/geometry/universal-figure';
 import { LatexUnavailableError, compileTikz, figurePrefix, namespaceSvgIds } from '@/lib/server/latex';
 import { generateExamImage } from '@/lib/server/image-gen';
+import { resolveGeneratedImageSrc } from '@/lib/generated-image';
 
 const MAX_FIGURES = 8;
 
@@ -70,7 +71,7 @@ export async function embedFigures(
         const capHtml = capText ? `<figcaption>${escapeHtml(capText)}</figcaption>` : '';
         replacements.push({
           from: whole,
-          to: `<figure class="doc-figure"${blockAttr} contenteditable="false" data-rendered="true"><img src="${escapeHtml(img.url)}" alt="${escapeHtml(capText || 'Hình minh họa AI')}" style="width:65%;max-width:100%;height:auto;" />${capHtml}</figure>`,
+          to: `<figure class="doc-figure"${blockAttr} contenteditable="false" data-rendered="true"><img src="${escapeHtml(resolveGeneratedImageSrc(img.url))}" alt="${escapeHtml(capText || 'Hình minh họa AI')}" style="width:65%;max-width:100%;height:auto;" />${capHtml}</figure>`,
         });
         drawn += 1;
         continue;

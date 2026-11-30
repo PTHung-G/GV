@@ -13,6 +13,7 @@ import {
   resolveModelPipeline,
 } from '@/lib/server/ai-router';
 import { assertSufficientCredits, recordAiUsage } from '@/lib/server/credits';
+import { ImageProviderError, requestProviderImage, type ImageSize } from './image-provider';
 import { HttpError } from '@/lib/server/http';
 import { buildKey, newObjectName, putObject } from '@/lib/server/storage';
 
@@ -67,7 +68,7 @@ export async function generateExamImage(input: {
   ownerId: string;
   prompt: string;
   style?: string | null;
-  size?: '1024x1024' | '1024x1792' | '1792x1024';
+  size?: ImageSize;
   signal?: AbortSignal;
 }): Promise<GeneratedImageResult> {
   const rawPrompt = input.prompt.trim();
@@ -96,122 +97,60 @@ export async function generateExamImage(input: {
 
   for (const candidate of candidates) {
     const startedAt = Date.now();
+    input.signal?.throwIfAborted();
+    const timeout = AbortSignal.timeout(candidate.timeoutMs);
+    const signal = input.signal ? AbortSignal.any([input.signal, timeout]) : timeout;
+    let imageBuffer: Buffer;
     try {
-      const base = candidate.baseUrl.replace(/\/+$/, '');
-      const isOpenRouter =
-        candidate.provider === 'openrouter' || base.includes('openrouter.ai');
-      const endpointUrl =
-        /\/images(?:\/generations)?$/i.test(base)
-          ? base
-          : isOpenRouter
-            ? `${base}/images`
-            : `${base}/images/generations`;
-
-      const payload: Record<string, unknown> = isOpenRouter
-        ? {
-            model: candidate.modelId,
-            prompt: finalPrompt,
-            aspect_ratio: size === '1024x1792' ? '9:16' : size === '1792x1024' ? '16:9' : '1:1',
-          }
-        : {
-            model: candidate.modelId,
-            prompt: finalPrompt,
-            n: 1,
-            size,
-            response_format: 'b64_json',
-          };
-
-      const res = await fetch(endpointUrl, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          authorization: `Bearer ${candidate.apiKey}`,
-        },
-        body: JSON.stringify(payload),
-        signal: input.signal ?? AbortSignal.timeout(candidate.timeoutMs),
+      imageBuffer = await requestProviderImage({
+        ...candidate,
+        prompt: finalPrompt,
+        size,
+        signal,
       });
-
-      if (!res.ok) {
-        const errBody = (await res.text().catch(() => '')).slice(0, 300);
-        const msg = `HTTP ${res.status}: ${errBody || res.statusText}`;
-        await recordEndpointFailure(candidate, msg, {
-          immediateTrip: isHardFatalProviderError(res.status, msg),
-        });
-        lastError = new HttpError(502, `Lỗi từ model tạo ảnh (${candidate.name}): ${msg}`, 'IMAGE_PROVIDER_ERROR');
-        continue;
-      }
-
-      type ImagePayloadItem = { b64_json?: string; url?: string; image_url?: { url?: string } };
-      const json = (await res.json()) as {
-        data?: ImagePayloadItem[];
-        images?: ImagePayloadItem[];
-      };
-      const first = json.data?.[0] ?? json.images?.[0];
-      if (!first) {
-        throw new Error('Provider không trả về dữ liệu ảnh.');
-      }
-
-      const inlineUrl = first.url ?? first.image_url?.url;
-
-      let imageBuffer: Buffer;
-      if (first.b64_json) {
-        imageBuffer = Buffer.from(first.b64_json, 'base64');
-      } else if (inlineUrl && inlineUrl.startsWith('data:image/')) {
-        const base64Part = inlineUrl.split(',')[1] ?? '';
-        imageBuffer = Buffer.from(base64Part, 'base64');
-      } else if (inlineUrl) {
-        const imgRes = await fetch(inlineUrl, {
-          signal: input.signal ?? AbortSignal.timeout(30_000),
-        });
-        if (!imgRes.ok) {
-          throw new Error(`Không tải được ảnh trả về (${imgRes.status}).`);
-        }
-        imageBuffer = Buffer.from(await imgRes.arrayBuffer());
-      } else {
-        throw new Error('Provider trả về thiếu b64_json và url.');
-      }
-
-      const key = buildKey('generated-images', input.ownerId, newObjectName('png'));
-      await putObject(key, imageBuffer);
-
-      const latencyMs = Date.now() - startedAt;
-      await recordEndpointSuccess(candidate, latencyMs);
-      await recordAiUsage({
-        userId: isRealUser ? input.ownerId : null,
-        feature: 'image-gen',
-        endpoint: '/api/images/generate',
-        model: candidate.modelId,
-        usage: {
-          promptTokens: 0,
-          completionTokens: 6000,
-          cachedTokens: 0,
-          thinkingTokens: 0,
-          totalTokens: 6000,
-          latencyMs,
-        },
-        status: 'success',
-        overrideCostUsd: 0.009,
-        overrideCredits: 12,
-        forceDirectCharge: true,
-        meta: { styleMode, size },
-      });
-
-      return {
-        key,
-        url: `/api/images/${key}`,
-        model: candidate.modelId,
-        styleMode,
-        finalPrompt,
-      };
     } catch (err) {
-      if (err instanceof HttpError) {
-        lastError = err;
-        continue;
-      }
-      const msg = err instanceof Error ? err.message : 'Lỗi không xác định khi tạo ảnh.';
-      await recordEndpointFailure(candidate, msg);
-      lastError = new HttpError(502, `Không tạo được ảnh (${candidate.name}): ${msg}`, 'IMAGE_GEN_FAILED');
+      input.signal?.throwIfAborted();
+      const reason = err instanceof Error ? err.message : 'Lỗi không xác định khi tạo ảnh.';
+      await recordEndpointFailure(candidate, reason, {
+        immediateTrip: err instanceof ImageProviderError && isHardFatalProviderError(err.status, reason),
+      });
+      lastError = new HttpError(502, `Không tạo được ảnh (${candidate.name}): ${reason}`, 'IMAGE_GEN_FAILED');
+      continue;
     }
+
+    input.signal?.throwIfAborted();
+    const key = buildKey('generated-images', input.ownerId, newObjectName('png'));
+    await putObject(key, imageBuffer);
+
+    const latencyMs = Date.now() - startedAt;
+    await recordEndpointSuccess(candidate, latencyMs);
+    await recordAiUsage({
+      userId: isRealUser ? input.ownerId : null,
+      feature: 'image-gen',
+      endpoint: '/api/images/generate',
+      model: candidate.modelId,
+      usage: {
+        promptTokens: 0,
+        completionTokens: 6000,
+        cachedTokens: 0,
+        thinkingTokens: 0,
+        totalTokens: 6000,
+        latencyMs,
+      },
+      status: 'success',
+      overrideCostUsd: 0.009,
+      overrideCredits: 12,
+      forceDirectCharge: true,
+      meta: { styleMode, size },
+    });
+
+    return {
+      key,
+      url: `/api/images/${key}`,
+      model: candidate.modelId,
+      styleMode,
+      finalPrompt,
+    };
   }
 
   throw lastError ?? new HttpError(502, 'Không thể tạo ảnh từ các endpoint hiện có.', 'IMAGE_GEN_FAILED');

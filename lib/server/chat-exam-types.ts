@@ -23,13 +23,10 @@ export type PlanDecision = 'proceed' | 'clarify' | 'confirm' | 'reject';
 export type TaskKind = 'generate' | 'ui_action' | 'direct_reply';
 
 /** Dynamic tool selected by the agent router for this turn. */
-export type AgentTool =
-  | 'chat'
-  | 'review_exam'
-  | 'patch_questions'
-  | 'generate_exam'
-  | 'generate_answer_key'
-  | 'open_release';
+export const AGENT_TOOLS = [
+  'chat', 'review_exam', 'patch_questions', 'generate_exam', 'generate_answer_key', 'open_release', 'generate_image',
+] as const;
+export type AgentTool = (typeof AGENT_TOOLS)[number];
 
 export type Clarification = {
   kind: 'confirm' | 'choice';

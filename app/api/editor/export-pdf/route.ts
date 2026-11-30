@@ -4,6 +4,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { chromium, type Browser } from '@playwright/test';
 import { parse, serialize, type DefaultTreeAdapterMap } from 'parse5';
 import { BASE_PATH } from '@/lib/api-url';
+import { GENERATED_IMAGE_KEY, GENERATED_IMAGE_PREFIX } from '@/lib/generated-image';
 import { currentUser } from '@/lib/server/auth';
 import { resolveCuratedFigureAsset } from '@/lib/server/curated-bank';
 import { HttpError, jsonError, readJson } from '@/lib/server/http';
@@ -28,8 +29,6 @@ const CURATED_IMAGE_TYPES = new Map([
   ['.webp', 'image/webp'], ['.gif', 'image/gif'], ['.svg', 'image/svg+xml'],
 ]);
 const CURATED_IMAGE_PREFIX = '/api/curated-bank/assets/';
-const GENERATED_IMAGE_PREFIX = '/api/images/';
-const GENERATED_IMAGE_KEY = /^generated-images\/[a-z0-9_-]+\/[a-f0-9-]{36}\.png$/i;
 
 async function getBrowser(): Promise<Browser> {
   if (cachedBrowser && cachedBrowser.isConnected()) {

@@ -32,6 +32,7 @@ type PublicModelEndpoint = {
   baseUrl: string;
   modelId: string;
   apiKeyHint: string;
+  apiKeyAvailable: boolean;
   usesEnvKey: boolean;
   enabled: boolean;
   priority: number;
@@ -123,7 +124,7 @@ const EMPTY_FORM: FormState = {
   apiKey: '',
   useEnvKey: false,
   enabled: true,
-  capabilities: ['chat', 'fast', 'deep', 'vision'],
+  capabilities: ['chat', 'fast', 'deep'],
   timeoutSec: '120',
   maxRetries: '1',
   cooldownSeconds: '180',
@@ -170,6 +171,7 @@ function isImageOnlyEndpoint(ep: Pick<PublicModelEndpoint, 'capabilities'>): boo
 
 function statusMeta(ep: PublicModelEndpoint): { label: string; cls: string } {
   if (!ep.enabled) return { label: 'Đã tắt', cls: 'bg-surface-3 text-ink-3' };
+  if (!ep.apiKeyAvailable) return { label: 'API key không dùng được', cls: 'bg-danger-soft text-danger' };
   if (ep.healthStatus === 'healthy') return { label: 'Hoạt động', cls: 'bg-ok-soft text-ok' };
   if (ep.healthStatus === 'degraded') {
     return {
@@ -310,16 +312,16 @@ export function AiPipelinePanel({
     setDraftTesting(true);
     setDraftTestResult(null);
     try {
-      const body =
-        form.id && !form.apiKey.trim() && !form.useEnvKey
-          ? { id: form.id }
-          : {
-              baseUrl: form.baseUrl.trim(),
-              modelId: form.modelId.trim(),
-              apiKey: form.apiKey.trim(),
-              useEnvKey: form.useEnvKey,
-              capabilities: form.capabilities,
-            };
+      const body = {
+        id: form.id,
+        draft: true,
+        baseUrl: form.baseUrl.trim(),
+        provider: form.provider,
+        modelId: form.modelId.trim(),
+        apiKey: form.apiKey.trim(),
+        useEnvKey: form.useEnvKey,
+        capabilities: form.capabilities,
+      };
       const res = await fetch(basePath('/api/admin/models/test'), {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -513,8 +515,8 @@ export function AiPipelinePanel({
       const list = payload.results ?? [];
       const okCount = list.filter((r) => r.ok).length;
       onBanner({
-        kind: okCount === list.length ? 'ok' : 'err',
-        text: `Đã kiểm tra ${list.length} model: ${okCount} hoạt động tốt, ${list.length - okCount} lỗi.`,
+        kind: list.length && okCount === list.length ? 'ok' : 'err',
+        text: list.length ? `Đã kiểm tra ${list.length} model văn bản / OCR · ${okCount} hoạt động tốt · ${list.length - okCount} lỗi.` : 'Không có model văn bản hoặc OCR đang bật để kiểm tra.',
       });
       await loadPipeline();
     } catch (err) {
@@ -541,7 +543,7 @@ export function AiPipelinePanel({
   }
 
   const endpoints = data?.endpoints ?? [];
-  const enabledChain = endpoints.filter((e) => e.enabled);
+  const enabledChain = endpoints.filter((e) => e.enabled && e.apiKeyAvailable);
   const textEndpoints = endpoints.filter((e) => !isImageOnlyEndpoint(e));
   const imageEndpoints = endpoints.filter((e) => isImageOnlyEndpoint(e));
   const enabledTextChain = enabledChain.filter((e) => !isImageOnlyEndpoint(e));
@@ -626,7 +628,7 @@ export function AiPipelinePanel({
               className="inline-flex h-9 items-center gap-1.5 rounded-md border border-line bg-surface-2 px-3 text-[13px] font-medium text-ink hover:bg-surface-3 disabled:opacity-50"
             >
               <Activity className={cn('size-3.5 text-accent', probingAll && 'animate-pulse')} />
-              {probingAll ? 'Đang kiểm tra...' : 'Kiểm tra tất cả'}
+              {probingAll ? 'Đang kiểm tra...' : 'Kiểm tra model văn bản / OCR'}
             </button>
             <button
               type="button"
@@ -859,10 +861,10 @@ export function AiPipelinePanel({
                               type="button"
                               disabled={busy}
                               onClick={() => void handleProbeOne(ep)}
-                              title="Kiểm tra kết nối trực tiếp"
+                              title={ep.capabilities.includes('image') ? 'Tạo một ảnh thử. Nhà cung cấp có thể tính phí.' : 'Kiểm tra kết nối trực tiếp'}
                               className="inline-flex h-8 items-center gap-1 rounded-sm bg-accent-soft px-2 text-[12px] font-semibold text-accent hover:bg-accent hover:text-white disabled:opacity-50"
                             >
-                              <Zap className="size-3.5" /> Test
+                              <Zap className="size-3.5" /> {ep.capabilities.includes('image') ? 'Thử tạo ảnh' : 'Kiểm tra'}
                             </button>
                             {ep.healthStatus !== 'healthy' ? (
                               <button
@@ -1124,7 +1126,7 @@ export function AiPipelinePanel({
                   onClick={() =>
                     setForm((prev) => ({
                       ...prev,
-                      capabilities: ['chat', 'fast', 'deep', 'vision'],
+                      capabilities: ['chat', 'fast', 'deep'],
                     }))
                   }
                   className={cn(
@@ -1135,7 +1137,7 @@ export function AiPipelinePanel({
                   )}
                 >
                   <div className="font-semibold">Model Soạn đề / Chat / OCR</div>
-                  <div className="text-[11px] opacity-80">Tham gia luồng fallback văn bản &amp; chấm bài</div>
+                  <div className="text-[11px] opacity-80">Chọn Đọc ảnh (OCR) nếu model hỗ trợ ảnh đầu vào</div>
                 </button>
                 <button
                   type="button"
@@ -1289,7 +1291,7 @@ export function AiPipelinePanel({
                 className="inline-flex h-9 items-center gap-1.5 rounded-md border border-line bg-surface-2 px-3 text-[13px] font-medium text-ink hover:bg-surface-3 disabled:opacity-50"
               >
                 <Zap className="size-3.5 text-accent" />
-                {draftTesting ? 'Đang kiểm tra...' : 'Test kết nối ngay'}
+                {draftTesting ? 'Đang kiểm tra...' : form.capabilities.includes('image') ? 'Thử tạo ảnh (có thể tính phí)' : 'Kiểm tra kết nối'}
               </button>
               <div className="flex gap-2">
                 <button

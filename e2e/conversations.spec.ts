@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 
 test('conversation ownership, deduplication, cancellation, history and sessions', async ({ playwright }) => {
@@ -40,6 +40,17 @@ test('conversation ownership, deduplication, cancellation, history and sessions'
   } finally { await a.dispose(); await b.dispose(); await guest.dispose(); }
 });
 
+async function mockPlannerReply(page: Page, reply: string) {
+  await page.route('**/api/chat-exam/plan', async (route) => {
+    const { conversationId, turnId } = route.request().postDataJSON();
+    const saved = await page.request.patch(`/api/conversations/${conversationId}/turns/${turnId}`, {
+      data: { status: 'completed', text: reply },
+    });
+    expect(saved.ok(), await saved.text()).toBe(true);
+    await route.fulfill({ json: { success: true, decision: 'reject', reply, steps: [] } });
+  });
+}
+
 test('chat survives panel collapse and reload with saved draft', async ({ page }) => {
   const email = `chat-ui-${randomUUID()}@example.test`;
   const loginResponse = await page.request.post('/api/auth/register', { data: { name: 'Chat Teacher', email, password: 'TestChat123!' } });
@@ -48,7 +59,7 @@ test('chat survives panel collapse and reload with saved draft', async ({ page }
   const now = new Date().toISOString();
   const saved = await page.request.put('/api/documents', { data: { ownerId: login.user.id, revision: 0, documents: [{ id: 'demo-de-giua-ky-toan-9', title: 'Đề kiểm tra chat', content: '<p>Câu 1. PCA</p>', subject: 'Tin học', grade: null, createdAt: now, updatedAt: now }] } });
   expect(saved.ok()).toBeTruthy();
-  await page.route('**/api/chat-exam/plan', route => route.fulfill({ json: { success: true, decision: 'reject', reply: 'Đã ghi nhận PCA', steps: [] } }));
+  await mockPlannerReply(page, 'Đã ghi nhận PCA');
   await page.goto('/doc/demo-de-giua-ky-toan-9');
   const ai = page.getByRole('complementary', { name: 'Trợ lý AI' });
   await expect(ai.getByRole('button', { name: /^Gửi(?: yêu cầu)?$/ })).toBeDisabled();
@@ -59,9 +70,10 @@ test('chat survives panel collapse and reload with saved draft', async ({ page }
   await expect(ai.getByRole('button', { name: 'Làm mới hội thoại' })).toBeEnabled();
   await ai.getByRole('button', { name: 'Ẩn trợ lý AI' }).click();
   await page.getByRole('button', { name: 'Hiện trợ lý AI', exact: true }).click();
-  await expect(ai.getByRole('paragraph').filter({ hasText: /^Yêu cầu PCA cần được lưu$/ })).toBeVisible();
+  const sentPrompt = ai.getByText('Yêu cầu PCA cần được lưu', { exact: true }).and(ai.locator('div'));
+  await expect(sentPrompt).toBeVisible();
   await page.reload();
-  await expect(ai.getByRole('paragraph').filter({ hasText: /^Yêu cầu PCA cần được lưu$/ })).toBeVisible();
+  await expect(sentPrompt).toBeVisible();
   await expect(ai.getByText('Đã ghi nhận PCA', { exact: true })).toBeVisible();
 });
 
@@ -73,7 +85,7 @@ test('cancelled pending turn survives reload and can be retried', async ({ page 
   const conversation = await (await page.request.get('/api/conversations?docId=cancel-test')).json();
   const turnId = randomUUID();
   expect((await page.request.post(`/api/conversations/${conversation.conversation.id}/turns`, { data: { turnId, prompt: 'Soạn PCA sau khi thử lại' } })).ok()).toBeTruthy();
-  await page.route('**/api/chat-exam/plan', route => route.fulfill({ json: { success: true, decision: 'reject', reply: 'Đã xử lý lượt thử lại', steps: [] } }));
+  await mockPlannerReply(page, 'Đã xử lý lượt thử lại');
   await page.goto('/doc/cancel-test');
   const ai = page.getByRole('complementary', { name: 'Trợ lý AI' });
   await ai.getByRole('button', { name: 'Dừng yêu cầu' }).click();

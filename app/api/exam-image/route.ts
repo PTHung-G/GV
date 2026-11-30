@@ -8,7 +8,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireUser } from '@/lib/server/auth';
 import { isDatabaseConfigured } from '@/lib/server/db';
-import { jsonError } from '@/lib/server/http';
+import { HttpError, jsonError } from '@/lib/server/http';
 import { enforceRateLimit } from '@/lib/server/rate-limit';
 import { completeWithRetry, type ContentPart } from '@/lib/server/model';
 import { assertSufficientCredits, withAiUsageContext } from '@/lib/server/credits';
@@ -144,7 +144,8 @@ export async function POST(req: NextRequest) {
         model,
         requestId,
       });
-    } catch {
+    } catch (err) {
+      if (err instanceof HttpError) return jsonError(err);
       return NextResponse.json(
         errorBody(502, 'Không đọc được ảnh lúc này. Hãy thử lại.', 'ocr_failed', requestId),
         { status: 502 },

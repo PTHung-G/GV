@@ -13,7 +13,7 @@ import { completeWithRetry, providerKind } from '@/lib/server/model';
 import { assertSufficientCredits, withAiUsageContext } from '@/lib/server/credits';
 import { errorBody, newRequestId } from '@/lib/server/chat-exam-types';
 import { requireUser } from '@/lib/server/auth';
-import { jsonError } from '@/lib/server/http';
+import { HttpError, jsonError } from '@/lib/server/http';
 import { examContentHash } from '@/lib/exam-revision';
 import { compactHtmlForAi } from '@/lib/html-sanitize';
 import { getAgentSkill } from '@/lib/server/agent-skills';
@@ -245,6 +245,7 @@ export async function POST(req: NextRequest) {
       model,
     });
   } catch (err) {
+    if (err instanceof HttpError) return jsonError(err);
     const message = err instanceof Error ? err.message : 'Không tạo được đáp án.';
     return NextResponse.json(errorBody(502, message, 'answer_key_failed', requestId), {
       status: 502,

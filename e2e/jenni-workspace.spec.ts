@@ -130,7 +130,7 @@ test.describe('Jenni-grade workspace & in-place AI', () => {
 
     await page.route('**/api/auth/me', (route) =>
       route.fulfill({
-        json: { user: { id: 'jenni-u1', name: 'Teacher', email: 'jenni@example.test', points: 0, avatarColor: '#2557d6' } },
+        json: { user: { id: 'jenni-u1', name: 'Teacher', email: 'jenni@example.test', points: 0, credits: 500, avatarColor: '#2557d6' } },
       }),
     );
     await page.route('**/api/documents', async (route) => {
@@ -213,7 +213,7 @@ test.describe('Jenni-grade workspace & in-place AI', () => {
     await leftPane.getByRole('button', { name: 'Mục lục' }).click();
 
     // 3. Quick Bank Popover (@)
-    await page.getByRole('button', { name: 'Chèn nhanh bằng @' }).click();
+    await page.getByRole('button', { name: 'Chèn nhanh từ kho (@)' }).click();
     const quickPop = page.locator('[data-quick-bank-popover]');
     await expect(quickPop).toBeVisible();
     await quickPop.getByRole('button', { name: /Khung THPT 2025/ }).click();
@@ -373,7 +373,9 @@ test.describe('Jenni-grade workspace & in-place AI', () => {
     await expect(inlinePop.locator('[data-inline-ai-preview]')).toBeVisible();
     await inlinePop.locator('[data-diff-toggle="diff"]').click();
     await expect(inlinePop.locator('[data-visual-diff-body]')).toBeVisible();
-    await inlinePop.getByRole('button', { name: 'Đóng sửa với AI' }).click();
+    await inlinePop.getByRole('button', { name: 'Thu gọn sửa với AI' }).click();
+    await expect(page.locator('[data-inline-ai-highlight]')).toHaveCount(1);
+    await page.getByRole('button', { name: 'Bỏ kết quả AI' }).click();
     await expect(page.locator('[data-inline-ai-highlight]')).toHaveCount(0);
 
     // 3. Document Settings: 2-column exam header builder + font switcher

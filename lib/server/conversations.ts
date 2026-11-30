@@ -3,13 +3,16 @@ import type { PoolClient } from 'pg';
 import { queryOne, withTransaction } from './db';
 import { HttpError } from './http';
 import { compactHtmlForAi } from '@/lib/html-sanitize';
+import { GENERATED_IMAGE_KEY } from '@/lib/generated-image';
 import { validateStructure, reconcileStructure, type StructuredExam } from '@/lib/structured-exam';
+import { AGENT_TOOLS, type AgentTool } from './chat-exam-types';
 
 export type ConversationStatus = 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted';
 export type ConversationMessage = {
   id: string; role: 'user' | 'assistant'; text: string;
   tool?: string;
   failed?: boolean; payload?: { html: string; action: 'replace' | 'append'; structure?: StructuredExam };
+  imageKey?: string;
   issues?: string[]; applied?: boolean; status?: ConversationStatus;
   startedAt?: number;
   generationClaimed?: boolean;
@@ -133,13 +136,14 @@ export async function startConversationTurn(userId: string, id: string, input: u
   });
 }
 
-type TurnPatch = Partial<Pick<ConversationMessage, 'text' | 'tool' | 'payload' | 'issues' | 'failed' | 'applied' | 'status'>>;
+type TurnPatch = Partial<Pick<ConversationMessage, 'text' | 'tool' | 'payload' | 'imageKey' | 'issues' | 'failed' | 'applied' | 'status'>>;
 function validatePatch(input: unknown): TurnPatch {
   if (!input || typeof input !== 'object' || Array.isArray(input)) invalid();
   const b = input as Record<string, unknown>;
-  if (!Object.keys(b).length || Object.keys(b).some((k) => !['text','tool','payload','issues','failed','applied','status'].includes(k))) invalid();
+  if (!Object.keys(b).length || Object.keys(b).some((k) => !['text','tool','payload','imageKey','issues','failed','applied','status'].includes(k))) invalid();
   if (b.text !== undefined && (typeof b.text !== 'string' || b.text.length > MAX_TEXT || b.text.includes('\0'))) invalid('Phản hồi quá dài hoặc không hợp lệ.');
-  if (b.tool !== undefined && (typeof b.tool !== 'string' || !['chat','review_exam','patch_questions','generate_exam','generate_answer_key','open_release'].includes(b.tool))) invalid('Công cụ không hợp lệ.');
+  if (b.tool !== undefined && !AGENT_TOOLS.includes(b.tool as AgentTool)) invalid('Công cụ không hợp lệ.');
+  if (b.imageKey !== undefined && (typeof b.imageKey !== 'string' || !GENERATED_IMAGE_KEY.test(b.imageKey))) invalid('Ảnh xem trước không hợp lệ.');
   for (const k of ['failed','applied']) if (b[k] !== undefined && typeof b[k] !== 'boolean') invalid();
   if (b.status !== undefined && !['running','completed','failed','cancelled','interrupted'].includes(b.status as string)) invalid();
   if (b.issues !== undefined && (!Array.isArray(b.issues) || b.issues.length > 50 || b.issues.some((v) => typeof v !== 'string' || v.length > 1000 || v.includes('\0')))) invalid();
@@ -159,6 +163,7 @@ function validatePatch(input: unknown): TurnPatch {
 export async function patchConversationTurn(userId: string, id: string, key: string, input: unknown) {
   const turnId = turnKey(key);
   const patch = validatePatch(input);
+  if (patch.imageKey && !patch.imageKey.startsWith(`generated-images/${userId}/`)) invalid('Ảnh xem trước không thuộc tài khoản.');
   return withTransaction(async (client) => {
     let row = await ownedRow(client, userId, id);
     const message = row.messages.find((m) => m.id === turnId && m.role === 'assistant');

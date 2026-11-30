@@ -21,7 +21,7 @@ export const dynamic = 'force-dynamic';
 const VALID_CAPABILITIES = new Set(['chat', 'fast', 'deep', 'vision', 'image']);
 
 function sanitizeCapabilities(input: unknown): string[] {
-  if (!Array.isArray(input)) return ['chat', 'fast', 'deep', 'vision'];
+  if (!Array.isArray(input)) return ['chat', 'fast', 'deep'];
   const filtered = input
     .map((v) => String(v ?? '').trim().toLowerCase())
     .filter((v) => VALID_CAPABILITIES.has(v));
@@ -53,7 +53,7 @@ export async function GET() {
     ]);
 
     const endpoints = rawEndpoints.map(toPublicEndpoint);
-    const enabledList = endpoints.filter((e) => e.enabled);
+    const enabledList = endpoints.filter((e) => e.enabled && e.apiKeyAvailable);
     const activeServing =
       enabledList.find((e) => e.healthStatus !== 'open' || e.isHalfOpenReady) ??
       enabledList[0] ??

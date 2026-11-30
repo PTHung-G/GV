@@ -13,7 +13,7 @@ import {
   ownedConversationHistory,
   patchConversationTurn,
 } from '@/lib/server/conversations';
-import { jsonError } from '@/lib/server/http';
+import { HttpError, jsonError } from '@/lib/server/http';
 import { completeStream } from '@/lib/server/model';
 import { createSseWriter } from '@/lib/server/sse';
 import { errorBody, newRequestId, type ReasoningLevel } from '@/lib/server/chat-exam-types';
@@ -230,19 +230,14 @@ export async function POST(req: NextRequest) {
       if (body.conversationId && body.turnId) {
         await patchConversationTurn(user.id, body.conversationId, body.turnId, {
           status: req.signal.aborted ? 'cancelled' : 'failed',
-          text: req.signal.aborted ? 'Đã dừng yêu cầu.' : 'Không thể phản hồi lúc này. Bạn có thể thử lại.',
+          text: req.signal.aborted ? 'Đã dừng yêu cầu.' : err instanceof HttpError ? err.message : 'Không thể phản hồi lúc này. Bạn có thể thử lại.',
         }).catch(() => {});
       }
       const message = err instanceof Error ? err.message : 'unknown';
       const code = message.startsWith('provider_') ? message.split(':')[0] : 'reply_failed';
-      sse.error(
-        errorBody(
-          502,
-          'Không thể phản hồi lúc này. Hãy thử lại sau ít phút.',
-          code,
-          requestId,
-        ),
-      );
+      sse.error(err instanceof HttpError
+        ? errorBody(err.status, err.message, err.code, requestId)
+        : errorBody(502, 'Không thể phản hồi lúc này. Hãy thử lại sau ít phút.', code, requestId));
     } finally {
       if (cancelled) clearInterval(cancelled);
     }

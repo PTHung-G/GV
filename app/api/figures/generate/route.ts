@@ -8,7 +8,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireUser } from '@/lib/server/auth';
 import { isDatabaseConfigured } from '@/lib/server/db';
-import { jsonError } from '@/lib/server/http';
+import { HttpError, jsonError } from '@/lib/server/http';
 import { enforceRateLimit } from '@/lib/server/rate-limit';
 import { completeWithRetry, providerKind } from '@/lib/server/model';
 import { sanitizeExamHtml } from '@/lib/html-sanitize';
@@ -158,7 +158,8 @@ export async function POST(req: NextRequest) {
         },
       );
       resultData = result;
-    } catch {
+    } catch (err) {
+      if (err instanceof HttpError) return jsonError(err);
       return NextResponse.json(
         { error: 'AI chưa dựng được hình SVG hợp lệ. Thầy cô hãy mô tả cụ thể hơn rồi thử lại.' },
         { status: 502 },

@@ -15,6 +15,7 @@
  */
 import { isDatabaseConfigured, query, queryOne } from './db';
 import { HttpError } from './http';
+import { isImageEndpoint, requestProviderImage } from './image-provider';
 import { raiseModelAlert, resolveEndpointAlerts } from './ai-alerts';
 import { decryptSecret, encryptSecret, ENV_KEY_SENTINEL, maskSecret } from './secrets';
 
@@ -64,6 +65,7 @@ export type PublicModelEndpoint = {
   baseUrl: string;
   modelId: string;
   apiKeyHint: string;
+  apiKeyAvailable: boolean;
   usesEnvKey: boolean;
   enabled: boolean;
   priority: number;
@@ -206,10 +208,13 @@ export function toPublicEndpoint(row: AiModelEndpointRow): PublicModelEndpoint {
     modelId: row.model_id,
     apiKeyHint:
       row.api_key_enc === ENV_KEY_SENTINEL ? maskApiKey(ENV_KEY_SENTINEL) : row.api_key_hint,
+    apiKeyAvailable: Boolean(decryptApiKey(row.api_key_enc)),
     usesEnvKey: row.api_key_enc === ENV_KEY_SENTINEL,
     enabled: Boolean(row.enabled),
     priority: Number(row.priority),
-    capabilities: (Array.isArray(row.capabilities) ? row.capabilities : ['chat']) as ModelCapability[],
+    capabilities: isImageEndpoint(row.base_url)
+      ? ['image']
+      : (Array.isArray(row.capabilities) ? row.capabilities : ['chat']) as ModelCapability[],
     timeoutMs: Number(row.timeout_ms),
     maxRetries: Number(row.max_retries),
     cooldownSeconds: Number(row.cooldown_seconds),
@@ -278,13 +283,15 @@ export async function ensureDefaultEndpointSeeded(): Promise<void> {
               ? 'openai'
               : 'openai-compatible';
 
+    const capabilities = ['chat', 'fast', 'deep'];
+    if (process.env.AI_ENV_SUPPORTS_VISION === '1') capabilities.push('vision');
     await query(
       `insert into ai_model_endpoints (
          name, provider, base_url, model_id, api_key_enc, api_key_hint,
          enabled, priority, capabilities, timeout_ms, max_retries, cooldown_seconds, failure_threshold
        ) values (
          $1, $2, $3, $4, $5, $6,
-         true, 1, array['chat','fast','deep','vision']::text[], 120000, 1, 180, 2
+         true, 1, $7::text[], 120000, 1, 180, 2
        )`,
       [
         `${envModel} (Mặc định .env)`,
@@ -293,6 +300,7 @@ export async function ensureDefaultEndpointSeeded(): Promise<void> {
         envModel,
         ENV_KEY_SENTINEL,
         maskApiKey(ENV_KEY_SENTINEL),
+        capabilities,
       ],
     );
     envSeedAttempted = true;
@@ -322,22 +330,40 @@ export async function listRawEndpoints(bypassCache = false): Promise<AiModelEndp
   }
 }
 
-export async function hasActiveLiveProvider(): Promise<boolean> {
+type ModelRequirements = { requiresVision?: boolean; requiresImage?: boolean; reasoning?: string };
+
+function matchesCapability(capabilities: string[] | null, requirements?: ModelRequirements): boolean {
+  if (requirements?.requiresImage) return capabilities?.includes('image') ?? false;
+  if (requirements?.requiresVision) return capabilities?.includes('vision') ?? false;
+  return !capabilities?.length || capabilities.some((capability) => capability !== 'image');
+}
+
+function canUseEnvModel(requirements?: ModelRequirements): boolean {
+  return Boolean((process.env.AI_API_KEY ?? '').trim()) && !requirements?.requiresImage &&
+    !isImageEndpoint((process.env.AI_BASE_URL ?? '').trim()) &&
+    (!requirements?.requiresVision || process.env.AI_ENV_SUPPORTS_VISION === '1');
+}
+
+function configuredModels(rows: AiModelEndpointRow[], requirements?: ModelRequirements) {
+  return rows.flatMap((row) => {
+    const capabilities = isImageEndpoint(row.base_url) ? ['image'] : row.capabilities;
+    if (!row.enabled || !matchesCapability(capabilities, requirements)) return [];
+    const apiKey = decryptApiKey(row.api_key_enc);
+    return apiKey ? [{ row, apiKey }] : [];
+  });
+}
+
+export async function hasActiveLiveProvider(requirements?: ModelRequirements): Promise<boolean> {
   if (process.env.AI_FORCE_OFFLINE === '1') return false;
-  if (isDatabaseConfigured()) {
-    const rows = await listRawEndpoints();
-    if (rows.some((r) => r.enabled && decryptApiKey(r.api_key_enc).length > 0)) {
-      return true;
-    }
-  }
-  return Boolean((process.env.AI_API_KEY ?? '').trim());
+  const rows = await listRawEndpoints();
+  return rows.length ? configuredModels(rows, requirements).length > 0 : canUseEnvModel(requirements);
 }
 
 /**
  * Resolves the ordered list of candidate AI endpoints to try for this request.
  *
  * Smart Routing Algorithm:
- * 1. Filters enabled endpoints with valid API keys (preferring capability match if vision required).
+ * 1. Filters enabled endpoints with usable keys and the required capability.
  * 2. Classifies each endpoint:
  *    - `healthy` / `degraded`: immediately eligible in strict `priority` order.
  *    - `open` with expired cooldown (`circuit_open_until <= now()`): promoted to
@@ -347,16 +373,13 @@ export async function hasActiveLiveProvider(): Promise<boolean> {
  *    - `open` with active cooldown: skipped (0ms penalty!) unless ALL endpoints are open
  *      (in which case they are appended at the tail ordered by earliest cooldown expiry as a last-resort safety net).
  */
-export async function resolveModelPipeline(opts?: {
-  requiresVision?: boolean;
-  requiresImage?: boolean;
-  reasoning?: string;
-}): Promise<ResolvedCandidate[]> {
+export async function resolveModelPipeline(opts?: ModelRequirements): Promise<ResolvedCandidate[]> {
+  if (process.env.AI_FORCE_OFFLINE === '1') return [];
   const rows = await listRawEndpoints();
 
   const buildEnvFallback = (): ResolvedCandidate[] => {
     const key = (process.env.AI_API_KEY ?? '').trim();
-    if (!key) return [];
+    if (!canUseEnvModel(opts)) return [];
     const base = (process.env.AI_BASE_URL ?? 'https://api.openai.com/v1').replace(/\/+$/, '');
     const modelId = (process.env.AI_MODEL ?? 'gpt-4o-mini').trim();
     return [
@@ -385,41 +408,11 @@ export async function resolveModelPipeline(opts?: {
     return buildEnvFallback();
   }
 
-  const enabled = rows.filter((r) => r.enabled && decryptApiKey(r.api_key_enc).length > 0);
-  if (!enabled.length) {
-    return buildEnvFallback();
-  }
-
-  // Filter by image or vision capability if requested
-  let pool = enabled;
-  if (opts?.requiresImage) {
-    pool = enabled.filter(
-      (r) => Array.isArray(r.capabilities) && r.capabilities.includes('image'),
-    );
-    if (!pool.length) return [];
-  } else {
-    // Keep dedicated image-only endpoints out of normal text/chat pipelines
-    const nonImageOnly = enabled.filter(
-      (r) =>
-        !Array.isArray(r.capabilities) ||
-        r.capabilities.length === 0 ||
-        r.capabilities.some((c) => c !== 'image'),
-    );
-    if (nonImageOnly.length) pool = nonImageOnly;
-    if (opts?.requiresVision) {
-      const visionPool = pool.filter(
-        (r) => Array.isArray(r.capabilities) && r.capabilities.includes('vision'),
-      );
-      if (visionPool.length) pool = visionPool;
-    }
-  }
-
   const now = Date.now();
   const active: ResolvedCandidate[] = [];
   const openSkipped: Array<{ candidate: ResolvedCandidate; openUntilMs: number }> = [];
 
-  for (const row of pool) {
-    const apiKey = decryptApiKey(row.api_key_enc);
+  for (const { row, apiKey } of configuredModels(rows, opts)) {
     const openUntilMs = row.circuit_open_until ? Date.parse(String(row.circuit_open_until)) : 0;
 
     const baseCandidate: ResolvedCandidate = {
@@ -694,6 +687,7 @@ export async function resetEndpointCircuit(endpointId: string): Promise<PublicMo
 export async function probeEndpointConnection(input: {
   endpointId?: string;
   baseUrl: string;
+  provider?: string;
   modelId: string;
   apiKey: string;
   name?: string;
@@ -721,76 +715,62 @@ export async function probeEndpointConnection(input: {
     };
   }
 
-  const isImageOnly =
-    /\/images(?:\/generations)?$/i.test(base) ||
-    (Array.isArray(input.capabilities) &&
-      input.capabilities.includes('image') &&
-      !input.capabilities.some((c) => c !== 'image'));
+  const dedicatedImageUrl = isImageEndpoint(base);
+  const hasImage = dedicatedImageUrl || input.capabilities?.includes('image');
+  const hasText = !dedicatedImageUrl && (!hasImage || Boolean(input.capabilities?.some((capability) => capability !== 'image')));
+  const hasVision = input.capabilities?.includes('vision');
+  const modelId = input.modelId.trim();
 
   try {
-    const apiRoot = base.replace(/\/images(?:\/generations)?$/i, '');
-    const res = isImageOnly
-      ? await fetch(`${apiRoot}/models`, {
-          method: 'GET',
-          headers: {
-            authorization: `Bearer ${key}`,
-          },
-          signal: AbortSignal.timeout(timeoutMs),
-        })
-      : await fetch(`${base}/chat/completions`, {
-          method: 'POST',
-          headers: {
-            'content-type': 'application/json',
-            authorization: `Bearer ${key}`,
-          },
-          body: JSON.stringify({
-            model: input.modelId.trim(),
-            messages: [{ role: 'user', content: 'Reply with OK only.' }],
-            max_tokens: 16,
-            temperature: 0,
-          }),
-          signal: AbortSignal.timeout(timeoutMs),
-        });
-
-    const latencyMs = Date.now() - startedAt;
-    if (!res.ok) {
-      const detail = (await res.text().catch(() => '')).slice(0, 260);
-      const errMsg = `HTTP ${res.status}: ${detail || res.statusText}`;
-      if (input.endpointId) {
-        await query(
-          `update ai_model_endpoints
-              set last_error = $2,
-                  last_error_at = now(),
-                  last_latency_ms = $3,
-                  updated_at = now()
-            where id = $1`,
-          [input.endpointId, errMsg, latencyMs],
-        ).catch(() => {});
-        invalidateRouterCache();
-        await logPipelineEvent({
-          endpointId: input.endpointId,
-          endpointName: input.name ?? input.modelId,
-          modelId: input.modelId,
-          eventType: 'health_check_fail',
-          reason: errMsg,
-          latencyMs,
-        });
+    let replyText = 'Đã tạo được ảnh thử.';
+    let resolvedModel = modelId;
+    if (hasText) {
+      const content = hasVision
+        ? [
+            { type: 'text', text: 'Describe this test image in one short phrase.' },
+            {
+              type: 'image_url',
+              image_url: { url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAAAAACPAi4CAAAAf0lEQVR4nO3WMQ6AMAwDwPz/07CwgJ2W4qitkD0GfBNKiENMGDBgYAIQV74BccswEJAhAOspQae8zwU2zPpUILO8zwQctfpEqAfafRTKgV4fhO2Afv8pGPgjsP5L1IH1+2CDnaivdf2w6KdNP676eUcify19Iv/ivIwBAwaKgBOivPiixWKgewAAAABJRU5ErkJggg==' },
+            },
+          ]
+        : 'Reply with OK only.';
+      const res = await fetch(`${base}/chat/completions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
+        body: JSON.stringify({
+          model: modelId,
+          messages: [{ role: 'user', content }],
+          max_tokens: 128,
+        }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (!res.ok) {
+        const detail = (await res.text().catch(() => '')).slice(0, 260);
+        throw new Error(`HTTP ${res.status}: ${detail || res.statusText}`);
       }
-      return { ok: false, latencyMs, resolvedModel: input.modelId, replyPreview: '', error: errMsg };
+      const response = (await res.json()) as {
+        model?: string;
+        choices?: Array<{ message?: { content?: unknown } }>;
+      };
+      const result = response.choices?.[0]?.message?.content;
+      if (typeof result !== 'string' || !result.trim()) {
+        throw new Error('Model không trả về nội dung văn bản kiểm tra.');
+      }
+      resolvedModel = response.model ?? modelId;
+      replyText = result.trim();
     }
-
-    const json = (await res.json()) as {
-      model?: string;
-      choices?: Array<{ message?: { content?: string; reasoning_content?: string } }>;
-    };
-    const replyText = isImageOnly
-      ? 'Image API sẵn sàng'
-      : (
-          json.choices?.[0]?.message?.content ||
-          json.choices?.[0]?.message?.reasoning_content ||
-          'OK'
-        ).trim();
-    const resolvedModel = isImageOnly ? input.modelId : json.model ?? input.modelId;
+    if (hasImage) {
+      await requestProviderImage({
+        baseUrl: base,
+        provider: input.provider,
+        apiKey: key,
+        modelId,
+        prompt: 'A black circle on a white background, simple monochrome line art.',
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      replyText = hasText ? 'Đã nhận phản hồi văn bản và ảnh thử.' : 'Đã tạo được ảnh thử.';
+    }
+    const latencyMs = Date.now() - startedAt;
 
     if (input.endpointId) {
       const prev = await queryOne<{ health_status: HealthStatus }>(
@@ -805,6 +785,7 @@ export async function probeEndpointConnection(input: {
                 circuit_open_until = null,
                 last_success_at = now(),
                 last_latency_ms = $2,
+                last_error = null,
                 updated_at = now()
           where id = $1`,
         [input.endpointId, latencyMs],
@@ -843,7 +824,8 @@ export async function probeEndpointConnection(input: {
     if (input.endpointId) {
       await query(
         `update ai_model_endpoints
-            set last_error = $2,
+            set health_status = case when health_status = 'healthy' then 'degraded' else health_status end,
+                last_error = $2,
                 last_error_at = now(),
                 last_latency_ms = $3,
                 updated_at = now()

@@ -21,7 +21,7 @@ pnpm db:migrate
 pnpm dev
 ```
 
-Mở http://localhost:3000 và đăng ký tài khoản mới. Muốn dùng AI thật, điền `AI_API_KEY`, `AI_BASE_URL`, `AI_MODEL` của bạn; không có key thì chỉ có chế độ offline/fixture, không phải AI thật. Kho câu hỏi AI cần provider thật.
+Mở http://localhost:3000 và đăng ký tài khoản mới. Muốn dùng AI thật, điền `AI_API_KEY`, `AI_BASE_URL`, `AI_MODEL` của bạn hoặc cấu hình model riêng trong Admin. Khi thiếu model khả dụng, web báo lỗi. Chỉ dùng `AI_FORCE_OFFLINE=1` để chạy dữ liệu mẫu khi kiểm thử. Kho câu hỏi AI cần provider thật.
 
 Kiểm tra cơ bản:
 
@@ -248,9 +248,9 @@ soạn (autosave, menu công cụ, dàn ý, trợ lý AI), và toàn bộ đư�
 
 - **Backend AI có thật.** Bốn endpoint dựng đúng contract của bản gốc: `/api/chat-exam/plan`,
   `/api/chat-exam` (SSE 5 event), `/api/chat-exam/verify`, và `/api/exam-image` (OCR ảnh đề) — xem
-  [docs/ai-backend.md](docs/ai-backend.md). Cùng một model phục vụ cả chat lẫn OCR. Cấu hình trong
-  `.env.local` (`AI_API_KEY`, `AI_MODEL`, `AI_BASE_URL`); không có key thì rơi về provider offline
-  trả nội dung mẫu để test được pipeline.
+  [docs/ai-backend.md](docs/ai-backend.md). Trong Admin, chọn đúng khả năng văn bản, OCR và tạo ảnh cho từng model.
+  Nếu dùng model môi trường từ `.env.local` để đọc ảnh, chọn OCR trong Admin hoặc đặt
+  `AI_ENV_SUPPORTS_VISION=1` trước khi khởi tạo cấu hình lần đầu.
 - **Công thức toán**: lưu LaTeX (`$...$` / `$$...$$`), render bằng KaTeX ra MathML đúng như bản gốc
   (`lib/math.ts`). CSS canh baseline chép từ stylesheet gốc.
 - **Bố cục đề**: đầu đề hai cột (`.doc-header`), lưới đáp án A/B/C/D tự đo số cột

@@ -10,7 +10,7 @@
  */
 import { requireUser } from '@/lib/server/auth';
 import { ownedConversationHistory, patchConversationTurn, claimConversationGeneration, assertConversationTurnRunning } from '@/lib/server/conversations';
-import { jsonError } from '@/lib/server/http';
+import { HttpError, jsonError } from '@/lib/server/http';
 import { NextRequest } from 'next/server';
 import { buildModelRetryFeedback, completeStream, providerKind, safeParseModelJson } from '@/lib/server/model';
 import { createSseWriter } from '@/lib/server/sse';
@@ -301,7 +301,7 @@ export async function POST(req: NextRequest) {
           }
           break; // Success!
         } catch (attemptErr) {
-          if (controller.signal.aborted || attempt >= MAX_REPAIR_ATTEMPTS) {
+          if (controller.signal.aborted || attemptErr instanceof HttpError || attempt >= MAX_REPAIR_ATTEMPTS) {
             throw attemptErr;
           }
           console.warn(`[chat-exam] attempt ${attempt + 1} failed, retrying with error feedback:`, attemptErr);
@@ -356,19 +356,14 @@ export async function POST(req: NextRequest) {
       if (body.conversationId && body.turnId) {
         await patchConversationTurn(user.id, body.conversationId, body.turnId, {
           status: req.signal.aborted ? 'cancelled' : 'failed',
-          text: req.signal.aborted ? 'Đã dừng yêu cầu.' : 'Không soạn được đề. Bạn có thể thử lại.',
+          text: req.signal.aborted ? 'Đã dừng yêu cầu.' : err instanceof HttpError ? err.message : 'Không soạn được đề. Bạn có thể thử lại.',
         }).catch(() => {}); // A cancelled/completed result is immutable.
       }
       const message = err instanceof Error ? err.message : 'unknown';
       const code = message.startsWith('provider_') ? message.split(':')[0] : 'generate_failed';
-      sse.error(
-        errorBody(
-          502,
-          'Không soạn được đề lúc này. Hãy thử lại sau ít phút.',
-          code,
-          requestId,
-        ),
-      );
+      sse.error(err instanceof HttpError
+        ? errorBody(err.status, err.message, err.code, requestId)
+        : errorBody(502, 'Không soạn được đề lúc này. Hãy thử lại sau ít phút.', code, requestId));
     } finally {
       if (cancelled) clearInterval(cancelled);
     }

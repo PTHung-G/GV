@@ -1,4 +1,7 @@
 import { expect, test } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { signInWithDocuments } from './document-fixture';
 
 test('AI progress shows actual status separately from the proposed plan', async ({ page }) => {
   const prefix = process.env.NEXT_BASE_PATH ?? '';
@@ -64,4 +67,37 @@ test('AI progress shows actual status separately from the proposed plan', async 
     releasePlan();
     releaseVerify();
   }
+});
+
+test('a standalone image prompt shows a persistent preview and inserts only on click', async ({ page }) => {
+  await signInWithDocuments(page);
+  const { user } = await (await page.request.get('/api/auth/me')).json();
+  const imageKey = `generated-images/${user.id}/${randomUUID()}.png`;
+  const imagePath = `/api/images/${imageKey}`;
+  const illustration = await readFile('public/brand/icon-32.png');
+  const prompt = 'tạo 2 bạn học sinh đang đối thoại';
+  await page.route(`**${imagePath}`, (route) => route.fulfill({ contentType: 'image/png', body: illustration }));
+  await page.route('**/api/images/generate', async (route) => {
+    const { conversationId, turnId, prompt: observedPrompt } = route.request().postDataJSON();
+    expect(observedPrompt).toBe(prompt);
+    const reply = 'Ảnh minh họa đã sẵn sàng.';
+    const stored = await page.request.patch(`/api/conversations/${conversationId}/turns/${turnId}`, {
+      data: { status: 'completed', tool: 'generate_image', text: reply, imageKey },
+    });
+    expect(stored.ok(), await stored.text()).toBe(true);
+    await route.fulfill({ status: 201, json: { key: imageKey, reply } });
+  });
+  await page.goto('/doc/demo-de-giua-ky-toan-9');
+  const ai = page.getByRole('complementary', { name: 'Trợ lý AI' });
+  const surface = page.locator('#doc-surface');
+  const firstImage = surface.locator(`img[src="${imagePath}"]`);
+  await ai.getByRole('textbox', { name: 'Nhập yêu cầu cho trợ lý AI' }).fill(prompt);
+  await ai.getByRole('button', { name: 'Gửi', exact: true }).click();
+  await expect(ai.getByRole('img', { name: 'Ảnh minh họa AI' })).toHaveJSProperty('naturalWidth', 32);
+  await expect(firstImage).toHaveCount(0);
+  await page.reload();
+  await expect(ai.getByRole('img', { name: 'Ảnh minh họa AI' })).toBeVisible();
+  await ai.getByRole('button', { name: 'Chèn vào đề', exact: true }).click();
+  await expect(firstImage).toHaveCount(1);
+  await expect(ai.getByRole('button', { name: 'Đã chèn vào đề' })).toBeDisabled();
 });

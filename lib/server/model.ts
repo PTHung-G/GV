@@ -1,9 +1,7 @@
 /**
  * Model access layer.
  *
- * The clone ships with a deterministic offline provider so the whole pipeline
- * (plan -> generate -> verify) runs without a key. Set AI_API_KEY to route the
- * same calls to a real OpenAI-compatible chat-completions endpoint.
+ * The deterministic provider is available when explicitly enabled for local testing.
  */
 import type { ReasoningLevel } from './chat-exam-types';
 import { raiseModelAlert } from './ai-alerts';
@@ -15,6 +13,7 @@ import {
   type ResolvedCandidate,
 } from './ai-router';
 import { getAiUsageContext, recordAiUsage, type TokenUsage } from './credits';
+import { HttpError } from './http';
 
 export type ContentPart =
   | { type: 'text'; text: string }
@@ -162,8 +161,22 @@ export async function completeWithRetry<T>(
 }
 
 export function providerKind(): ProviderKind {
-  if (process.env.AI_FORCE_OFFLINE === '1') return 'offline';
-  return process.env.AI_API_KEY ? 'openai-compatible' : 'offline';
+  return process.env.AI_FORCE_OFFLINE === '1' ? 'offline' : 'openai-compatible';
+}
+
+async function resolveCallModels(call: ModelCall) {
+  const requiresVision = callHasImages(call.messages);
+  const candidates = await resolveModelPipeline({ requiresVision, reasoning: call.reasoning });
+  if (!candidates.length) {
+    throw new HttpError(
+      503,
+      requiresVision
+        ? 'Hiện chưa có model đọc ảnh khả dụng. Quản trị viên có thể kiểm tra mục Model & Fallback.'
+        : 'Hiện chưa có model AI văn bản khả dụng. Quản trị viên có thể kiểm tra mục Model & Fallback.',
+      requiresVision ? 'VISION_MODEL_UNAVAILABLE' : 'AI_MODEL_UNAVAILABLE',
+    );
+  }
+  return candidates;
 }
 
 function modelName(): string {
@@ -405,14 +418,7 @@ export async function complete(call: ModelCall): Promise<ModelReply> {
     return runOffline();
   }
 
-  const candidates = await resolveModelPipeline({
-    requiresVision: callHasImages(call.messages),
-    reasoning: call.reasoning,
-  });
-
-  if (!candidates.length) {
-    return runOffline();
-  }
+  const candidates = await resolveCallModels(call);
 
   const failedModels: string[] = [];
   let lastError: Error = new Error('provider_error');
@@ -538,14 +544,7 @@ export async function completeStream(
     return runOfflineStream();
   }
 
-  const candidates = await resolveModelPipeline({
-    requiresVision: callHasImages(call.messages),
-    reasoning: call.reasoning,
-  });
-
-  if (!candidates.length) {
-    return runOfflineStream();
-  }
+  const candidates = await resolveCallModels(call);
 
   const messages = [
     ...call.messages.slice(0, 1),
