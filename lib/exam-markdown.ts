@@ -401,6 +401,20 @@ export function compileExamMarkdownToDraft(rawMarkdown: string): ExamDraft {
       continue;
     }
 
+    // Bare figure JSON line when model omits opening `:::figure` (e.g. `{"kind":"ai_image",...} :::`)
+    const bareFigureMatch = /^(\{\s*"kind"\s*:[\s\S]+?\})\s*(?::::\s*)?$/i.exec(line);
+    if (bareFigureMatch) {
+      if (i + 1 < lines.length && /^:::\s*$/.test(lines[i + 1].trim())) {
+        i += 1;
+      }
+      const figHtml = compileFigureBlock([bareFigureMatch[1]], '');
+      if (figHtml) {
+        pushBlock(figHtml, true);
+        i += 1;
+        continue;
+      }
+    }
+
     // Raw HTML <figure ...>...</figure> or <svg ...>...</svg> block spanning lines
     if (/^<figure\b/i.test(line) || /^<svg\b/i.test(line)) {
       const closeTag = /^<figure\b/i.test(line) ? '</figure>' : '</svg>';
@@ -615,7 +629,12 @@ export function parseInlineEditExamMarkdown(raw: string): {
   const cleaned = stripOuterCodeFence(raw);
   const bodyMatch = /<exam_md>([\s\S]*?)<\/exam_md>/i.exec(cleaned);
   const summaryMatch = /<summary>([\s\S]*?)<\/summary>/i.exec(cleaned);
-  const md = bodyMatch ? bodyMatch[1].trim() : cleaned.replace(/<summary>[\s\S]*?<\/summary>/gi, '').trim();
+  const md = (bodyMatch
+    ? bodyMatch[1]
+    : cleaned.replace(/<summary>[\s\S]*?<\/summary>/gi, '')
+  )
+    .replace(/<\/?exam_md>/gi, '')
+    .trim();
   if (!md) return null;
   const html = compileExamMarkdownToHtml(md);
   if (!html) return null;
