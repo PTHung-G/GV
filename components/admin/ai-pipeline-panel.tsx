@@ -164,6 +164,10 @@ function fmtTime(iso: string | null | undefined): string {
   });
 }
 
+function isImageOnlyEndpoint(ep: Pick<PublicModelEndpoint, 'capabilities'>): boolean {
+  return ep.capabilities.length > 0 && ep.capabilities.every((c) => c === 'image');
+}
+
 function statusMeta(ep: PublicModelEndpoint): { label: string; cls: string } {
   if (!ep.enabled) return { label: 'Đã tắt', cls: 'bg-surface-3 text-ink-3' };
   if (ep.healthStatus === 'healthy') return { label: 'Hoạt động', cls: 'bg-ok-soft text-ok' };
@@ -240,8 +244,18 @@ export function AiPipelinePanel({
     return () => clearInterval(timer);
   }, [data?.endpoints]);
 
-  function openCreateModal() {
-    setForm(EMPTY_FORM);
+  function openCreateModal(kind: 'text' | 'image' = 'text') {
+    setForm(
+      kind === 'image'
+        ? {
+            ...EMPTY_FORM,
+            provider: 'openrouter',
+            baseUrl: 'https://openrouter.ai/api/v1',
+            modelId: 'black-forest-labs/flux-2-klein-4b',
+            capabilities: ['image'],
+          }
+        : EMPTY_FORM,
+    );
     setShowKey(false);
     setDraftTestResult(null);
     setModalOpen(true);
@@ -528,6 +542,64 @@ export function AiPipelinePanel({
 
   const endpoints = data?.endpoints ?? [];
   const enabledChain = endpoints.filter((e) => e.enabled);
+  const textEndpoints = endpoints.filter((e) => !isImageOnlyEndpoint(e));
+  const imageEndpoints = endpoints.filter((e) => isImageOnlyEndpoint(e));
+  const enabledTextChain = enabledChain.filter((e) => !isImageOnlyEndpoint(e));
+  const enabledImageChain = enabledChain.filter((e) => isImageOnlyEndpoint(e));
+
+  const renderChainBox = (title: string, chain: PublicModelEndpoint[], emptyNote?: string) => (
+    <div className="rounded-md border border-line bg-surface-2 p-3.5">
+      <p className="mb-2.5 text-[11.5px] font-semibold uppercase tracking-wider text-ink-3">
+        {title}
+      </p>
+      {chain.length === 0 ? (
+        <p className="text-[12.5px] text-ink-3">{emptyNote ?? 'Chưa có model nào đang bật.'}</p>
+      ) : (
+        <div className="flex flex-wrap items-center gap-2">
+          {chain.map((ep, idx) => {
+            const st = statusMeta(ep);
+            const isServing = data?.summary.activeServingId === ep.id;
+            return (
+              <div key={ep.id} className="flex items-center gap-2">
+                <div
+                  className={cn(
+                    'min-w-[180px] rounded-md border bg-surface px-3 py-2',
+                    isServing ? 'border-accent' : 'border-line',
+                  )}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-ink-3">
+                      #{idx + 1} {idx === 0 ? 'CHÍNH' : `DỰ PHÒNG ${idx}`}
+                    </span>
+                    {isServing ? (
+                      <span className="rounded-sm bg-accent px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                        Đang chạy
+                      </span>
+                    ) : null}
+                  </div>
+                  <p className="mt-0.5 truncate text-[13px] font-semibold text-ink">{ep.name}</p>
+                  <p className="truncate font-mono text-[11px] text-ink-3">{ep.modelId}</p>
+                  <div className="mt-1.5 flex items-center justify-between gap-2">
+                    <span className={cn('rounded-sm px-1.5 py-0.5 text-[10.5px] font-semibold', st.cls)}>
+                      {st.label}
+                    </span>
+                    {ep.lastLatencyMs !== null ? (
+                      <span className="font-mono text-[10.5px] tabular-nums text-ink-4">
+                        {ep.lastLatencyMs}ms
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
+                {idx < chain.length - 1 ? (
+                  <ArrowRight className="size-4 shrink-0 text-ink-4" aria-hidden />
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
 
   return (
     <div className="space-y-6">
@@ -567,10 +639,17 @@ export function AiPipelinePanel({
             </button>
             <button
               type="button"
-              onClick={openCreateModal}
+              onClick={() => openCreateModal('text')}
               className="inline-flex h-9 items-center gap-1.5 rounded-md bg-accent px-3.5 text-[13px] font-semibold text-white hover:bg-accent-hover"
             >
               <Plus className="size-4" /> Thêm Model AI
+            </button>
+            <button
+              type="button"
+              onClick={() => openCreateModal('image')}
+              className="inline-flex h-9 items-center gap-1.5 rounded-md border border-accent/40 bg-accent-soft px-3 text-[13px] font-semibold text-accent hover:bg-accent hover:text-white"
+            >
+              <Plus className="size-4" /> Thêm Model Tạo ảnh
             </button>
           </div>
         </div>
@@ -614,231 +693,226 @@ export function AiPipelinePanel({
           </div>
         ) : null}
 
-        {/* Visual Fallback Flow Diagram */}
-        {enabledChain.length > 0 ? (
-          <div className="rounded-md border border-line bg-surface-2 p-3.5">
-            <p className="mb-2.5 text-[11.5px] font-semibold uppercase tracking-wider text-ink-3">
-              Luồng định tuyến thực tế (ưu tiên từ trái sang phải)
-            </p>
-            <div className="flex flex-wrap items-center gap-2">
-              {enabledChain.map((ep, idx) => {
-                const st = statusMeta(ep);
-                const isServing = data?.summary.activeServingId === ep.id;
-                return (
-                  <div key={ep.id} className="flex items-center gap-2">
-                    <div
-                      className={cn(
-                        'min-w-[180px] rounded-md border bg-surface px-3 py-2',
-                        isServing ? 'border-accent' : 'border-line',
-                      )}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] font-bold text-ink-3">
-                          #{idx + 1} {idx === 0 ? 'CHÍNH' : `DỰ PHÒNG ${idx}`}
-                        </span>
-                        {isServing ? (
-                          <span className="rounded-sm bg-accent px-1.5 py-0.5 text-[10px] font-semibold text-white">
-                            Đang chạy
-                          </span>
-                        ) : null}
-                      </div>
-                      <p className="mt-0.5 truncate text-[13px] font-semibold text-ink">{ep.name}</p>
-                      <p className="truncate font-mono text-[11px] text-ink-3">{ep.modelId}</p>
-                      <div className="mt-1.5 flex items-center justify-between gap-2">
-                        <span className={cn('rounded-sm px-1.5 py-0.5 text-[10.5px] font-semibold', st.cls)}>
-                          {st.label}
-                        </span>
-                        {ep.lastLatencyMs !== null ? (
-                          <span className="font-mono text-[10.5px] tabular-nums text-ink-4">
-                            {ep.lastLatencyMs}ms
-                          </span>
-                        ) : null}
-                      </div>
-                    </div>
-                    {idx < enabledChain.length - 1 ? (
-                      <ArrowRight className="size-4 shrink-0 text-ink-4" aria-hidden />
-                    ) : null}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        ) : null}
+        {/* Visual Fallback Flow Diagrams (separated: Text/OCR vs Image Gen) */}
+        <div className="space-y-3">
+          {renderChainBox(
+            'Luồng định tuyến Soạn đề / Chat / OCR (ưu tiên từ trái sang phải)',
+            enabledTextChain,
+            'Chưa bật model Soạn đề / Chat nào.',
+          )}
+          {imageEndpoints.length > 0
+            ? renderChainBox(
+                'Luồng định tuyến Tạo ảnh AI (Riêng biệt — không dùng làm fallback Chat)',
+                enabledImageChain,
+                'Chưa bật model Tạo ảnh AI nào.',
+              )
+            : null}
+        </div>
       </section>
 
-      {/* Endpoints Management Table */}
-      <section className="min-w-0 overflow-hidden rounded-lg border border-line bg-surface p-4 sm:p-5">
-        <h3 className="text-[15px] font-semibold text-ink">Danh sách cấu hình API Model ({endpoints.length})</h3>
-        <div className="mt-3 overflow-x-auto">
-          <table className="w-full text-left text-[13px]">
-            <thead>
-              <tr className="border-b border-line text-[11.5px] uppercase tracking-wider text-ink-3">
-                <th className="py-2 pr-3 font-semibold">Ưu tiên</th>
-                <th className="py-2 pr-3 font-semibold">Model &amp; Endpoint</th>
-                <th className="py-2 pr-3 font-semibold">API Key &amp; Khả năng</th>
-                <th className="py-2 pr-3 font-semibold">Sức khỏe &amp; Circuit Breaker</th>
-                <th className="py-2 pr-3 text-right font-semibold">Độ tin cậy</th>
-                <th className="py-2 text-right font-semibold">Thao tác</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-line">
-              {!endpoints.length ? (
-                <tr>
-                  <td colSpan={6} className="py-8 text-center text-ink-3">
-                    Chưa có model AI nào. Bấm <strong>+ Thêm Model AI</strong> để thiết lập pipeline dự phòng.
-                  </td>
+      {/* Endpoints Management Tables (Text/OCR vs Image Generation) */}
+      {[
+        {
+          title: `Model Soạn đề, Chat & Chấm bài (OCR) (${textEndpoints.length})`,
+          subtitle: 'Dùng cho soạn đề, trò chuyện và chấm bài. Tự động fallback theo thứ tự ưu tiên.',
+          list: textEndpoints,
+          kind: 'text' as const,
+        },
+        {
+          title: `Model Tạo ảnh AI (${imageEndpoints.length})`,
+          subtitle: 'Mục riêng cho tính năng Tạo ảnh minh họa AI. Không tham gia chuỗi fallback Chat/Soạn đề.',
+          list: imageEndpoints,
+          kind: 'image' as const,
+        },
+      ].map((section) => (
+        <section key={section.kind} className="min-w-0 overflow-hidden rounded-lg border border-line bg-surface p-4 sm:p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-[15px] font-semibold text-ink">{section.title}</h3>
+              <p className="text-[12px] text-ink-3">{section.subtitle}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => openCreateModal(section.kind)}
+              className="inline-flex h-8 items-center gap-1 rounded-md border border-line bg-surface-2 px-2.5 text-[12px] font-medium text-ink hover:bg-surface-3"
+            >
+              <Plus className="size-3.5" /> {section.kind === 'image' ? 'Thêm Model Tạo ảnh' : 'Thêm Model Chat/OCR'}
+            </button>
+          </div>
+          <div className="mt-3 overflow-x-auto">
+            <table className="w-full text-left text-[13px]">
+              <thead>
+                <tr className="border-b border-line text-[11.5px] uppercase tracking-wider text-ink-3">
+                  <th className="py-2 pr-3 font-semibold">Ưu tiên</th>
+                  <th className="py-2 pr-3 font-semibold">Model &amp; Endpoint</th>
+                  <th className="py-2 pr-3 font-semibold">API Key &amp; Khả năng</th>
+                  <th className="py-2 pr-3 font-semibold">Sức khỏe &amp; Circuit Breaker</th>
+                  <th className="py-2 pr-3 text-right font-semibold">Độ tin cậy</th>
+                  <th className="py-2 text-right font-semibold">Thao tác</th>
                 </tr>
-              ) : (
-                endpoints.map((ep, idx) => {
-                  const st = statusMeta(ep);
-                  const busy = busyId === ep.id;
-                  const totalCalls = ep.totalSuccesses + ep.totalFailures;
-                  const okRate =
-                    totalCalls > 0 ? Math.round((ep.totalSuccesses / totalCalls) * 100) : 100;
-                  return (
-                    <tr key={ep.id} className={cn('hover:bg-surface-2', !ep.enabled && 'opacity-65')}>
-                      <td className="py-3 pr-3 whitespace-nowrap">
-                        <div className="flex items-center gap-1">
-                          <span className="grid size-6 place-items-center rounded-sm bg-surface-3 text-[12px] font-bold tabular-nums text-ink">
-                            {idx + 1}
+              </thead>
+              <tbody className="divide-y divide-line">
+                {!section.list.length ? (
+                  <tr>
+                    <td colSpan={6} className="py-6 text-center text-ink-3">
+                      {section.kind === 'image'
+                        ? 'Chưa có model Tạo ảnh AI riêng. Bấm Thêm Model Tạo ảnh để cấu hình.'
+                        : 'Chưa có model Soạn đề / Chat nào.'}
+                    </td>
+                  </tr>
+                ) : (
+                  section.list.map((ep, localIdx) => {
+                    const idx = endpoints.findIndex((item) => item.id === ep.id);
+                    const st = statusMeta(ep);
+                    const busy = busyId === ep.id;
+                    const totalCalls = ep.totalSuccesses + ep.totalFailures;
+                    const okRate =
+                      totalCalls > 0 ? Math.round((ep.totalSuccesses / totalCalls) * 100) : 100;
+                    return (
+                      <tr key={ep.id} className={cn('hover:bg-surface-2', !ep.enabled && 'opacity-65')}>
+                        <td className="py-3 pr-3 whitespace-nowrap">
+                          <div className="flex items-center gap-1">
+                            <span className="grid size-6 place-items-center rounded-sm bg-surface-3 text-[12px] font-bold tabular-nums text-ink">
+                              {localIdx + 1}
+                            </span>
+                            <div className="flex flex-col">
+                              <button
+                                type="button"
+                                disabled={idx <= 0 || busy}
+                                onClick={() => void handleMove(idx, -1)}
+                                title="Tăng ưu tiên"
+                                aria-label={`Đưa ${ep.name} lên trên`}
+                                className="rounded-sm p-0.5 text-ink-3 hover:bg-surface-3 hover:text-ink disabled:opacity-30"
+                              >
+                                <ArrowUp className="size-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={idx === endpoints.length - 1 || busy}
+                                onClick={() => void handleMove(idx, 1)}
+                                title="Giảm ưu tiên"
+                                aria-label={`Đưa ${ep.name} xuống dưới`}
+                                className="rounded-sm p-0.5 text-ink-3 hover:bg-surface-3 hover:text-ink disabled:opacity-30"
+                              >
+                                <ArrowDown className="size-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="py-3 pr-3">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-semibold text-ink">{ep.name}</span>
+                            {data?.summary.activeServingId === ep.id ? (
+                              <span className="rounded-sm bg-accent-soft px-1.5 py-0.5 text-[10.5px] font-semibold text-accent">
+                                Đang chạy
+                              </span>
+                            ) : null}
+                          </div>
+                          <div className="mt-0.5 font-mono text-[12px] text-ink-2">{ep.modelId}</div>
+                          <div className="max-w-[260px] truncate font-mono text-[11px] text-ink-4" title={ep.baseUrl}>
+                            {ep.baseUrl}
+                          </div>
+                        </td>
+                        <td className="py-3 pr-3">
+                          <div className="font-mono text-[11.5px] text-ink-2">{ep.apiKeyHint}</div>
+                          <div className="mt-1 flex flex-wrap gap-1">
+                            {ep.capabilities.map((cap) => (
+                              <span
+                                key={cap}
+                                className="rounded-sm bg-surface-3 px-1.5 py-0.5 text-[10.5px] font-medium text-ink-2"
+                              >
+                                {cap}
+                              </span>
+                            ))}
+                          </div>
+                        </td>
+                        <td className="py-3 pr-3">
+                          <span className={cn('inline-block rounded-sm px-2 py-0.5 text-[11.5px] font-semibold', st.cls)}>
+                            {st.label}
                           </span>
-                          <div className="flex flex-col">
-                            <button
-                              type="button"
-                              disabled={idx === 0 || busy}
-                              onClick={() => void handleMove(idx, -1)}
-                              title="Tăng ưu tiên"
-                              aria-label={`Đưa ${ep.name} lên trên`}
-                              className="rounded-sm p-0.5 text-ink-3 hover:bg-surface-3 hover:text-ink disabled:opacity-30"
-                            >
-                              <ArrowUp className="size-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              disabled={idx === endpoints.length - 1 || busy}
-                              onClick={() => void handleMove(idx, 1)}
-                              title="Giảm ưu tiên"
-                              aria-label={`Đưa ${ep.name} xuống dưới`}
-                              className="rounded-sm p-0.5 text-ink-3 hover:bg-surface-3 hover:text-ink disabled:opacity-30"
-                            >
-                              <ArrowDown className="size-3.5" />
-                            </button>
+                          <div className="mt-1 text-[11px] text-ink-3">
+                            Ngắt sau {ep.failureThreshold} lỗi · Chờ {ep.cooldownSeconds}s · Timeout {Math.round(ep.timeoutMs / 1000)}s
                           </div>
-                        </div>
-                      </td>
-                      <td className="py-3 pr-3">
-                        <div className="flex items-center gap-1.5">
-                          <span className="font-semibold text-ink">{ep.name}</span>
-                          {data?.summary.activeServingId === ep.id ? (
-                            <span className="rounded-sm bg-accent-soft px-1.5 py-0.5 text-[10.5px] font-semibold text-accent">
-                              Đang chạy
-                            </span>
+                          {ep.lastError ? (
+                            <div
+                              className="mt-0.5 max-w-[260px] truncate text-[11px] text-danger"
+                              title={ep.lastError}
+                            >
+                              Lỗi gần nhất: {ep.lastError}
+                            </div>
                           ) : null}
-                        </div>
-                        <div className="mt-0.5 font-mono text-[12px] text-ink-2">{ep.modelId}</div>
-                        <div className="max-w-[260px] truncate font-mono text-[11px] text-ink-4" title={ep.baseUrl}>
-                          {ep.baseUrl}
-                        </div>
-                      </td>
-                      <td className="py-3 pr-3">
-                        <div className="font-mono text-[11.5px] text-ink-2">{ep.apiKeyHint}</div>
-                        <div className="mt-1 flex flex-wrap gap-1">
-                          {ep.capabilities.map((cap) => (
-                            <span
-                              key={cap}
-                              className="rounded-sm bg-surface-3 px-1.5 py-0.5 text-[10.5px] font-medium text-ink-2"
-                            >
-                              {cap}
-                            </span>
-                          ))}
-                        </div>
-                      </td>
-                      <td className="py-3 pr-3">
-                        <span className={cn('inline-block rounded-sm px-2 py-0.5 text-[11.5px] font-semibold', st.cls)}>
-                          {st.label}
-                        </span>
-                        <div className="mt-1 text-[11px] text-ink-3">
-                          Ngắt sau {ep.failureThreshold} lỗi · Chờ {ep.cooldownSeconds}s · Timeout {Math.round(ep.timeoutMs / 1000)}s
-                        </div>
-                        {ep.lastError ? (
-                          <div
-                            className="mt-0.5 max-w-[260px] truncate text-[11px] text-danger"
-                            title={ep.lastError}
-                          >
-                            Lỗi gần nhất: {ep.lastError}
+                        </td>
+                        <td className="py-3 pr-3 text-right tabular-nums whitespace-nowrap">
+                          <div className="font-semibold text-ink">
+                            {totalCalls > 0 ? `${okRate}% OK` : 'Chưa gọi'}
                           </div>
-                        ) : null}
-                      </td>
-                      <td className="py-3 pr-3 text-right tabular-nums whitespace-nowrap">
-                        <div className="font-semibold text-ink">
-                          {totalCalls > 0 ? `${okRate}% OK` : 'Chưa gọi'}
-                        </div>
-                        <div className="text-[11px] text-ink-3">
-                          {ep.totalSuccesses} OK · {ep.totalFailures} lỗi
-                        </div>
-                        <div className="font-mono text-[11px] text-ink-4">
-                          {ep.lastLatencyMs !== null ? `${ep.lastLatencyMs}ms` : '—'}
-                        </div>
-                      </td>
-                      <td className="py-3 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1">
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => void handleProbeOne(ep)}
-                            title="Kiểm tra kết nối trực tiếp"
-                            className="inline-flex h-8 items-center gap-1 rounded-sm bg-accent-soft px-2 text-[12px] font-semibold text-accent hover:bg-accent hover:text-white disabled:opacity-50"
-                          >
-                            <Zap className="size-3.5" /> Test
-                          </button>
-                          {ep.healthStatus !== 'healthy' ? (
+                          <div className="text-[11px] text-ink-3">
+                            {ep.totalSuccesses} OK · {ep.totalFailures} lỗi
+                          </div>
+                          <div className="font-mono text-[11px] text-ink-4">
+                            {ep.lastLatencyMs !== null ? `${ep.lastLatencyMs}ms` : '—'}
+                          </div>
+                        </td>
+                        <td className="py-3 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1">
                             <button
                               type="button"
                               disabled={busy}
-                              onClick={() => void handleResetCircuit(ep)}
-                              title="Khôi phục mạch ngay lập tức"
-                              className="inline-flex h-8 items-center gap-1 rounded-sm bg-ok-soft px-2 text-[12px] font-semibold text-ok hover:bg-ok hover:text-white disabled:opacity-50"
+                              onClick={() => void handleProbeOne(ep)}
+                              title="Kiểm tra kết nối trực tiếp"
+                              className="inline-flex h-8 items-center gap-1 rounded-sm bg-accent-soft px-2 text-[12px] font-semibold text-accent hover:bg-accent hover:text-white disabled:opacity-50"
                             >
-                              <RotateCcw className="size-3.5" /> Khôi phục
+                              <Zap className="size-3.5" /> Test
                             </button>
-                          ) : null}
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => void handleToggleEnabled(ep)}
-                            title={ep.enabled ? 'Tắt model này' : 'Bật model này'}
-                            className="grid size-8 place-items-center rounded-sm border border-line text-ink-2 hover:bg-surface-3 hover:text-ink disabled:opacity-50"
-                          >
-                            <Power className="size-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => openEditModal(ep)}
-                            title="Chỉnh sửa API & thông số"
-                            className="grid size-8 place-items-center rounded-sm border border-line text-ink-2 hover:bg-surface-3 hover:text-ink disabled:opacity-50"
-                          >
-                            <Pencil className="size-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => void handleDelete(ep)}
-                            title="Xóa model"
-                            className="grid size-8 place-items-center rounded-sm border border-line text-danger hover:bg-danger-soft disabled:opacity-50"
-                          >
-                            <Trash2 className="size-3.5" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-      </section>
+                            {ep.healthStatus !== 'healthy' ? (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void handleResetCircuit(ep)}
+                                title="Khôi phục mạch ngay lập tức"
+                                className="inline-flex h-8 items-center gap-1 rounded-sm bg-ok-soft px-2 text-[12px] font-semibold text-ok hover:bg-ok hover:text-white disabled:opacity-50"
+                              >
+                                <RotateCcw className="size-3.5" /> Khôi phục
+                              </button>
+                            ) : null}
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleToggleEnabled(ep)}
+                              title={ep.enabled ? 'Tắt model này' : 'Bật model này'}
+                              className="grid size-8 place-items-center rounded-sm border border-line text-ink-2 hover:bg-surface-3 hover:text-ink disabled:opacity-50"
+                            >
+                              <Power className="size-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => openEditModal(ep)}
+                              title="Chỉnh sửa API & thông số"
+                              className="grid size-8 place-items-center rounded-sm border border-line text-ink-2 hover:bg-surface-3 hover:text-ink disabled:opacity-50"
+                            >
+                              <Pencil className="size-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleDelete(ep)}
+                              title="Xóa model"
+                              className="grid size-8 place-items-center rounded-sm border border-line text-danger hover:bg-danger-soft disabled:opacity-50"
+                            >
+                              <Trash2 className="size-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ))}
 
       {/* Failover & Auto-Recovery Timeline */}
       <section className="rounded-lg border border-line bg-surface p-5">
@@ -1042,28 +1116,68 @@ export function AiPipelinePanel({
             </div>
 
             {/* Capabilities */}
-            <div>
-              <span className="block text-[12.5px] font-medium text-ink">Năng lực hỗ trợ</span>
-              <div className="mt-1.5 flex flex-wrap gap-2">
-                {CAP_OPTIONS.map((cap) => {
-                  const checked = form.capabilities.includes(cap.id);
-                  return (
-                    <button
-                      key={cap.id}
-                      type="button"
-                      onClick={() => toggleCapability(cap.id)}
-                      className={cn(
-                        'h-8 rounded-md border px-2.5 text-[12.5px] font-medium',
-                        checked
-                          ? 'border-accent bg-accent-soft text-accent'
-                          : 'border-line bg-surface-2 text-ink-3',
-                      )}
-                    >
-                      {cap.label}
-                    </button>
-                  );
-                })}
+            <div className="space-y-2.5">
+              <span className="block text-[12.5px] font-medium text-ink">Vai trò của Model</span>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setForm((prev) => ({
+                      ...prev,
+                      capabilities: ['chat', 'fast', 'deep', 'vision'],
+                    }))
+                  }
+                  className={cn(
+                    'rounded-md border px-3 py-2 text-left text-[12.5px]',
+                    !(form.capabilities.length > 0 && form.capabilities.every((c) => c === 'image'))
+                      ? 'border-accent bg-accent-soft text-accent'
+                      : 'border-line bg-surface-2 text-ink-2',
+                  )}
+                >
+                  <div className="font-semibold">Model Soạn đề / Chat / OCR</div>
+                  <div className="text-[11px] opacity-80">Tham gia luồng fallback văn bản &amp; chấm bài</div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setForm((prev) => ({
+                      ...prev,
+                      capabilities: ['image'],
+                    }))
+                  }
+                  className={cn(
+                    'rounded-md border px-3 py-2 text-left text-[12.5px]',
+                    form.capabilities.length > 0 && form.capabilities.every((c) => c === 'image')
+                      ? 'border-accent bg-accent-soft text-accent'
+                      : 'border-line bg-surface-2 text-ink-2',
+                  )}
+                >
+                  <div className="font-semibold">Model Tạo ảnh AI (Riêng biệt)</div>
+                  <div className="text-[11px] opacity-80">Chỉ tạo ảnh minh họa, không làm fallback chat</div>
+                </button>
               </div>
+              {!(form.capabilities.length > 0 && form.capabilities.every((c) => c === 'image')) ? (
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {CAP_OPTIONS.filter((c) => c.id !== 'image').map((cap) => {
+                    const checked = form.capabilities.includes(cap.id);
+                    return (
+                      <button
+                        key={cap.id}
+                        type="button"
+                        onClick={() => toggleCapability(cap.id)}
+                        className={cn(
+                          'h-8 rounded-md border px-2.5 text-[12.5px] font-medium',
+                          checked
+                            ? 'border-accent bg-accent-soft text-accent'
+                            : 'border-line bg-surface-2 text-ink-3',
+                        )}
+                      >
+                        {cap.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
             </div>
 
             {/* Circuit Breaker Settings */}
