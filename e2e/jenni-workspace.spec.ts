@@ -32,7 +32,7 @@ test.describe('Jenni-grade workspace & in-place AI', () => {
     await expect.poll(() => page.evaluate(() => document.documentElement.dataset.theme)).toBe('light');
   });
 
-  test('EmptyDocPromptCard scores prompt quality, applies THPT 2025 template, and toggles Focus canvas', async ({ page }) => {
+  test('blank exam uses the assistant composer and preserves the template and Focus canvas', async ({ page }) => {
     await signInWithDocuments(page);
     const me = await (await page.request.get('/api/auth/me')).json();
     const current = await (await page.request.get('/api/documents')).json();
@@ -60,12 +60,21 @@ test.describe('Jenni-grade workspace & in-place AI', () => {
     await page.goto('/doc/jenni-blank-doc');
     const promptCard = page.locator('[data-empty-doc-prompt]');
     await expect(promptCard).toBeVisible();
-    await expect(promptCard.locator('[data-prompt-quality="0"]')).toBeVisible();
+    await expect(promptCard.getByRole('textbox')).toHaveCount(0);
+    const composer = page.getByRole('textbox', { name: 'Nhập yêu cầu cho trợ lý AI' });
+    await expect(composer).toBeVisible();
 
-    await promptCard
-      .getByLabel('Mô tả đề cần soạn')
-      .fill('Đề kiểm tra 45 phút Toán lớp 12 theo chuẩn 4 phần THPT 2025');
-    await expect(promptCard.locator('[data-prompt-quality="4"]')).toBeVisible();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.reload();
+    const start = promptCard.getByRole('button', { name: 'Soạn đề với AI' });
+    expect((await start.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+    await start.click();
+    await expect(composer).toBeFocused();
+    const send = page.getByRole('button', { name: 'Gửi', exact: true });
+    expect((await send.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+    await page.getByRole('button', { name: 'Ẩn trợ lý AI' }).click();
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.reload();
 
     await promptCard.getByRole('button', { name: /Khung THPT 2025/ }).click();
     await expect(promptCard).toBeHidden();
@@ -425,4 +434,29 @@ test.describe('Jenni-grade workspace & in-place AI', () => {
       }
     }
   });
+});
+
+test('a dropped text PDF appears in the assistant and stays in the document library', async ({ page, context }) => {
+  await signInWithDocuments(page);
+  const fixture = await context.newPage();
+  await fixture.setContent('<h1>Ma trận đề kiểm tra Toán 9</h1><p>Đại số: 4 câu. Hình học: 6 câu.</p>');
+  const bytes = await fixture.pdf();
+  await fixture.close();
+
+  await page.goto('/doc/demo-de-giua-ky-toan-9');
+  const composer = page.getByRole('textbox', { name: 'Nhập yêu cầu cho trợ lý AI' });
+  await expect(composer).toBeVisible();
+  const upload = page.waitForResponse((res) => res.url().endsWith('/api/libraries') && res.request().method() === 'POST');
+  const transfer = await page.evaluateHandle((content) => {
+    const data = new DataTransfer();
+    data.items.add(new File([new Uint8Array(content)], 'Ma tran Toan 9.pdf', { type: 'application/pdf' }));
+    return data;
+  }, Array.from(bytes));
+  await composer.dispatchEvent('drop', { dataTransfer: transfer });
+  const response = await upload;
+  expect(response.ok(), await response.text()).toBe(true);
+  const { file } = await response.json();
+  await expect(page.getByText('Ma tran Toan 9.pdf', { exact: true })).toBeVisible();
+  const detail = await page.request.get(`/api/libraries/${file.id}`);
+  expect((await detail.json()).file.fullText).toContain('Đại số: 4 câu. Hình học: 6 câu.');
 });

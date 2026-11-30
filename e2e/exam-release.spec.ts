@@ -6,8 +6,9 @@ test("teacher reviews legacy key, previews multiple codes and publishes an immut
   await signInWithDocuments(page);
   await page.goto("/doc/mau-de-toan-9-20-cau");
   await page
-    .getByRole("button", { name: "Chốt đề & xuất PDF", exact: true })
+    .getByRole("button", { name: "Xem trước & tải PDF", exact: true })
     .click();
+  await page.getByRole("dialog").getByRole("button", { name: "Tạo bộ mã đề", exact: true }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("Các mã đề").fill("101, 102");
   await dialog
@@ -69,8 +70,9 @@ test("published flow does not claim a missing barem is gradeable", async ({
   await signInWithDocuments(page);
   await page.goto("/doc/demo-de-giua-ky-toan-9");
   await page
-    .getByRole("button", { name: "Chốt đề & xuất PDF", exact: true })
+    .getByRole("button", { name: "Xem trước & tải PDF", exact: true })
     .click();
+  await page.getByRole("dialog").getByRole("button", { name: "Tạo bộ mã đề", exact: true }).click();
   await expect(
     page.getByRole("dialog").getByText(/Chưa có đáp án liên kết/),
   ).toBeVisible();

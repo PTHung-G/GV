@@ -37,7 +37,8 @@ type AuthState = {
   logout: () => Promise<void>;
   refreshUser: () => Promise<void>;
   dialogOpen: boolean;
-  openDialog: (reason?: string) => void;
+  openDialog: (reason?: string, mode?: 'login' | 'register') => void;
+  dialogMode: 'login' | 'register';
   closeDialog: () => void;
   dialogReason: string;
   logoutError: string;
@@ -91,6 +92,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [ready, setReady] = useState(false);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [dialogReason, setDialogReason] = useState('');
+  const [dialogMode, setDialogMode] = useState<'login' | 'register'>('login');
   const [logoutError, setLogoutError] = useState('');
   const authVersion = useRef(0);
   const notify = () => { try { localStorage.setItem('sdt.auth.changed', crypto.randomUUID()); } catch { /* storage may be disabled */ } };
@@ -191,7 +193,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       logout,
       refreshUser,
       dialogOpen,
-      openDialog: (reason = '') => {
+      dialogMode,
+      openDialog: (reason = '', mode = 'login') => {
+        setDialogMode(mode);
         setDialogReason(reason);
         setDialogOpen(true);
       },
@@ -200,7 +204,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       logoutError,
       clearLogoutError: () => setLogoutError(''),
     }),
-    [user, ready, login, register, logout, refreshUser, dialogOpen, dialogReason, logoutError],
+    [user, ready, login, register, logout, refreshUser, dialogOpen, dialogReason, dialogMode, logoutError],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

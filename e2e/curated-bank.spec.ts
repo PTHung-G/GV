@@ -101,15 +101,12 @@ test.describe('Curated 15k Question Bank & 0ms Swap Similar', () => {
     const beforeUid = await firstQ.getAttribute('data-bank-uid');
     expect(beforeUid).toBeTruthy();
 
-    // 3. Hover first question -> click instant Swap Similar button in left gutter
-    await firstQ.hover();
-    const swapBtn = page.locator('[data-swap-similar-btn]');
-    await expect(swapBtn).toBeVisible({ timeout: 5000 });
-    await swapBtn.click();
+    await firstQ.click();
+    await page.getByRole('button', { name: 'Đổi câu', exact: true }).click();
 
     const popover = page.locator('[data-similar-swap-popover]');
     await expect(popover).toBeVisible();
-    await expect(popover).toContainText('Tức thì');
+    await expect(popover.getByText('Câu hiện tại', { exact: true })).toBeVisible();
     const replaceBtn = popover.getByRole('button', { name: 'Thay câu này' }).first();
     await expect(replaceBtn).toBeVisible({ timeout: 8000 });
     await replaceBtn.click();
@@ -119,6 +116,9 @@ test.describe('Curated 15k Question Bank & 0ms Swap Similar', () => {
     expect(afterUid).toBeTruthy();
     expect(afterUid).not.toBe(beforeUid);
     await expect(surface.locator('[data-bank-uid]').first()).toContainText(/Câu 1/);
+    await expect(page.getByRole('status').filter({ hasText: /Đã thay Câu 1/ })).toBeVisible();
+    await page.getByRole('button', { name: 'Hoàn tác', exact: true }).click();
+    await expect(firstQ).toHaveAttribute('data-bank-uid', beforeUid!);
 
     // 3b. Auto-sync a private question into the user's personal bank, then switch Swap Similar -> Kho cá nhân
     const syncRes = await page.request.post('/api/question-bank/auto-sync', {
@@ -140,10 +140,10 @@ test.describe('Curated 15k Question Bank & 0ms Swap Similar', () => {
     await swapPop.getByRole('button', { name: 'Thay câu này' }).first().click();
     await expect(surface).toContainText('câu từ kho cá nhân');
 
-    // 4. Insert a curated question from Editor left sidebar ("Kho câu" -> "Kho 15k câu")
+    // 4. Insert a curated question from Editor left sidebar ("Kho câu" -> "Kho hệ thống")
     const countBeforeInsert = await surface.locator('[data-bank-uid]').count();
-    await page.getByRole('button', { name: 'Kho câu', exact: true }).click();
-    await page.getByRole('button', { name: /Kho 15k câu/ }).click();
+    await page.getByLabel('Kho câu', { exact: true }).click();
+    await page.getByRole('button', { name: 'Kho hệ thống', exact: true }).click();
     const insertBtn = page.getByRole('button', { name: /Chèn vào đề/ }).first();
     await expect(insertBtn).toBeVisible({ timeout: 10000 });
     await insertBtn.click();

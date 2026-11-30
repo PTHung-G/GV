@@ -9,7 +9,7 @@ import { useAuth } from '@/lib/auth-context';
  * The two ways in: the hall for someone who teaches, the library for someone
  * who just wants to look at an exam first. No price line, no free-points pitch.
  */
-export function StartActions() {
+export function StartActions({ showCreditOffer = false }: { showCreditOffer?: boolean }) {
   const { user, openDialog } = useAuth();
   const router = useRouter();
 
@@ -35,6 +35,15 @@ export function StartActions() {
       >
         Xem một đề mẫu
       </Link>
+      {showCreditOffer && !user ? (
+        <button
+          type="button"
+          onClick={() => openDialog('Tạo tài khoản miễn phí để nhận 500 Credit AI', 'register')}
+          className="rounded-md px-2 py-2 text-[13px] font-medium text-accent hover:underline"
+        >
+          Đăng ký nhận 500 Credit
+        </button>
+      ) : null}
     </div>
   );
 }

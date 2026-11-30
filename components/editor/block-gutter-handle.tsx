@@ -105,6 +105,31 @@ function parseQuestionNumber(label: string): number | null {
   return m ? Number(m[0]) : null;
 }
 
+export function getSwapSimilarTarget(unit: QuestionUnit): SwapSimilarTarget | null {
+  if (!unit.isQuestion) return null;
+  const validBlocks = unit.blocks.filter((b) => b.isConnected);
+  if (!validBlocks.length) return null;
+  const anchor = validBlocks[0] ?? unit.lead;
+  const rect = anchor.getBoundingClientRect();
+  const text = validBlocks
+    .map((b) => (b.textContent ?? '').trim())
+    .filter(Boolean)
+    .join('\n');
+  const meta = extractBankMeta(validBlocks);
+  return {
+    blocks: validBlocks,
+    leadEl: validBlocks[0],
+    label: unit.label || 'Câu hỏi',
+    questionNumber: parseQuestionNumber(unit.label),
+    bankUid: meta.bankUid,
+    bankSubject: meta.bankSubject,
+    text,
+    html: serializeUnitBlocksHtml(validBlocks),
+    top: rect.bottom + 6,
+    left: rect.left,
+  };
+}
+
 export function BlockGutterHandle({
   surfaceRef,
   sheetRef,
@@ -370,28 +395,10 @@ export function BlockGutterHandle({
   const showInstantSwap = Boolean(unit.isQuestion && onSwapSimilarUnit);
   const triggerSwapSimilar = () => {
     if (!onSwapSimilarUnit) return;
-    const validBlocks = unit.blocks.filter((b) => b.isConnected);
-    if (!validBlocks.length) return;
-    const anchor = validBlocks[0] ?? unit.lead;
-    const rect = anchor.getBoundingClientRect();
-    const text = validBlocks
-      .map((b) => (b.textContent ?? '').trim())
-      .filter(Boolean)
-      .join('\n');
-    const meta = extractBankMeta(validBlocks);
+    const target = getSwapSimilarTarget(unit);
+    if (!target) return;
     setActiveMenu(null);
-    onSwapSimilarUnit({
-      blocks: validBlocks,
-      leadEl: validBlocks[0],
-      label: unit.label || 'Câu hỏi',
-      questionNumber: parseQuestionNumber(unit.label),
-      bankUid: meta.bankUid,
-      bankSubject: meta.bankSubject,
-      text,
-      html: serializeUnitBlocksHtml(validBlocks),
-      top: rect.bottom + 6,
-      left: rect.left,
-    });
+    onSwapSimilarUnit(target);
   };
 
   return (

@@ -38,8 +38,9 @@ test('commercial teacher loop: classes, 4-part sample exam, release gradebook & 
   await expect(page.getByRole('link', { name: /Đáp án/ })).toBeVisible();
 
   // 3. Open Release Dialog, select class 12A1, preview 101 & 102, and publish
-  await page.getByRole('button', { name: 'Chốt đề & xuất PDF', exact: true }).click();
+  await page.getByRole('button', { name: 'Xem trước & tải PDF', exact: true }).click();
   const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'Tạo bộ mã đề', exact: true }).click();
   await dialog.getByLabel('Các mã đề').fill('101, 102');
   const classSelect = dialog.getByLabel('Gắn lớp học');
   const optionVal = await classSelect.locator('option', { hasText: '12A1' }).getAttribute('value');

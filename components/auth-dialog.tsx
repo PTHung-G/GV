@@ -10,7 +10,7 @@ import { Input } from '@/components/ui/input';
 import { Logo } from '@/components/site-header';
 
 export function AuthDialog() {
-  const { dialogOpen, closeDialog, login, register, dialogReason, logoutError, clearLogoutError } = useAuth();
+  const { dialogOpen, closeDialog, login, register, dialogReason, dialogMode, logoutError, clearLogoutError } = useAuth();
   const router = useRouter();
   const pathname = usePathname();
   const [mode, setMode] = useState<'login' | 'register'>('login');
@@ -29,9 +29,10 @@ export function AuthDialog() {
       setConfirmation('');
       setShowPassword(false);
       setError('');
-      setMode('login');
+    } else {
+      setMode(dialogMode);
     }
-  }, [dialogOpen]);
+  }, [dialogOpen, dialogMode]);
 
   const switchMode = (next: 'login' | 'register') => {
     setMode(next);
@@ -74,7 +75,7 @@ export function AuthDialog() {
       }
       if (!pathname || pathname === '/' || pathname === '/about' || pathname === '/terms' || pathname === '/privacy') {
         router.push('/hub');
-      } else {
+      } else if (!pathname.startsWith('/exams/')) {
         router.refresh();
       }
     } catch (err) {

@@ -506,7 +506,7 @@ export function QuestionBank() {
                     className={`shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-[13px] font-medium sm:px-4 sm:py-2 sm:text-sm ${tab === "questions" ? "bg-ink text-primary-foreground" : "text-ink-3"}`}
                     onClick={() => setTab("questions")}
                   >
-                    Câu hỏi · {bank.questions.length}
+                    Kho của tôi · {bank.questions.length}
                   </button>
                   <button
                     type="button"
@@ -520,12 +520,12 @@ export function QuestionBank() {
                     className={`shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-[13px] font-medium sm:px-4 sm:py-2 sm:text-sm ${tab === "system" ? "bg-ink text-primary-foreground" : "text-ink-3"}`}
                     onClick={() => setTab("system")}
                   >
-                    Kho hệ thống
+                    Kho câu hỏi có sẵn
                   </button>
                 </div>
                 <p className="text-xs text-ink-3">
                   {tab === "system"
-                    ? "Cây kiến thức 24 môn (Lớp 8–9) hỗ trợ đổi câu tương tự và tạo đề theo ma trận tức thì."
+                    ? "Duyệt câu hỏi theo môn và chủ đề để soạn đề theo ma trận."
                     : "Câu hỏi tự động đồng bộ vào kho khi bạn xuất đề hoặc phát hành bộ in."}
                 </p>
               </div>
@@ -837,6 +837,17 @@ export function QuestionBank() {
                           {query
                             ? "Không có câu hỏi khớp tìm kiếm."
                             : "Chưa có câu hỏi ở đây. Lưu nguồn từ trình soạn đề, kiểm tra rồi duyệt các câu cần giữ."}
+                          {bank.questions.length === 0 ? (
+                            <div className="mt-3">
+                              <button
+                                type="button"
+                                className={button}
+                                onClick={() => setTab("system")}
+                              >
+                                Khám phá câu hỏi có sẵn
+                              </button>
+                            </div>
+                          ) : null}
                         </section>
                       )}
                     </div>

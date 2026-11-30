@@ -165,6 +165,7 @@ export function ReleaseDialog({
   };
 
   useEffect(() => {
+    if (hidden) return;
     const previous = document.activeElement as HTMLElement | null;
     const overflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
@@ -178,7 +179,7 @@ export function ReleaseDialog({
       document.removeEventListener('keydown', handler);
       previous?.focus();
     };
-  }, [onClose]);
+  }, [hidden, onClose]);
 
   useEffect(() => {
     let active = true;

@@ -99,7 +99,7 @@ export default function HomePage() {
             >
               Soạn đề chuẩn xác,
               <br />
-              chấm bài <span className="whitespace-nowrap"><RotatingPhrase />.</span>
+              chấm bài <RotatingPhrase />
             </h1>
 
             <p className="mx-auto mt-5 max-w-[580px] text-[15.5px] leading-7 text-ink-2 sm:text-[17px]">
@@ -108,7 +108,7 @@ export default function HomePage() {
             </p>
 
             <div className="mt-8 flex justify-center">
-              <StartActions />
+              <StartActions showCreditOffer />
             </div>
 
             <div className="mx-auto mt-10 grid max-w-[920px] grid-cols-2 gap-x-6 gap-y-3 border-t border-line pt-6 text-left text-[12.5px] font-medium text-ink-2 sm:grid-cols-4 sm:text-center sm:text-[13px]">

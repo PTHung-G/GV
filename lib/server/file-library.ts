@@ -124,93 +124,49 @@ function extractTextFromDocx(buf: Buffer): string {
     .trim();
 }
 
-function decodePdfLiteralString(raw: string): string {
-  let out = '';
-  for (let i = 0; i < raw.length; i += 1) {
-    const ch = raw[i];
-    if (ch !== '\\') {
-      out += ch;
-      continue;
-    }
-    const next = raw[i + 1];
-    if (next === undefined) break;
-    i += 1;
-    if (next === 'n') out += '\n';
-    else if (next === 'r') out += '\r';
-    else if (next === 't') out += '\t';
-    else if (next === 'b') out += '\b';
-    else if (next === 'f') out += '\f';
-    else if (next === '(' || next === ')' || next === '\\') out += next;
-    else if (/[0-7]/.test(next)) {
-      const oct = raw.slice(i, i + 3).match(/^[0-7]{1,3}/)?.[0] ?? next;
-      out += String.fromCharCode(parseInt(oct, 8));
-      i += oct.length - 1;
-    } else {
-      out += next;
-    }
-  }
-  return out;
-}
-
-function extractTextFromPdfBuffer(buf: Buffer): string {
-  const raw = buf.toString('latin1');
-  const pieces: string[] = [];
-
-  const collectTextOperators = (streamText: string) => {
-    // Match BT ... ET text blocks
-    const btBlocks = streamText.match(/BT[\s\S]*?ET/g) ?? [streamText];
-    for (const block of btBlocks) {
-      const literals = block.match(/\((?:\\.|[^\\()])*\)\s*(?:Tj|'|")/g);
-      if (literals) {
-        for (const lit of literals) {
-          const inner = lit.replace(/\)\s*(?:Tj|'|")$/, '').slice(1);
-          const decoded = decodePdfLiteralString(inner).trim();
-          if (decoded) pieces.push(decoded);
-        }
-      }
-      const arrays = block.match(/\[(?:[^\[\]]|\((?:\\.|[^\\()])*\))*\]\s*TJ/g);
-      if (arrays) {
-        for (const arr of arrays) {
-          const parts = arr.match(/\((?:\\.|[^\\()])*\)/g) ?? [];
-          const joined = parts.map((p) => decodePdfLiteralString(p.slice(1, -1))).join('');
-          if (joined.trim()) pieces.push(joined.trim());
-        }
+async function extractTextFromPdfBuffer(buffer: Buffer): Promise<string> {
+  const { getDocument, InvalidPDFException, PasswordException } = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const loading = getDocument({ data: new Uint8Array(buffer), verbosity: 0 });
+  try {
+    const pdf = await loading.promise;
+    const pages: string[] = [];
+    let remaining = MAX_TEXT_CHARS;
+    for (let pageNumber = 1; pageNumber <= pdf.numPages && remaining > 0; pageNumber += 1) {
+      const page = await pdf.getPage(pageNumber);
+      try {
+        const { items } = await page.getTextContent();
+        const text = items
+          .map((item) => ('str' in item ? item.str + (item.hasEOL ? '\n' : ' ') : ''))
+          .join('')
+          .replace(/\0/g, '')
+          .replace(/ +\n/g, '\n')
+          .trim()
+          .slice(0, remaining);
+        if (text) pages.push(text);
+        remaining -= text.length + 2;
+      } finally {
+        page.cleanup();
       }
     }
-  };
-
-  // Decompress FlateDecode streams when present
-  const streamRe = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
-  let match: RegExpExecArray | null;
-  let foundStreams = false;
-  while ((match = streamRe.exec(raw)) !== null) {
-    foundStreams = true;
-    const rawStream = Buffer.from(match[1], 'latin1');
-    try {
-      const inflated = zlib.inflateSync(rawStream);
-      collectTextOperators(inflated.toString('utf8'));
-    } catch {
-      collectTextOperators(match[1]);
+    return pages.join('\n\n');
+  } catch (err) {
+    if (err instanceof PasswordException) {
+      throw new HttpError(422, 'PDF có mật khẩu. Hãy mở khóa tệp trước khi đính kèm.', 'PDF_PASSWORD');
     }
-    if (pieces.join(' ').length > MAX_TEXT_CHARS) break;
+    if (err instanceof InvalidPDFException) {
+      throw new HttpError(422, 'Không mở được PDF. Hãy kiểm tra tệp rồi tải lại.', 'INVALID_PDF');
+    }
+    throw err;
+  } finally {
+    await loading.destroy();
   }
-
-  if (!foundStreams) {
-    collectTextOperators(raw);
-  }
-
-  return pieces
-    .join(' ')
-    .replace(/[^\S\n]{2,}/g, ' ')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
 }
 
-export function extractTextFromUploadedFile(
+export async function extractTextFromUploadedFile(
   buffer: Buffer,
   fileName: string,
   mimeType: string,
-): { text: string; needsOcrFallback: boolean } {
+): Promise<{ text: string; needsOcrFallback: boolean }> {
   if (buffer.length > MAX_FILE_BYTES) {
     throw new HttpError(413, 'Dung lượng tệp vượt quá giới hạn 25 MB.', 'FILE_TOO_LARGE');
   }
@@ -220,8 +176,8 @@ export function extractTextFromUploadedFile(
     return { text: text.slice(0, MAX_TEXT_CHARS), needsOcrFallback: !text.trim() };
   }
   if (lower.endsWith('.pdf') || mimeType === 'application/pdf') {
-    const text = extractTextFromPdfBuffer(buffer);
-    return { text: text.slice(0, MAX_TEXT_CHARS), needsOcrFallback: text.trim().length < 40 };
+    const text = await extractTextFromPdfBuffer(buffer);
+    return { text, needsOcrFallback: !text };
   }
   if (
     lower.endsWith('.txt') ||

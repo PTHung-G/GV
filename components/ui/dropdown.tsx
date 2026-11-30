@@ -12,11 +12,13 @@ export function Dropdown({
   trigger,
   children,
   align = 'start',
+  placement = 'below',
   className,
 }: {
   trigger: (props: { open: boolean; toggle: () => void }) => React.ReactNode;
   children: (close: () => void) => React.ReactNode;
   align?: 'start' | 'end';
+  placement?: 'below' | 'above';
   className?: string;
 }) {
   const [open, setOpen] = React.useState(false);
@@ -33,8 +35,9 @@ export function Dropdown({
     const r = el.getBoundingClientRect();
     const panelWidth = panelRef.current?.offsetWidth ?? 0;
     const left = align === 'end' ? Math.max(8, r.right - panelWidth) : r.left;
-    setPos({ top: r.bottom + 6, left });
-  }, [align]);
+    const top = placement === 'above' ? r.top - (panelRef.current?.offsetHeight ?? 0) - 6 : r.bottom + 6;
+    setPos({ top, left });
+  }, [align, placement]);
 
   React.useLayoutEffect(() => {
     if (!open) return;

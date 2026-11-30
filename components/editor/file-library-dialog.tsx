@@ -20,6 +20,20 @@ export type LibraryFileItem = {
   createdAt: string;
 };
 
+export const LIBRARY_FILE_ACCEPT = '.pdf,.docx,.txt,.md,.csv,.html';
+
+export async function uploadLibraryFile(file: File, folder = 'Chung') {
+  const form = new FormData();
+  form.append('file', file);
+  form.append('folder', folder);
+  const res = await fetch(basePath('/api/libraries'), { method: 'POST', body: form });
+  const data = (await res.json()) as { file?: LibraryFileItem; error?: string };
+  if (!res.ok || !data.file) {
+    throw new Error(data.error || `Không tải lên được "${file.name}".`);
+  }
+  return data.file;
+}
+
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -32,12 +46,14 @@ export function FileLibraryDialog({
   selectedIds,
   onChangeSelected,
   onFilesUpdated,
+  onLibraryChanged,
 }: {
   open: boolean;
   onClose: () => void;
   selectedIds: string[];
   onChangeSelected: (ids: string[]) => void;
   onFilesUpdated?: (files: LibraryFileItem[]) => void;
+  onLibraryChanged?: () => void;
 }) {
   const [files, setFiles] = useState<LibraryFileItem[]>([]);
   const [loading, setLoading] = useState(false);
@@ -76,21 +92,14 @@ export function FileLibraryDialog({
     setUploading(true);
     setError('');
     try {
-      for (const f of arr) {
-        const form = new FormData();
-        form.append('file', f);
-        form.append('folder', uploadFolder.trim() || 'Chung');
-        const res = await fetch(basePath('/api/libraries'), {
-          method: 'POST',
-          body: form,
-        });
-        const data = (await res.json()) as { file?: LibraryFileItem; error?: string };
-        if (!res.ok || !data.file) {
-          throw new Error(data.error || `Không tải lên được "${f.name}".`);
-        }
-        onChangeSelected(Array.from(new Set([...selectedIds, data.file.id])));
+      const nextIds = new Set(selectedIds);
+      for (const file of arr) {
+        const uploaded = await uploadLibraryFile(file, uploadFolder.trim() || 'Chung');
+        nextIds.add(uploaded.id);
+        onChangeSelected([...nextIds]);
+        setFiles((prev) => [uploaded, ...prev]);
+        onLibraryChanged?.();
       }
-      await loadFiles();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Lỗi tải tệp lên.');
     } finally {
@@ -106,6 +115,7 @@ export function FileLibraryDialog({
       if (!res.ok) throw new Error('Không xoá được tài liệu.');
       onChangeSelected(selectedIds.filter((x) => x !== id));
       await loadFiles();
+      onLibraryChanged?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Không xoá được tài liệu.');
     }
@@ -175,7 +185,7 @@ export function FileLibraryDialog({
           ref={fileInputRef}
           type="file"
           multiple
-          accept=".pdf,.docx,.txt,.md,.csv,.html"
+          accept={LIBRARY_FILE_ACCEPT}
           className="hidden"
           onChange={(e) => e.target.files && void handleUpload(e.target.files)}
         />

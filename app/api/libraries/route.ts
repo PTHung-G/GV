@@ -65,7 +65,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: 'Thiếu tệp tải lên.' }, { status: 400 });
       }
       const buf = Buffer.from(await file.arrayBuffer());
-      const { text, needsOcrFallback } = extractTextFromUploadedFile(buf, file.name, file.type);
+      const { text, needsOcrFallback } = await extractTextFromUploadedFile(buf, file.name, file.type);
       if (!text.trim()) {
         return NextResponse.json(
           {

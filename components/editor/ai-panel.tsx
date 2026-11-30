@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useAuth } from '@/lib/auth-context';
 import { basePath } from '@/lib/api-url';
 import {
@@ -34,7 +34,8 @@ import { generateExam, patchExamQuestions, planExam, streamChatReply, verifyExam
 import type { AgentTool } from '@/lib/server/chat-exam-types';
 import { loadCustomPrompts, subscribeCustomPrompts } from '@/lib/custom-prompts';
 import { SLASH_PROMPTS, type SlashPromptItem } from './floating-ask-bar';
-import { FileLibraryDialog, type LibraryFileItem } from './file-library-dialog';
+import { Dropdown } from '@/components/ui/dropdown';
+import { FileLibraryDialog, LIBRARY_FILE_ACCEPT, uploadLibraryFile, type LibraryFileItem } from './file-library-dialog';
 
 function extractDraftUnits(rawHtml: string): Array<{ label: string; html: string; renderedHtml: string }> {
   if (typeof window === 'undefined' || !rawHtml.trim()) return [];
@@ -166,6 +167,7 @@ export function AiPanel({
   pendingPrompt,
   onConsumedPendingPrompt,
   ocrTrigger = 0,
+  composerFocusRequest = 0,
 }: {
   docId: string;
   examTitle?: string;
@@ -190,6 +192,7 @@ export function AiPanel({
   pendingPrompt?: { id: string; text: string } | null;
   onConsumedPendingPrompt?: () => void;
   ocrTrigger?: number;
+  composerFocusRequest?: number;
 }) {
   const { user, openDialog } = useAuth();
   const [expandedDraftId, setExpandedDraftId] = useState<string | null>(null);
@@ -230,12 +233,22 @@ export function AiPanel({
   const [ocrBusy, setOcrBusy] = useState(false);
   const [attachedOcr, setAttachedOcr] = useState<{ count: number; content: string } | null>(null);
   const ocrInputRef = useRef<HTMLInputElement>(null);
+  const attachmentInputRef = useRef<HTMLInputElement>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
+  const attachingRef = useRef(false);
+  const [attachmentBusy, setAttachmentBusy] = useState(false);
+  const [attachmentError, setAttachmentError] = useState('');
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const dragDepth = useRef(0);
   const [libraryFiles, setLibraryFiles] = useState<LibraryFileItem[]>([]);
   const [internalSelectedLibraryIds, setInternalSelectedLibraryIds] = useState<string[]>([]);
   const selectedLibraryIds = controlledSelectedLibraryIds ?? internalSelectedLibraryIds;
   const setSelectedLibraryIds = onChangeSelectedLibraryIds ?? setInternalSelectedLibraryIds;
   const [fileLibraryOpen, setFileLibraryOpen] = useState(false);
   const [panelWidth, setPanelWidth] = useState(368);
+  const updateLibraryFiles = useCallback((files: LibraryFileItem[]) => {
+    setLibraryFiles(files);
+  }, []);
   const consumedPromptRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -264,6 +277,14 @@ export function AiPanel({
   useEffect(() => {
     if (ocrTrigger > 0) ocrInputRef.current?.click();
   }, [ocrTrigger]);
+
+  useEffect(() => {
+    if (composerFocusRequest > 0) composerRef.current?.focus();
+  }, [composerFocusRequest]);
+
+  useEffect(() => {
+    setAttachmentError('');
+  }, [identity]);
 
   const [, setTick] = useState(0);
   useEffect(() => {
@@ -454,6 +475,42 @@ export function AiPanel({
     }
   };
 
+  const attachFiles = async (files: File[]) => {
+    if (!files.length || attachingRef.current || ocrBusy) return;
+    if (!user) {
+      openDialog('Đăng nhập để đính kèm tài liệu cho trợ lý AI');
+      return;
+    }
+    const images = files.filter((file) => file.type.startsWith('image/'));
+    const documents = files.filter((file) => /\.(pdf|docx|txt|md|csv|html)$/i.test(file.name));
+    if (images.length + documents.length !== files.length) {
+      setAttachmentError('Chọn ảnh hoặc tài liệu PDF, DOCX, TXT, MD, CSV, HTML.');
+      return;
+    }
+
+    const owner = identity;
+    attachingRef.current = true;
+    setAttachmentBusy(true);
+    setAttachmentError('');
+    try {
+      for (const file of documents) {
+        const uploaded = await uploadLibraryFile(file);
+        if (identityRef.current !== owner) return;
+        setLibraryFiles((prev) => [...prev.filter((entry) => entry.id !== uploaded.id), uploaded]);
+        setSelectedLibraryIds((prev) => [...new Set([...prev, uploaded.id])]);
+        onLibraryFilesChanged?.();
+      }
+      if (images.length && identityRef.current === owner) await processOcrFiles(images);
+    } catch (err) {
+      if (identityRef.current === owner) {
+        setAttachmentError(err instanceof Error ? err.message : 'Không đính kèm được tệp.');
+      }
+    } finally {
+      attachingRef.current = false;
+      setAttachmentBusy(false);
+    }
+  };
+
   const cancel = async () => {
     const active = activeRef.current;
     if (!active) {
@@ -481,8 +538,8 @@ export function AiPanel({
       openDialog();
       return;
     }
-    if (ocrBusy) {
-      setLoadError('Đang đọc ảnh đính kèm, vui lòng đợi vài giây rồi gửi lại.');
+    if (ocrBusy || attachingRef.current) {
+      setAttachmentError('Đang đọc tệp đính kèm. Thử gửi lại khi tệp đã sẵn sàng.');
       return;
     }
     if (!prompt || busy || loading || !conversationId || activeRef.current) return;
@@ -491,6 +548,7 @@ export function AiPanel({
       return;
     }
     setInput('');
+    setAttachmentError('');
     setBusy(true);
     const owner = identity;
     const controller = new AbortController();
@@ -900,7 +958,7 @@ export function AiPanel({
     <aside
       aria-label="Trợ lý AI"
       style={{ '--ai-panel-width': `${panelWidth}px` } as React.CSSProperties}
-      className="no-print relative flex h-full shrink-0 flex-col border-l border-line bg-surface max-lg:fixed max-lg:inset-y-0 max-lg:right-0 max-lg:z-40 max-lg:w-[min(92vw,390px)] max-lg:shadow-[var(--shadow-lg)] lg:w-[var(--ai-panel-width)]"
+      className="no-print relative flex h-full shrink-0 flex-col border-l border-line bg-surface max-lg:fixed max-lg:inset-y-0 max-lg:right-0 max-lg:z-40 max-lg:w-full sm:max-lg:w-[min(92vw,390px)] max-lg:shadow-[var(--shadow-lg)] lg:w-[var(--ai-panel-width)]"
     >
       {/* Desktop resize handle */}
       <div
@@ -1365,20 +1423,13 @@ export function AiPanel({
           >
             <Plus className="size-3" /> Kho câu
           </button>
-          <button
-            type="button"
-            onClick={() => (user ? setFileLibraryOpen(true) : openDialog('Đăng nhập để dùng Kho tài liệu cá nhân'))}
-            className="inline-flex h-6 items-center gap-1 rounded-md border border-dashed border-line-strong px-2 text-[11px] text-ink-3 transition-colors hover:bg-surface-2 hover:text-ink"
-          >
-            <FileText className="size-3" /> + Tải / Chọn file
-          </button>
           {selectedLibraryFiles.map((file) => (
             <span
               key={file.id}
               className="inline-flex h-6 max-w-[170px] items-center gap-1 rounded-md bg-ok-soft px-2 text-[11px] font-medium text-ok"
             >
               <FileText className="size-3 shrink-0" />
-              <span className="truncate">{file.title}</span>
+              <span className="truncate" title={file.fileName}>{file.fileName}</span>
               <button
                 type="button"
                 aria-label={`Bỏ tài liệu ${file.title}`}
@@ -1509,8 +1560,48 @@ export function AiPanel({
           }}
         />
 
-        <div className="rounded-lg border border-line-strong bg-surface p-2.5 shadow-xs transition-colors focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/15">
+        <input
+          ref={attachmentInputRef}
+          type="file"
+          accept={`image/*,${LIBRARY_FILE_ACCEPT}`}
+          multiple
+          className="hidden"
+          onChange={(e) => {
+            const files = Array.from(e.target.files ?? []);
+            e.target.value = '';
+            void attachFiles(files);
+          }}
+        />
+        {attachmentBusy ? <p role="status" className="mb-1.5 text-xs text-ink-3">Đang đọc tệp đính kèm…</p> : null}
+        {attachmentError ? <p role="alert" className="mb-1.5 text-xs text-danger">{attachmentError}</p> : null}
+        <div
+          className={cn(
+            'rounded-lg border border-line-strong bg-surface p-2.5 shadow-xs transition-colors focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/15',
+            isDraggingFile && 'border-accent bg-accent-soft',
+          )}
+          onDragEnter={(e) => {
+            if (!e.dataTransfer.types.includes('Files')) return;
+            e.preventDefault();
+            dragDepth.current += 1;
+            setIsDraggingFile(true);
+          }}
+          onDragOver={(e) => {
+            if (e.dataTransfer.types.includes('Files')) e.preventDefault();
+          }}
+          onDragLeave={() => {
+            dragDepth.current = Math.max(0, dragDepth.current - 1);
+            if (!dragDepth.current) setIsDraggingFile(false);
+          }}
+          onDrop={(e) => {
+            if (!e.dataTransfer.files.length) return;
+            e.preventDefault();
+            dragDepth.current = 0;
+            setIsDraggingFile(false);
+            void attachFiles(Array.from(e.dataTransfer.files));
+          }}
+        >
           <textarea
+            ref={composerRef}
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onPaste={(e) => {
@@ -1525,14 +1616,16 @@ export function AiPanel({
               }
             }}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
                 void send(input);
               }
             }}
             rows={2}
             aria-label="Nhập yêu cầu cho trợ lý AI"
-            placeholder="Hỏi AI, nhờ đánh giá đề, hoặc gõ / chọn lệnh nhanh..."
+            placeholder={!examContent?.replace(/<[^>]+>/g, '').trim()
+              ? 'Mô tả đề cần soạn hoặc thả ma trận PDF vào đây…'
+              : 'Hỏi AI về đề đang soạn hoặc gõ / để chọn lệnh…'}
             className="w-full resize-none bg-transparent text-[13px] leading-relaxed text-ink outline-none placeholder:text-ink-4"
           />
           <div className="mt-1.5 flex items-center gap-1">
@@ -1545,16 +1638,35 @@ export function AiPanel({
             >
               <ImageIcon className="size-4" />
             </button>
-            <button
-              type="button"
-              aria-label="Chọn tệp đính kèm"
-              title="Tải ảnh đề thi để AI đọc (OCR)"
-              disabled={ocrBusy}
-              onClick={() => ocrInputRef.current?.click()}
-              className="grid size-7 place-items-center rounded-lg text-ink-3 transition-colors hover:bg-surface-2 hover:text-ink disabled:opacity-50"
+            <Dropdown
+              placement="above"
+              className="w-40"
+              trigger={({ open, toggle }) => (
+                <button
+                  type="button"
+                  aria-expanded={open}
+                  disabled={ocrBusy || attachmentBusy}
+                  onClick={toggle}
+                  className="inline-flex min-h-10 items-center gap-1 rounded-md px-1.5 text-xs font-medium text-ink-2 hover:bg-surface-2 disabled:opacity-50"
+                >
+                  <Paperclip className="size-4" aria-hidden /> Đính kèm
+                </button>
+              )}
             >
-              <Paperclip className="size-4" />
-            </button>
+              {(close) => (
+                <>
+                  <button type="button" className="block w-full rounded px-2 py-2 text-left text-sm hover:bg-surface-2" onClick={() => {
+                    close();
+                    attachmentInputRef.current?.click();
+                  }}>Từ máy</button>
+                  <button type="button" className="block w-full rounded px-2 py-2 text-left text-sm hover:bg-surface-2" onClick={() => {
+                    close();
+                    if (user) setFileLibraryOpen(true);
+                    else openDialog('Đăng nhập để dùng Kho tài liệu cá nhân');
+                  }}>Tài liệu đã lưu</button>
+                </>
+              )}
+            </Dropdown>
             <div className="ml-auto flex items-center gap-1.5">
               <select
                 aria-label="Mức suy luận"
@@ -1572,7 +1684,7 @@ export function AiPanel({
                   aria-label="Dừng yêu cầu"
                   title="Dừng yêu cầu"
                   onClick={() => void cancel().catch((error) => setLoadError(error.message))}
-                  className="grid size-7 place-items-center rounded-full bg-danger text-white transition-colors hover:bg-danger/90"
+                  className="grid size-11 shrink-0 place-items-center rounded-full bg-danger text-white transition-colors hover:bg-danger/90 sm:size-7"
                 >
                   <Square className="size-3 fill-current" />
                 </button>
@@ -1581,10 +1693,9 @@ export function AiPanel({
                   type="button"
                   aria-label="Gửi"
                   onClick={() => void send(input)}
-                  disabled={!input.trim() || loading || !conversationId}
+                  disabled={(!input.trim() && !attachedOcr) || loading || !conversationId || ocrBusy || attachmentBusy}
                   className={cn(
-                    'grid size-7 place-items-center rounded-full text-white transition-colors',
-                    input.trim() ? 'bg-accent hover:bg-accent-hover' : 'bg-line-strong',
+                    'grid size-11 shrink-0 place-items-center rounded-full bg-accent text-white transition-colors hover:bg-accent-hover disabled:bg-line-strong sm:size-7',
                   )}
                 >
                   <ArrowUp className="size-4" />
@@ -1602,10 +1713,8 @@ export function AiPanel({
         onClose={() => setFileLibraryOpen(false)}
         selectedIds={selectedLibraryIds}
         onChangeSelected={setSelectedLibraryIds}
-        onFilesUpdated={(files) => {
-          setLibraryFiles(files);
-          onLibraryFilesChanged?.();
-        }}
+        onFilesUpdated={updateLibraryFiles}
+        onLibraryChanged={onLibraryFilesChanged}
       />
     </aside>
   );

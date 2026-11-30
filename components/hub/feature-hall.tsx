@@ -106,8 +106,8 @@ type QuickModule = {
 const QUICK_MODULES: QuickModule[] = [
   {
     href: '/my-exams',
-    title: 'Soạn đề thi',
-    subtitle: 'Trang A4, công thức & barem',
+    title: 'Đề thi của tôi',
+    subtitle: 'Xem và quản lý đề đã lưu',
     unit: 'đề',
     Icon: FileText,
     tone: 'bg-accent-soft text-accent',
@@ -416,6 +416,15 @@ export function FeatureHall() {
 
             {ready && user ? (
               <div className="flex flex-wrap items-center gap-2">
+                {recentExams[0] ? (
+                  <Link
+                    href={`/doc/${recentExams[0].id}`}
+                    className="inline-flex min-h-9 max-w-full items-center gap-1.5 rounded-md bg-accent px-3 text-[13px] font-semibold text-white hover:bg-accent-hover sm:max-w-xs"
+                  >
+                    <span className="truncate">Tiếp tục soạn {recentExams[0].title}</span>
+                    <ArrowRight className="size-3.5 shrink-0" aria-hidden />
+                  </Link>
+                ) : null}
                 {pendingReviews > 0 && firstAttentionSession ? (
                   <Link
                     href={`/grading/${firstAttentionSession.id}`}
@@ -540,10 +549,15 @@ export function FeatureHall() {
                 <button
                   type="button"
                   onClick={handleStartWithAi}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-md bg-accent px-3.5 text-[12.5px] font-semibold text-white transition-colors hover:bg-accent-hover"
+                  className={cn(
+                    'inline-flex min-h-9 items-center gap-1.5 rounded-md px-3.5 text-[12.5px] font-semibold transition-colors',
+                    recentExams.length && !prompt.trim()
+                      ? 'border border-line-strong bg-surface text-ink hover:bg-surface-2'
+                      : 'bg-accent text-white hover:bg-accent-hover',
+                  )}
                 >
                   <Sparkles className="size-3.5" aria-hidden />
-                  {prompt.trim() ? 'Soạn đề với AI' : 'Mở trình soạn AI'}
+                  {prompt.trim() ? 'Soạn đề với AI' : recentExams.length ? 'Soạn đề mới' : 'Soạn đề đầu tiên'}
                   <ArrowRight className="size-3.5" aria-hidden />
                 </button>
               </div>
@@ -645,13 +659,6 @@ export function FeatureHall() {
                 {recentExams.length === 0 ? (
                   <div className="my-auto py-8 text-center">
                     <p className="text-[13px] text-ink-3">Chưa có đề nào trong tài khoản của bạn.</p>
-                    <button
-                      type="button"
-                      onClick={() => openNew()}
-                      className="mt-2.5 inline-flex h-8 items-center gap-1.5 rounded-md border border-line-strong bg-surface-2 px-3 text-[12.5px] font-medium text-ink hover:bg-surface-3"
-                    >
-                      <Plus className="size-3.5" /> Tạo đề đầu tiên
-                    </button>
                   </div>
                 ) : (
                   <ul className="mt-2.5 divide-y divide-surface-3">

@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Copy, Download, Loader2, Pencil, Share2 } from 'lucide-react';
 import type { CommunityExam } from '@/lib/community-exams';
 import { subjectLabel } from '@/lib/site';
@@ -11,12 +11,14 @@ import { useDocs } from '@/lib/docs-store';
 import { sanitize } from '@/lib/editor-model';
 import { renderMathInHtml } from '@/lib/math';
 import { examContentHash } from '@/lib/exam-revision';
+import { ExamsShell } from './exams-shell';
 
 export function ExamDetail({ exam }: { exam: CommunityExam }) {
-  const { user, openDialog } = useAuth();
-  const { create } = useDocs();
+  const { user, dialogOpen, openDialog } = useAuth();
+  const { create, ready } = useDocs();
   const router = useRouter();
   const [busy, setBusy] = useState(false);
+  const pendingCopy = useRef(false);
   const [copied, setCopied] = useState(false);
 
   const renderedHtml = useMemo(
@@ -24,11 +26,7 @@ export function ExamDetail({ exam }: { exam: CommunityExam }) {
     [exam.content],
   );
 
-  const copyToEditor = () => {
-    if (!user) {
-      openDialog('Đăng nhập để sao đề vào trình soạn');
-      return;
-    }
+  const copyToEditor = useCallback(() => {
     setBusy(true);
     const fullContent = sanitize(
       exam.content ??
@@ -58,6 +56,25 @@ export function ExamDetail({ exam }: { exam: CommunityExam }) {
       });
     }
     router.push(`/doc/${id}`);
+  }, [create, exam, router]);
+
+  useEffect(() => {
+    if (!pendingCopy.current || dialogOpen) return;
+    if (!user) {
+      pendingCopy.current = false;
+    } else if (ready) {
+      pendingCopy.current = false;
+      copyToEditor();
+    }
+  }, [copyToEditor, dialogOpen, ready, user]);
+
+  const handleCopy = () => {
+    if (user) {
+      if (ready) copyToEditor();
+      return;
+    }
+    pendingCopy.current = true;
+    openDialog('Đăng nhập hoặc đăng ký để sao đề vào trình soạn');
   };
 
   const share = async () => {
@@ -71,7 +88,7 @@ export function ExamDetail({ exam }: { exam: CommunityExam }) {
     }
   };
 
-  return (
+  const content = (
     <div className="mx-auto w-full max-w-(--page-max) px-(--gutter) py-8 sm:py-10">
       <Link href="/exams" className="inline-flex items-center gap-1.5 text-[14px] text-ink-3 hover:text-ink">
         <ArrowLeft className="size-4" aria-hidden />
@@ -134,8 +151,8 @@ export function ExamDetail({ exam }: { exam: CommunityExam }) {
           </button>
           <button
             type="button"
-            onClick={copyToEditor}
-            disabled={busy}
+            onClick={handleCopy}
+            disabled={busy || Boolean(user && !ready)}
             className="inline-flex h-10 items-center gap-2 rounded-md bg-accent px-4 text-[14px] font-semibold text-white hover:bg-accent-hover disabled:opacity-70"
           >
             {busy ? <Loader2 className="size-4 animate-spin" /> : <Pencil className="size-4" aria-hidden />}
@@ -180,6 +197,8 @@ export function ExamDetail({ exam }: { exam: CommunityExam }) {
       </div>
     </div>
   );
+
+  return <ExamsShell subtitle={exam.title}>{content}</ExamsShell>;
 }
 
 function escapeHtml(s: string) {

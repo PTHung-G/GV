@@ -191,10 +191,10 @@ export function ExportDialog({
         <header className="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-surface px-5 py-3.5">
           <div>
             <h2 id="export-title" className="text-[16px] font-semibold text-ink">
-              Xuất đề &amp; Bộ mã đề
+              Xem trước bản in
             </h2>
             <p className="mt-0.5 text-[12px] text-ink-3">
-              Xuất ngay PDF / Word (.docx) hoặc in phiếu trả lời trắc nghiệm chuẩn GDPT 2018.
+              Chọn bản in và tải xuống dưới dạng PDF hoặc Word.
             </p>
           </div>
 
@@ -207,7 +207,7 @@ export function ExportDialog({
                   className="inline-flex h-8 items-center gap-1.5 rounded-sm px-3 font-medium text-ink-3 transition-colors hover:text-ink"
                 >
                   <Layers className="size-3.5" />
-                  <span>Trộn mã đề &amp; Chốt chấm</span>
+                  <span>Tạo bộ mã đề</span>
                 </button>
                 <button
                   type="button"
@@ -215,7 +215,7 @@ export function ExportDialog({
                   className="inline-flex h-8 items-center gap-1.5 rounded-sm bg-surface px-3 font-semibold text-ink shadow-[var(--shadow-xs)]"
                 >
                   <Printer className="size-3.5 text-accent" />
-                  <span>Xuất nhanh PDF · Word · Phiếu OMR</span>
+                  <span>Xuất PDF, Word, OMR</span>
                 </button>
               </div>
             ) : null}

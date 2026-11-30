@@ -11,58 +11,41 @@ const PHRASES = [
 ];
 
 export function RotatingPhrase() {
-  const [phraseIndex, setPhraseIndex] = useState(0);
-  const [charCount, setCharCount] = useState(Array.from(PHRASES[0]).length);
-  const [phase, setPhase] = useState<'pausing' | 'deleting' | 'typing'>('pausing');
+  const [active, setActive] = useState(0);
 
   useEffect(() => {
-    if (
-      typeof window !== 'undefined' &&
-      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-    ) {
-      return;
-    }
-
-    const currentChars = Array.from(PHRASES[phraseIndex]!);
-    let timer: ReturnType<typeof setTimeout>;
-
-    if (phase === 'pausing') {
-      timer = setTimeout(() => {
-        setPhase('deleting');
-      }, 1800);
-    } else if (phase === 'deleting') {
-      if (charCount > 0) {
-        timer = setTimeout(() => {
-          setCharCount((c) => Math.max(0, c - 1));
-        }, 26);
+    const motion = window.matchMedia('(min-width: 768px) and (prefers-reduced-motion: no-preference)');
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const sync = () => {
+      clearInterval(timer);
+      if (motion.matches) {
+        timer = setInterval(() => setActive((index) => (index + 1) % PHRASES.length), 3200);
       } else {
-        timer = setTimeout(() => {
-          setPhraseIndex((i) => (i + 1) % PHRASES.length);
-          setPhase('typing');
-        }, 220);
+        setActive(0);
       }
-    } else {
-      if (charCount < currentChars.length) {
-        timer = setTimeout(() => {
-          setCharCount((c) => c + 1);
-        }, 48);
-      } else {
-        setPhase('pausing');
-      }
-    }
-
-    return () => clearTimeout(timer);
-  }, [charCount, phase, phraseIndex]);
-
-  const displayed = Array.from(PHRASES[phraseIndex]!).slice(0, charCount).join('');
+    };
+    sync();
+    motion.addEventListener('change', sync);
+    return () => {
+      clearInterval(timer);
+      motion.removeEventListener('change', sync);
+    };
+  }, []);
 
   return (
-    <span className="inline-flex items-baseline font-sans font-semibold tracking-[-0.02em] italic text-accent">
-      <span>{displayed}</span>
-      <span
-        aria-hidden
-        className="ml-0.5 inline-block h-[0.86em] w-[2.5px] translate-y-[0.06em] animate-pulse rounded-full bg-accent"
-      />
+    <span className="font-sans font-semibold tracking-[-0.02em] italic text-accent">
+      <span className="sr-only">{PHRASES[0]}.</span>
+      <span className="md:hidden" aria-hidden>{PHRASES[0]}.</span>
+      <span className="hidden align-baseline md:inline-grid" aria-hidden>
+        {PHRASES.map((phrase, index) => (
+          <span
+            key={phrase}
+            className={`col-start-1 row-start-1 motion-safe:transition-opacity motion-safe:duration-300 ${index === active ? 'opacity-100' : 'opacity-0'}`}
+          >
+            {phrase}.
+          </span>
+        ))}
+      </span>
     </span>
   );
 }

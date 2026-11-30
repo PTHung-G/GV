@@ -19,6 +19,7 @@ import {
   MoreHorizontal,
   Plus,
   Redo2,
+  RefreshCw,
   Settings2,
   Sigma,
   SplitSquareHorizontal,
@@ -153,6 +154,8 @@ export function EditorToolbar({
   onUploadImage,
   onOpenQuickBank,
   onAddQuestion,
+  onSwapQuestion,
+  canSwapQuestion,
   canvasMode = 'a4',
   onCanvasModeChange,
   autocompleteOn = true,
@@ -173,6 +176,8 @@ export function EditorToolbar({
   onUploadImage?: () => void;
   onOpenQuickBank?: () => void;
   onAddQuestion?: () => void;
+  onSwapQuestion?: () => void;
+  canSwapQuestion?: boolean;
   canvasMode?: 'a4' | 'focus';
   onCanvasModeChange?: (mode: 'a4' | 'focus') => void;
   autocompleteOn?: boolean;
@@ -255,6 +260,18 @@ export function EditorToolbar({
       aria-orientation="horizontal"
       className="no-print relative z-20 flex h-10 shrink-0 items-center gap-1 border-b border-line bg-surface px-2"
     >
+      {onSwapQuestion ? (
+        <button
+          type="button"
+          disabled={!canSwapQuestion}
+          title={canSwapQuestion ? 'Đổi câu đang chọn' : 'Bấm vào một câu hỏi trong đề để đổi'}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={onSwapQuestion}
+          className="inline-flex h-full shrink-0 items-center gap-1.5 rounded-md px-2 text-xs font-semibold text-accent hover:bg-accent-soft disabled:text-ink-4 disabled:hover:bg-transparent"
+        >
+          <RefreshCw className="size-3.5" aria-hidden /> Đổi câu
+        </button>
+      ) : null}
       <ScrollHint className="flex h-full min-w-0 flex-1 basis-0 flex-nowrap items-center overflow-hidden [&[data-scrollable=true]>div]:[mask-image:linear-gradient(to_right,black_90%,transparent_100%)]">
         <div className="scrollbar-none flex h-full min-w-0 flex-1 flex-nowrap items-center overflow-x-auto overflow-y-hidden [&::-webkit-scrollbar]:hidden">
           <div className="flex w-[max-content] shrink-0 flex-nowrap items-center gap-x-0.5">

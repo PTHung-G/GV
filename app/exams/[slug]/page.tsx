@@ -1,6 +1,5 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
-import { ExamsShell } from '@/components/exams/exams-shell';
 import { ExamDetail } from '@/components/exams/exam-detail';
 import { COMMUNITY_EXAMS } from '@/lib/community-exams';
 
@@ -20,9 +19,5 @@ export default async function ExamDetailPage({ params }: { params: Promise<{ slu
   const exam = COMMUNITY_EXAMS.find((e) => e.slug === slug);
   if (!exam) notFound();
 
-  return (
-    <ExamsShell subtitle={exam.title}>
-      <ExamDetail exam={exam} />
-    </ExamsShell>
-  );
+  return <ExamDetail exam={exam} />;
 }

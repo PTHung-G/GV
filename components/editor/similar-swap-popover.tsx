@@ -14,10 +14,10 @@ import {
   Shuffle,
   Sparkles,
   X,
-  Zap,
 } from 'lucide-react';
 import { basePath } from '@/lib/api-url';
 import { renderMathInHtml } from '@/lib/math';
+import { sanitizeExamHtml } from '@/lib/html-sanitize';
 import {
   cognitiveLabel,
   curatedTypeLabel,
@@ -260,14 +260,10 @@ export function SimilarSwapPopover({
 
   const activeCount = bankSource === 'public' ? candidates.length : privateCandidates.length;
 
-  const clampedTop =
-    typeof window === 'undefined'
-      ? target.top
-      : Math.max(56, Math.min(target.top, window.innerHeight - 480));
-  const clampedLeft =
-    typeof window === 'undefined'
-      ? target.left
-      : Math.max(12, Math.min(target.left, window.innerWidth - 468));
+  const originalHtml = useMemo(
+    () => renderMathInHtml(sanitizeExamHtml(target.html, { renderMath: false })),
+    [target.html],
+  );
 
   return (
     <div
@@ -275,8 +271,7 @@ export function SimilarSwapPopover({
       role="dialog"
       aria-label="Đổi câu tương tự tức thì"
       data-similar-swap-popover=""
-      style={{ top: clampedTop, left: clampedLeft }}
-      className="no-print fixed z-50 flex w-[min(452px,calc(100vw-24px))] flex-col overflow-hidden rounded-lg border border-line-strong bg-surface shadow-[var(--shadow-lg)]"
+      className="no-print fixed inset-x-3 bottom-3 z-50 flex max-h-[calc(100dvh-4rem)] flex-col overflow-hidden rounded-lg border border-line-strong bg-surface shadow-[var(--shadow-lg)] sm:inset-x-auto sm:top-16 sm:right-4 sm:bottom-auto sm:w-[min(452px,calc(100vw-32px))] sm:max-h-[calc(100dvh-5rem)]"
     >
       {/* Header */}
       <div className="flex items-start justify-between gap-2 border-b border-line bg-surface-2/60 px-3 py-2.5">
@@ -286,10 +281,7 @@ export function SimilarSwapPopover({
               <RefreshCw className="size-3.5 text-accent" aria-hidden />
               Đổi câu tương tự
             </span>
-            <span className="inline-flex items-center gap-0.5 rounded-full bg-ok-soft px-1.5 py-0.5 text-[10.5px] font-semibold text-ok">
-              <Zap className="size-2.5" aria-hidden />
-              Tức thì
-            </span>
+
           </div>
           <p className="mt-0.5 truncate text-[11px] text-ink-3">
             {target.label}
@@ -308,6 +300,11 @@ export function SimilarSwapPopover({
           <X className="size-3.5" />
         </button>
       </div>
+
+      <details open className="shrink-0 border-b border-line px-3 py-2">
+        <summary className="cursor-pointer text-xs font-semibold text-ink-2">Câu hiện tại</summary>
+        <div className="mt-1 max-h-[min(112px,18dvh)] overflow-auto text-xs leading-relaxed text-ink" dangerouslySetInnerHTML={{ __html: originalHtml }} />
+      </details>
 
       {/* Public / Private Bank Switcher */}
       <div className="border-b border-line bg-surface-2/40 px-3 py-1.5">
@@ -402,7 +399,7 @@ export function SimilarSwapPopover({
       </div>
 
       {/* Candidate List */}
-      <div className="max-h-[320px] min-h-[120px] overflow-y-auto p-2.5">
+      <div className="max-h-[460px] min-h-0 flex-1 overflow-y-auto p-2.5">
         {loading ? (
           <div className="flex items-center justify-center gap-2 py-10 text-[12.5px] text-ink-3">
             <Loader2 className="size-4 animate-spin text-accent" />
