@@ -5,6 +5,9 @@ import {
   AlignCenter,
   AlignLeft,
   AlignRight,
+  Maximize2,
+  Minus,
+  Plus,
   RotateCcw,
   RotateCw,
   SlidersHorizontal,
@@ -16,12 +19,23 @@ import { cn } from '@/lib/utils';
 
 type AlignMode = 'left' | 'center' | 'right';
 
+type PaddingState = {
+  padT: number;
+  padR: number;
+  padB: number;
+  padL: number;
+};
+
+function clampPad(val: number): number {
+  return Number.isFinite(val) ? Math.max(0, Math.min(80, Math.round(val))) : 0;
+}
+
 function readFigureState(fig: HTMLElement): {
   scale: number;
   rotate: number;
   align: AlignMode;
   hasSpec: boolean;
-} {
+} & PaddingState {
   const scaleRaw = Number(fig.getAttribute('data-fig-scale'));
   const rotateRaw = Number(fig.getAttribute('data-fig-rotate'));
   const alignRaw = fig.getAttribute('data-fig-align');
@@ -30,6 +44,10 @@ function readFigureState(fig: HTMLElement): {
     rotate: Number.isFinite(rotateRaw) ? ((Math.round(rotateRaw) % 360) + 360) % 360 : 0,
     align: alignRaw === 'left' || alignRaw === 'right' ? alignRaw : 'center',
     hasSpec: fig.hasAttribute('data-figure'),
+    padT: clampPad(Number(fig.getAttribute('data-fig-pad-t'))),
+    padR: clampPad(Number(fig.getAttribute('data-fig-pad-r'))),
+    padB: clampPad(Number(fig.getAttribute('data-fig-pad-b'))),
+    padL: clampPad(Number(fig.getAttribute('data-fig-pad-l'))),
   };
 }
 
@@ -77,18 +95,27 @@ function resolveBaseWidth(fig: HTMLElement, media: HTMLElement, pageZoom: number
 
 function applyFigureTransform(
   fig: HTMLElement,
-  next: { scale: number; rotate: number; align: AlignMode },
+  next: { scale: number; rotate: number; align: AlignMode } & PaddingState,
   pageZoom: number,
 ) {
   const scale = Math.max(25, Math.min(200, Math.round(next.scale)));
   const rotate = ((Math.round(next.rotate) % 360) + 360) % 360;
   const align = next.align;
+  const padT = clampPad(next.padT);
+  const padR = clampPad(next.padR);
+  const padB = clampPad(next.padB);
+  const padL = clampPad(next.padL);
 
   fig.setAttribute('data-fig-scale', String(scale));
   fig.setAttribute('data-fig-rotate', String(rotate));
   fig.setAttribute('data-fig-align', align);
+  fig.setAttribute('data-fig-pad-t', String(padT));
+  fig.setAttribute('data-fig-pad-r', String(padR));
+  fig.setAttribute('data-fig-pad-b', String(padB));
+  fig.setAttribute('data-fig-pad-l', String(padL));
 
   fig.style.textAlign = align;
+  fig.style.padding = `${padT}px ${padR}px ${padB}px ${padL}px`;
 
   const media = fig.querySelector<HTMLElement>('svg, img');
   if (media) {
@@ -128,12 +155,15 @@ export function FigureInspectorOverlay({
 }) {
   const overlayRef = useRef<HTMLDivElement>(null);
   const [box, setBox] = useState<{ top: number; left: number; width: number; height: number } | null>(null);
-  const [state, setState] = useState<{
-    scale: number;
-    rotate: number;
-    align: AlignMode;
-    hasSpec: boolean;
-  } | null>(null);
+  const [paddingOpen, setPaddingOpen] = useState(false);
+  const [state, setState] = useState<
+    ({
+      scale: number;
+      rotate: number;
+      align: AlignMode;
+      hasSpec: boolean;
+    } & PaddingState) | null
+  >(null);
 
   const measure = useCallback(() => {
     const sheet = sheetRef.current;
@@ -205,12 +235,18 @@ export function FigureInspectorOverlay({
 
   if (!selectedFigure || !box || !state) return null;
 
-  const updateTransform = (patch: Partial<{ scale: number; rotate: number; align: AlignMode }>) => {
+  const updateTransform = (
+    patch: Partial<{ scale: number; rotate: number; align: AlignMode } & PaddingState>,
+  ) => {
     onBeforeMutate();
     const next = {
       scale: patch.scale ?? state.scale,
       rotate: patch.rotate ?? state.rotate,
       align: patch.align ?? state.align,
+      padT: patch.padT ?? state.padT,
+      padR: patch.padR ?? state.padR,
+      padB: patch.padB ?? state.padB,
+      padL: patch.padL ?? state.padL,
     };
     applyFigureTransform(selectedFigure, next, zoom);
     setState((prev) => (prev ? { ...prev, ...next } : prev));
@@ -244,6 +280,10 @@ export function FigureInspectorOverlay({
           scale: nextScale,
           rotate: state.rotate,
           align: state.align,
+          padT: state.padT,
+          padR: state.padR,
+          padB: state.padB,
+          padL: state.padL,
         },
         zoom,
       );
@@ -384,6 +424,24 @@ export function FigureInspectorOverlay({
           );
         })}
 
+        <span className="mx-0.5 h-4 w-px bg-line" aria-hidden />
+
+        <button
+          type="button"
+          title="Chỉnh lề / padding trên dưới trái phải"
+          aria-label="Chỉnh padding hình"
+          onClick={() => setPaddingOpen((v) => !v)}
+          className={cn(
+            'inline-flex h-6 items-center gap-1 rounded-sm px-1.5 text-[11px] font-medium transition-colors',
+            paddingOpen || state.padT > 0 || state.padR > 0 || state.padB > 0 || state.padL > 0
+              ? 'bg-accent-soft text-accent'
+              : 'text-ink-2 hover:bg-surface-2 hover:text-ink',
+          )}
+        >
+          <Maximize2 className="size-3" />
+          <span>Lề</span>
+        </button>
+
         {state.hasSpec && onEditSpec ? (
           <>
             <span className="mx-0.5 h-4 w-px bg-line" aria-hidden />
@@ -410,6 +468,62 @@ export function FigureInspectorOverlay({
           <Trash2 className="size-3.5" />
         </button>
       </div>
+
+      {paddingOpen ? (
+        <div
+          onMouseDown={(e) => e.preventDefault()}
+          className="pointer-events-auto absolute -top-[146px] left-1/2 w-[236px] -translate-x-1/2 rounded-lg border border-line-strong bg-surface p-2.5 shadow-[var(--shadow-md)]"
+        >
+          <div className="mb-1.5 flex items-center justify-between">
+            <span className="text-[11px] font-semibold text-ink">Khoảng đệm (Padding px)</span>
+            <button
+              type="button"
+              onClick={() => updateTransform({ padT: 0, padR: 0, padB: 0, padL: 0 })}
+              className="text-[10.5px] font-medium text-accent hover:underline"
+            >
+              Đặt lại 0
+            </button>
+          </div>
+          <div className="grid grid-cols-2 gap-1.5">
+            {(
+              [
+                { key: 'padT', label: 'Trên', val: state.padT },
+                { key: 'padB', label: 'Dưới', val: state.padB },
+                { key: 'padL', label: 'Trái', val: state.padL },
+                { key: 'padR', label: 'Phải', val: state.padR },
+              ] as const
+            ).map((item) => (
+              <div
+                key={item.key}
+                className="flex items-center justify-between rounded border border-line bg-surface-2 px-1.5 py-1 text-[11px]"
+              >
+                <span className="font-medium text-ink-2">{item.label}</span>
+                <div className="flex items-center gap-0.5">
+                  <button
+                    type="button"
+                    aria-label={`Giảm padding ${item.label}`}
+                    onClick={() => updateTransform({ [item.key]: item.val - 4 })}
+                    className="grid size-5 place-items-center rounded text-ink-2 hover:bg-surface-3 hover:text-ink"
+                  >
+                    <Minus className="size-3" />
+                  </button>
+                  <span className="min-w-[24px] text-center font-mono text-[11px] font-semibold tabular-nums text-ink">
+                    {item.val}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={`Tăng padding ${item.label}`}
+                    onClick={() => updateTransform({ [item.key]: item.val + 4 })}
+                    className="grid size-5 place-items-center rounded text-ink-2 hover:bg-surface-3 hover:text-ink"
+                  >
+                    <Plus className="size-3" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
