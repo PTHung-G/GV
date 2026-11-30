@@ -27,7 +27,7 @@ type PaddingState = {
 };
 
 function clampPad(val: number): number {
-  return Number.isFinite(val) ? Math.max(0, Math.min(80, Math.round(val))) : 0;
+  return Number.isFinite(val) ? Math.max(-48, Math.min(80, Math.round(val))) : 0;
 }
 
 function readFigureState(fig: HTMLElement): {
@@ -115,7 +115,7 @@ function applyFigureTransform(
   fig.setAttribute('data-fig-pad-l', String(padL));
 
   fig.style.textAlign = align;
-  fig.style.padding = `${padT}px ${padR}px ${padB}px ${padL}px`;
+  fig.style.padding = '';
 
   const media = fig.querySelector<HTMLElement>('svg, img');
   if (media) {
@@ -130,7 +130,12 @@ function applyFigureTransform(
     // Add breathing room when rotated so the drawing never overlaps figcaption ("Hình 1")
     const rad = (rotate * Math.PI) / 180;
     const extraPad = rotate !== 0 ? Math.round(Math.abs(Math.sin(rad)) * 28) : 0;
-    media.style.margin = extraPad > 0 ? `${extraPad}px 0` : '';
+    const mT = padT + extraPad;
+    const mB = padB + extraPad;
+    media.style.margin =
+      mT !== 0 || padR !== 0 || mB !== 0 || padL !== 0
+        ? `${mT}px ${padR}px ${mB}px ${padL}px`
+        : '';
   }
 }
 
@@ -433,7 +438,7 @@ export function FigureInspectorOverlay({
           onClick={() => setPaddingOpen((v) => !v)}
           className={cn(
             'inline-flex h-6 items-center gap-1 rounded-sm px-1.5 text-[11px] font-medium transition-colors',
-            paddingOpen || state.padT > 0 || state.padR > 0 || state.padB > 0 || state.padL > 0
+            paddingOpen || state.padT !== 0 || state.padR !== 0 || state.padB !== 0 || state.padL !== 0
               ? 'bg-accent-soft text-accent'
               : 'text-ink-2 hover:bg-surface-2 hover:text-ink',
           )}
