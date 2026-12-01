@@ -46,6 +46,7 @@ export type ChatExamPlan = {
   /** Prompt handed to the generator when decision === 'proceed'. */
   templatePrompt: string;
   imagePrompt?: string;
+  extractSource?: boolean;
   /** Operations to run against the editor after generation. */
   operations: string[];
   /** Required when operations includes 'chat'. */
@@ -71,6 +72,7 @@ export type ChatExamResult = {
   summary: string;
   warnings: string[];
   requiresReview?: boolean;
+  canvasBase?: string;
 };
 
 export type ChatExamErrorBody = {

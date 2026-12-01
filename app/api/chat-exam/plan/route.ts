@@ -65,6 +65,7 @@ export async function POST(req: NextRequest) {
       ...(result.action ? { action: result.action } : {}),
       templatePrompt: result.templatePrompt,
       ...(result.imagePrompt ? { imagePrompt: result.imagePrompt } : {}),
+      ...(result.extractSource ? { extractSource: true } : {}),
       operations: result.operations,
       reply: result.reply,
       summary: result.summary,

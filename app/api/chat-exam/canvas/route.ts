@@ -1,5 +1,6 @@
 import { NextRequest } from 'next/server';
 import { examContentHash } from '@/lib/exam-revision';
+import { hasEditableCanvasContent } from '@/lib/canvas-content';
 import { requireUser } from '@/lib/server/auth';
 import { CANVAS_HTML_LIMIT, editExamCanvas } from '@/lib/server/canvas-edit';
 import { errorBody, newRequestId, type ChatExamRequest } from '@/lib/server/chat-exam-types';
@@ -23,6 +24,11 @@ export async function POST(req: NextRequest) {
       typeof body.prompt !== 'string' || !body.prompt.trim() || body.prompt.length > 24_000 ||
       typeof body.currentExam?.content !== 'string' || body.currentExam.content.length > CANVAS_HTML_LIMIT || body.currentExam.content.includes('\0')) {
       throw new HttpError(400, 'Thiếu thông tin lượt chat hoặc nội dung canvas không hợp lệ.', 'invalid_canvas_request');
+    }
+    if (!hasEditableCanvasContent(body.currentExam.content)) {
+      throw new HttpError(422,
+        'Đề đang mở còn trống. Để lấy nội dung từ tài liệu, hãy đính kèm tệp vào lượt chat và ghi rõ mục cần trích.',
+        'empty_canvas');
     }
     await assertSufficientCredits(user.id, 'chat-exam-patch', '/api/chat-exam/canvas');
     await claimConversationGeneration(user.id, body.conversationId, body.turnId);
@@ -68,6 +74,7 @@ export async function POST(req: NextRequest) {
       await patchConversationTurn(user.id, conversationId, turnId, {
         status: 'completed', tool: 'edit_canvas', text: result.reply, ...(payload ? { payload } : {}), issues,
       });
+      if (!draft) markAiUsageFailed();
       await finishAiUsage();
       sse.result({ success: true, reply: result.reply, payload, issues });
     } catch (error) {
@@ -76,6 +83,7 @@ export async function POST(req: NextRequest) {
       await patchConversationTurn(user.id, conversationId, turnId, {
         status: signal.aborted ? 'cancelled' : 'failed', tool: 'edit_canvas', text: message,
       }).catch(() => {});
+      await finishAiUsage();
       sse.error(errorBody(error instanceof HttpError ? error.status : 502, message, error instanceof HttpError ? error.code : 'canvas_edit_failed', requestId));
     } finally {
       clearInterval(watcher);

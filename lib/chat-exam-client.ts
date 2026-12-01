@@ -157,6 +157,7 @@ export function planExam(
   action?: 'replace' | 'append';
   templatePrompt: string;
   imagePrompt?: string;
+  extractSource?: boolean;
   reply: string;
   steps: string[];
   clarifications: unknown[];

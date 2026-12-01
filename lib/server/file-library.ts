@@ -412,7 +412,7 @@ export async function deleteUserLibraryFile(ownerId: string, fileId: string): Pr
 
 /**
  * Jenni-style RAG retrieval: finds the most relevant chunks across selected
- * user library files (or all user files if `fileIds` is empty) for a prompt.
+ * user-selected library files for a prompt.
  */
 export async function retrieveRelevantLibraryChunks(
   ownerId: string,
@@ -420,12 +420,11 @@ export async function retrieveRelevantLibraryChunks(
   queryText: string,
   maxChunks = 8,
 ): Promise<Array<{ fileId: string; title: string; chunkIndex: number; text: string; score: number }>> {
-  const cleanIds = fileIds.filter((id) => /^[0-9a-f-]{36}$/i.test(id));
+  const cleanIds = fileIds.filter((id) => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id));
+  if (!cleanIds.length) return [];
   const rows = await query<{ id: string; title: string; chunks: LibraryChunk[] }>(
-    cleanIds.length > 0
-      ? `select id, title, chunks from user_library_files where owner_id = $1 and id = any($2::uuid[])`
-      : `select id, title, chunks from user_library_files where owner_id = $1 order by created_at desc limit 12`,
-    cleanIds.length > 0 ? [ownerId, cleanIds] : [ownerId],
+    `select id, title, chunks from user_library_files where owner_id = $1 and id = any($2::uuid[])`,
+    [ownerId, cleanIds],
   );
   if (!rows.length) return [];
 

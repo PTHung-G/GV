@@ -32,6 +32,7 @@ import { formatAssistantMessageHtml } from '@/lib/chat-markdown';
 import { sanitizeExamHtml } from '@/lib/html-sanitize';
 import { reconcileStructure, type StructuredExam } from '@/lib/structured-exam';
 import { editCanvas, generateExam, patchExamQuestions, planExam, streamChatReply, verifyExam } from '@/lib/chat-exam-client';
+import { hasEditableCanvasContent } from '@/lib/canvas-content';
 import { examContentHash } from '@/lib/exam-revision';
 import type { AgentTool, AnswerKeyChatContext } from '@/lib/server/chat-exam-types';
 import { loadCustomPrompts, subscribeCustomPrompts } from '@/lib/custom-prompts';
@@ -564,6 +565,7 @@ export function AiPanel({
 
     try {
       const canvas = readCanvas?.() ?? { content: examContent ?? '' };
+      const hasEditableContent = hasEditableCanvasContent(canvas.content);
       await api(`/api/conversations/${session}/turns`, 'POST', { turnId: botId, prompt });
       started = true;
 
@@ -595,13 +597,16 @@ export function AiPanel({
       );
 
       const planSteps = Array.isArray(planned.steps) ? planned.steps : [];
-      const selectedTool: AgentTool =
+      const plannedTool: AgentTool =
         planned.tool ??
         (planned.taskKind === 'direct_reply'
           ? 'chat'
           : planned.taskKind === 'ui_action'
             ? 'generate_answer_key'
             : 'generate_exam');
+      const extractSource = planned.decision === 'proceed' && !hasEditableContent &&
+        (planned.extractSource || plannedTool === 'edit_canvas' || plannedTool === 'patch_questions');
+      const selectedTool = extractSource ? 'generate_exam' : plannedTool;
 
       patch((m) => ({
         ...m,
@@ -738,6 +743,22 @@ export function AiPanel({
           streaming: false,
           stage: undefined,
           status: undefined,
+        }));
+        return;
+      }
+
+      if (extractSource) {
+        patch(m => ({ ...m, stage: 'generating', status: 'Đang xác định mục trong tài liệu…' }));
+        const result = await generateExam({
+          ...turnContext, intent: 'extract_source', prompt,
+          currentExam: { title: examTitle, ...canvas },
+        }, {}, controller.signal);
+        serverCommitted = true;
+        controller.signal.throwIfAborted();
+        const html = result.exam?.content;
+        patch(m => ({
+          ...m, text: result.reply, streaming: false, stage: undefined, status: undefined,
+          ...(html && result.canvasBase ? { payload: { html, action: 'replace', canvasBase: result.canvasBase } } : {}),
         }));
         return;
       }
@@ -1306,6 +1327,7 @@ export function AiPanel({
                     m.payload &&
                     (() => {
                       const isCanvasDraft = Boolean(m.payload.canvasBase);
+                      const isSourceDraft = isCanvasDraft && m.tool === 'generate_exam';
                       const clearsCanvas = isCanvasDraft && !m.payload.html.trim();
                       const previewSourceHtml = m.payload.previewHtml || m.payload.html;
                       const rawDraftUnits = isCanvasDraft ? [] : extractDraftUnits(previewSourceHtml);
@@ -1322,7 +1344,9 @@ export function AiPanel({
                         <div className="mt-2.5 rounded-lg border border-line bg-surface-2 p-2.5" data-ai-draft-card="">
                           <div className="mb-2 flex items-center justify-between gap-2">
                             <span className="text-[11px] font-semibold tracking-wide text-ink-3 uppercase">
-                              {isCanvasDraft ? 'Xem trước canvas sau khi chỉnh' : diffOnly ? 'Xem trước phần thêm / sửa' : 'Xem trước nội dung AI vừa tạo'}
+                              {isSourceDraft ? 'Xem trước phần trích từ tài liệu'
+                                : isCanvasDraft ? 'Xem trước canvas sau khi chỉnh'
+                                : diffOnly ? 'Xem trước phần thêm / sửa' : 'Xem trước nội dung AI vừa tạo'}
                               {draftUnits.length > 0 ? ` (${draftUnits.length} câu)` : ''}
                             </span>
                             <button
@@ -1411,6 +1435,7 @@ export function AiPanel({
                               {m.applied
                                 ? '✓ Đã áp dụng'
                                 : clearsCanvas ? 'Xóa nội dung đề'
+                                  : isSourceDraft ? 'Đưa vào đề'
                                   : isCanvasDraft ? 'Áp dụng chỉnh sửa'
                                 : m.payload.action === 'replace'
                                   ? 'Thay vào đề'

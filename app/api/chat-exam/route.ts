@@ -34,6 +34,9 @@ import { getAgentSkill, getVisualSkillPrompt } from '@/lib/server/agent-skills';
 import { buildLibraryContextNotes } from '@/lib/server/file-library';
 import { reviewGeneratedExam } from '@/lib/server/exam-generation-review';
 import { NumberedAppendFormatError, numberedAppendTarget, prepareNumberedAppend } from '@/lib/server/exam-question-intent';
+import { hasEditableCanvasContent } from '@/lib/canvas-content';
+import { examContentHash } from '@/lib/exam-revision';
+import { extractLibrarySection, isSourceExtractionRequest, SOURCE_EXTRACTION_PLAN_PREFIX } from '@/lib/server/source-extraction';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -111,6 +114,35 @@ export async function POST(req: NextRequest) {
 
   let history: Array<{ role: 'user' | 'assistant'; content: string }> = [];
   try {
+    const original = body?.currentExam?.content ?? '';
+    const prompt = typeof body?.prompt === 'string' ? body.prompt : '';
+    const extractionPlanned = typeof body?.templatePrompt === 'string' && body.templatePrompt.startsWith(SOURCE_EXTRACTION_PLAN_PREFIX);
+    if (body?.intent === 'extract_source' || extractionPlanned ||
+      (body?.turnId && isSourceExtractionRequest(prompt) && !hasEditableCanvasContent(original))) {
+      if (!body.conversationId || !body.turnId || !prompt.trim() || prompt.length > 24_000 || typeof original !== 'string') {
+        throw new HttpError(400, 'Thiếu thông tin lượt chat hoặc yêu cầu trích chưa hợp lệ.', 'invalid_source_extraction');
+      }
+      if (hasEditableCanvasContent(original)) {
+        throw new HttpError(409, 'Đề đang mở đã có nội dung. Hãy mở một đề mới để xem bản trích riêng.', 'canvas_not_empty');
+      }
+      const extracted = await extractLibrarySection(user.id, body.libraryFileIds, prompt);
+      if (!extracted.html && body.intent !== 'extract_source') {
+        throw new HttpError(422, extracted.reply, 'source_needs_clarification');
+      }
+      req.signal.throwIfAborted();
+      await claimConversationGeneration(user.id, body.conversationId, body.turnId);
+      const payload = extracted.html
+        ? { html: extracted.html, action: 'replace' as const, canvasBase: examContentHash(original) }
+        : undefined;
+      await patchConversationTurn(user.id, body.conversationId, body.turnId, {
+        status: 'completed', text: extracted.reply, tool: 'generate_exam', ...(payload ? { payload } : {}),
+      });
+      return Response.json({
+        success: true, action: 'replace', reply: extracted.reply, summary: '', warnings: [],
+        requiresReview: true,
+        ...(payload ? { exam: { content: payload.html }, canvasBase: payload.canvasBase } : {}),
+      } satisfies ChatExamResult);
+    }
     await assertSufficientCredits(user.id, 'chat-exam', '/api/chat-exam');
     if (body.conversationId) {
       if (!body.turnId) return new Response(JSON.stringify({ error: 'Thiếu mã lượt chat.', code: 'invalid_turn' }), { status: 400, headers: { 'content-type': 'application/json' } });
