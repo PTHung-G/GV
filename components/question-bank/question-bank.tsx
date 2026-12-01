@@ -565,7 +565,7 @@ export function QuestionBank() {
               )}
               {tab === "questions" ? (
                 <div className="grid items-start gap-4 md:grid-cols-[240px_minmax(0,1fr)]">
-                  <aside className="rounded-xl border border-line bg-surface p-3 md:sticky md:top-4">
+                  <aside className="rounded-md border border-line bg-surface p-3 md:sticky md:top-4">
                     <div className="flex items-center justify-between px-3 pb-3 pt-1">
                       <h2 className="text-xs font-semibold uppercase tracking-wide text-ink-4">
                         Chủ đề
@@ -592,7 +592,7 @@ export function QuestionBank() {
                     </p>
                   </aside>
                   <section className="min-w-0">
-                    <div className="mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-line bg-surface p-2.5">
+                    <div className="mb-3 flex flex-wrap items-center gap-2 rounded-md border border-line bg-surface p-2.5">
                       <label className="flex min-w-[200px] flex-1 items-center gap-2 rounded-lg border border-line bg-surface-2/60 px-3 py-1.5 focus-within:border-accent">
                         <Search className="size-4 text-ink-4" />
                         <input
@@ -861,7 +861,7 @@ export function QuestionBank() {
                         key={item.id}
                         type="button"
                         onClick={() => setSourceId(item.id)}
-                        className={`w-full rounded-xl border p-3.5 text-left transition-colors ${item.id === sourceId ? "border-accent bg-accent-soft/60" : "border-line bg-surface hover:border-line-strong"}`}
+                        className={`w-full rounded-md border p-3.5 text-left transition-colors ${item.id === sourceId ? "border-accent bg-accent-soft/60" : "border-line bg-surface hover:border-line-strong"}`}
                       >
                         <span className="line-clamp-2 block text-[13.5px] font-semibold text-ink">
                           {item.title}
@@ -876,7 +876,7 @@ export function QuestionBank() {
                       </button>
                     ))}
                     {!bank.sources.length && (
-                      <p className="rounded-xl border border-line bg-surface p-5 text-sm text-ink-3">
+                      <p className="rounded-md border border-line bg-surface p-5 text-sm text-ink-3">
                         Chưa có nguồn. Dùng “Chốt và lưu câu hỏi” trong trình
                         soạn đề.
                       </p>
@@ -885,7 +885,7 @@ export function QuestionBank() {
                   <section className="min-w-0">
                     {source ? (
                       <>
-                        <div className="mb-4 rounded-xl border border-line bg-surface p-4 sm:p-5">
+                        <div className="mb-4 rounded-md border border-line bg-surface p-4 sm:p-5">
                           <div className="flex flex-wrap items-start justify-between gap-3">
                             <div className="min-w-0 flex-1">
                               <h2 className="text-[17px] font-semibold text-ink">

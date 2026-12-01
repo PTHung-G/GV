@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useMemo, useState } from 'react';
-import { ChevronDown, Copy, LayoutGrid, List, Search } from 'lucide-react';
+import { Copy, LayoutGrid, List, Search } from 'lucide-react';
 import type { CommunityExam } from '@/lib/community-exams';
 import { GRADES, SUBJECTS, subjectLabel } from '@/lib/site';
 import { cn } from '@/lib/utils';
@@ -49,47 +49,16 @@ function SubjectPill({
 }
 
 function GradeFilter({ value, onChange }: { value: number | null; onChange: (v: number | null) => void }) {
-  const [open, setOpen] = useState(false);
   return (
-    <div className="relative">
-      <button
-        type="button"
-        role="combobox"
-        aria-expanded={open}
-        aria-label="Lọc theo lớp"
-        onClick={() => setOpen((v) => !v)}
-        className="flex h-11 w-[156px] items-center justify-between gap-2 rounded-md border border-line-strong bg-surface px-3 text-[15px] font-medium text-ink shadow-xs transition-colors hover:bg-surface-2"
-      >
-        {value ? `Lớp ${value}` : 'Mọi lớp'}
-        <ChevronDown className={cn('size-4 opacity-50 transition-transform', open && 'rotate-180')} />
-      </button>
-      {open && (
-        <>
-          <div className="fixed inset-0 z-30" onClick={() => setOpen(false)} aria-hidden="true" />
-          <div className="absolute right-0 z-40 mt-1.5 max-h-[320px] w-[156px] overflow-y-auto rounded-md border border-line bg-surface p-1.5 shadow-[var(--shadow-md)]">
-            {[{ v: null as number | null, label: 'Mọi lớp' }, ...GRADES.map((g) => ({ v: g, label: `Lớp ${g}` }))].map(
-              (opt) => (
-                <button
-                  key={String(opt.v)}
-                  type="button"
-                  onClick={() => {
-                    onChange(opt.v);
-                    setOpen(false);
-                  }}
-                  className={cn(
-                    'flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-[14px] hover:bg-surface-3',
-                    opt.v === value ? 'font-semibold text-ink' : 'text-ink-2',
-                  )}
-                >
-                  {opt.label}
-                  {opt.v === value && <span className="text-accent">✓</span>}
-                </button>
-              ),
-            )}
-          </div>
-        </>
-      )}
-    </div>
+    <select
+      aria-label="Lọc theo lớp"
+      className="h-11 w-[156px] shrink-0 border-line-strong px-3 text-[15px] font-medium shadow-xs"
+      value={value ?? ''}
+      onChange={event => onChange(event.target.value ? Number(event.target.value) : null)}
+    >
+      <option value="">Mọi lớp</option>
+      {GRADES.map(grade => <option key={grade} value={grade}>Lớp {grade}</option>)}
+    </select>
   );
 }
 

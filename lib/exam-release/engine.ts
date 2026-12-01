@@ -127,6 +127,24 @@ function text(n: Node): string {
     ? (n as Text).value
     : children(n).map(text).join("");
 }
+function instructionText(node: Node): string {
+  if (node.nodeName === "#text") return (node as Text).value;
+  if (!("tagName" in node)) return "";
+  if (node.tagName === "br") return "\n";
+  if (["p", "b", "strong", "i", "em", "span", "u"].includes(node.tagName))
+    return children(node).map(instructionText).join("");
+  return "\uFFFD";
+}
+function isStandardInstruction(node: Node): boolean {
+  if (!("tagName" in node) || node.tagName !== "p") return false;
+  const lines = instructionText(node).trim().split(/\n+/);
+  return lines.every(line => {
+    const value = line.trim().replace(/\s+/g, " ");
+    return /^Môn(?: thi)?: [\p{L}\d .–-]+$/iu.test(value) ||
+      /^Thời gian(?: làm bài)?: \d+\s*phút(?: \(không kể thời gian phát đề\))?\.?$/iu.test(value) ||
+      /^Chọn (?:một|1) đáp án đúng cho mỗi câu\.?(?: Mỗi câu \d+(?:[.,]\d+)? điểm\.?)?$/iu.test(value);
+  });
+}
 function texts(n: Node): Text[] {
   return n.nodeName === "#text" ? [n as Text] : children(n).flatMap(texts);
 }
@@ -639,7 +657,8 @@ export function buildReleaseVariants(input: ReleaseInput, paperOnly = false): Re
             firstSection.sourceCodeLocation!.startOffset &&
           "tagName" in n &&
           n.tagName === "p" &&
-          text(n).trim(),
+          text(n).trim() &&
+          !isStandardInstruction(n),
       )
     )
       fail(
@@ -675,7 +694,7 @@ export function buildReleaseVariants(input: ReleaseInput, paperOnly = false): Re
           ("tagName" in node && ["figure", "table", "blockquote"].includes(node.tagName))
         )) {
           fail(`Có ngữ liệu trước ${questionLabel(first)}. Hãy chọn nhóm câu dùng chung hoặc giữ thứ tự phần đó.`);
-        } else if (!input.globalInstructionsReviewed)
+        } else if (!input.globalInstructionsReviewed && !before.every(isStandardInstruction))
           fail(
             "Có đoạn văn trước câu đầu: hãy xác nhận đây chỉ là hướng dẫn chung, tạo nhóm ngữ cảnh hoặc tắt trộn câu.",
           );

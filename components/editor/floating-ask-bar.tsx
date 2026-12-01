@@ -100,7 +100,7 @@ export function FloatingAskBar({
           data-slash-menu=""
           role="listbox"
           aria-label="Lệnh mẫu AI"
-          className="pointer-events-auto mb-2 w-full overflow-hidden rounded-lg border border-line bg-surface p-1.5 shadow-[var(--shadow-lg)]"
+          className="sdt-dropdown-panel pointer-events-auto mb-2 w-full overflow-hidden"
         >
           <p className="flex items-center gap-1.5 px-2.5 py-1 text-[10.5px] font-semibold tracking-wider text-ink-4 uppercase">
             <Command className="size-3" aria-hidden /> Lệnh tắt soạn đề

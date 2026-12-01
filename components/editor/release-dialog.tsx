@@ -7,7 +7,6 @@ import {
   ChevronRight,
   ExternalLink,
   FileDown,
-  Layers,
   Loader2,
   Printer,
   Shuffle,
@@ -44,12 +43,8 @@ type Summary = {
   variantCount?: number;
 };
 
-const CODE_PRESETS = [
-  { label: '2 mã', value: '101, 102' },
-  { label: '4 mã', value: '101, 102, 103, 104' },
-  { label: '6 mã', value: '101, 102, 103, 104, 105, 106' },
-  { label: '1 mã gốc', value: '101' },
-] as const;
+const CODE_COUNTS = Array.from({ length: 12 }, (_, index) => index + 1);
+const PAGE_BREAK = '<div class="page-break" data-page-break></div>';
 const RECIPE_LABELS: Record<RecipeId, string> = {
   'square-root': 'Căn bậc hai số học',
   'linear-equation': 'Phương trình bậc nhất',
@@ -57,9 +52,14 @@ const RECIPE_LABELS: Record<RecipeId, string> = {
 };
 
 function studentVariantHtml(code: string, content: string) {
+  content = splitEmbeddedAnswerKey(content).cleanExamHtml;
   const hasCode = new RegExp(`Mã\\s*đề\\s*:?\\s*(?:<[^>]+>\\s*)*${code}(?![A-Za-z0-9_-])`, 'iu');
   return hasCode.test(content) ? content
     : `<p style="text-align:right"><b>Mã đề ${escapeHtml(code)}</b></p>${content}`;
+}
+
+function answerVariantHtml(code: string, content: string) {
+  return `<p style="text-align:right;font-size:11pt;margin-bottom:6px"><b>Mã đề ${escapeHtml(code)} · Bản chấm giáo viên</b></p>${content}`;
 }
 
 export function ReleaseDialog({
@@ -80,6 +80,9 @@ export function ReleaseDialog({
   const [shuffleQuestions, setShuffleQuestions] = useState(true);
   const [shuffleOptions, setShuffleOptions] = useState(true);
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [gradingOpen, setGradingOpen] = useState(false);
+  const [keepSingleOriginal, setKeepSingleOriginal] = useState(true);
+  const [answersChangedOrder, setAnswersChangedOrder] = useState(false);
   const [groups, setGroups] = useState<number[][]>([]);
   const [groupStart, setGroupStart] = useState<number | null>(null);
   const [groupEnd, setGroupEnd] = useState<number | null>(null);
@@ -121,6 +124,7 @@ export function ReleaseDialog({
   >([]);
 
   const frame = useRef<HTMLIFrameElement>(null);
+  const previewPanel = useRef<HTMLDivElement>(null);
   const modal = useRef<HTMLElement>(null);
   const idempotency = useRef(crypto.randomUUID());
   const generation = useRef(0);
@@ -172,10 +176,14 @@ export function ReleaseDialog({
   );
   const source = useMemo(() => describeReleaseSource(snapshot.content), [snapshot.content]);
   const parsedCodes = codes.split(/[,;\s]+/).filter(Boolean);
-  const replacementCodeCount = Math.max(0, parsedCodes.length - (keepFirstOriginal ? 1 : 0));
+  const singleOriginal = parsedCodes.length === 1 && keepSingleOriginal;
+  const validCodes = parsedCodes.length >= 1 && parsedCodes.length <= CODE_COUNTS.length &&
+    parsedCodes.every(code => RELEASE_CODE_RE.test(code)) && new Set(parsedCodes).size === parsedCodes.length;
+  const replacementCodeCount = singleOriginal ? 0 : Math.max(0, parsedCodes.length - (keepFirstOriginal ? 1 : 0));
   const replacementQuestions = source.questions.filter(q =>
     q.canReplace && !groups.some(group => group.includes(q.no)) && !recipes.some(recipe => recipe.questionNo === q.no));
   const replacementSelections: ReleaseSuggestionRequest['selections'] = replacementQuestions.flatMap(q => {
+    if (singleOriginal) return [];
     const mode = replacementModes[q.no] ?? (bankAll ? 'bank' : 'original');
     return mode === 'original' ? [] : [{ questionNo: q.no, mode }];
   });
@@ -216,7 +224,23 @@ export function ReleaseDialog({
     setReviewed(false);
     setError('');
     setReady(false);
+    setAnswersChangedOrder(false);
     idempotency.current = crypto.randomUUID();
+  };
+
+  const invalidateAnswers = () => {
+    if (previewInput) invalidate();
+    else setError('');
+  };
+
+  const changeCodeCount = (count: number) => {
+    const next = [...new Set(parsedCodes.filter(code => RELEASE_CODE_RE.test(code)))].slice(0, count);
+    for (let number = 101; next.length < count; number++) {
+      const code = String(number);
+      if (!next.includes(code)) next.push(code);
+    }
+    setCodes(next.join(', '));
+    invalidate();
   };
 
   const prepareReplacements = async () => {
@@ -324,7 +348,7 @@ export function ReleaseDialog({
       }
       setEditedQuestions(qs);
       onSaveAnswerKey?.(qs);
-      invalidate();
+      invalidateAnswers();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Không gọi được AI tạo đáp án.');
     } finally {
@@ -336,11 +360,6 @@ export function ReleaseDialog({
     if (!snapshot.sourceExamId) {
       throw new Error('Hãy lưu đề vào tài khoản trước khi chốt bộ in.');
     }
-    const shouldTransform =
-      parsedCodes.length === 1 && !shuffleQuestions && !shuffleOptions
-        ? false
-        : shuffleQuestions || shuffleOptions;
-
     return {
       sourceExamId: snapshot.sourceExamId,
       title: snapshot.title,
@@ -350,32 +369,30 @@ export function ReleaseDialog({
       reviewed: true,
       codes: parsedCodes,
       seed,
-      shuffleQuestions: shouldTransform ? shuffleQuestions : false,
+      shuffleQuestions: !singleOriginal && shuffleQuestions,
       globalInstructionsReviewed: generalInstructions,
-      sections: source.sections.map(({ section }) => rulesFor(section)),
+      sections: singleOriginal ? [] : source.sections.map(({ section }) => rulesFor(section)),
       keepFirstOriginal,
       reducePositionOverlap,
       balanceChoices,
-      shuffleOptions: shouldTransform ? shuffleOptions : false,
-      groups: groups.map(questionNos => ({ questionNos })),
-      pinnedQuestionNos: pinned,
-      pinnedOptionNos: pinnedOptions,
-      recipes,
+      shuffleOptions: !singleOriginal && shuffleOptions,
+      groups: singleOriginal ? [] : groups.map(questionNos => ({ questionNos })),
+      pinnedQuestionNos: singleOriginal ? [] : pinned,
+      pinnedOptionNos: singleOriginal ? [] : pinnedOptions,
+      recipes: singleOriginal ? [] : recipes,
       ...(chosenReplacements.length ? { replacements: chosenReplacements } : {}),
-      ...(classId ? { classId } : {}),
     };
   };
 
-  const generate = async (overrideSeed?: string, forcePaperOnly = false) => {
+  const generate = async ({ withAnswers = false, newSeed }: { withAnswers?: boolean; newSeed?: string } = {}) => {
     const request = ++generation.current;
     setBusy('preview');
     setError('');
     setReviewed(false);
-    setReady(false);
     try {
-      const paperOnly = forcePaperOnly || !hasUsableKey;
+      const paperOnly = !withAnswers;
       const base = buildInput(paperOnly);
-      const input = overrideSeed ? { ...base, seed: overrideSeed } : base;
+      const input = newSeed ? { ...base, seed: newSeed } : base;
       const r = await fetch(basePath('/api/exam-releases/preview'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -384,15 +401,25 @@ export function ReleaseDialog({
       const d = (await r.json()) as ReleaseBuild<true> & { error?: string };
       if (request !== generation.current) return;
       if (!r.ok) throw new Error(d.error || 'Không tạo được bản xem trước các mã đề.');
+      if (newSeed) setSeed(newSeed);
+      idempotency.current = crypto.randomUUID();
+      setAnswersChangedOrder(withAnswers && !!preview &&
+        (answersChangedOrder || d.variants.some((item, index) => item.examHtml !== preview.variants[index]?.examHtml)));
       setPreview(d);
       setPreviewInput(paperOnly ? null : input);
       setShowReplacementReview(false);
       setPreviewView('paper');
       setSelectedCode(d.variants[0]?.code ?? '');
       setCompareQuestion(null);
+      if (!withAnswers) requestAnimationFrame(() => previewPanel.current?.focus());
     } catch (e) {
-      if (request === generation.current)
-        setError(e instanceof Error ? e.message : 'Không xem trước được các mã đề.');
+      if (request === generation.current) {
+        const message = e instanceof Error ? e.message : 'Không xem trước được các mã đề.';
+        if (/ngữ liệu|ngữ cảnh|hướng dẫn chung|hãy bật trộn|tham chiếu số|giữ thứ tự phương án|thiết lập từng phần/i.test(message)) {
+          setAdvancedOpen(true);
+        }
+        setError(message);
+      }
     } finally {
       setBusy('');
     }
@@ -407,7 +434,7 @@ export function ReleaseDialog({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          input: previewInput,
+          input: { ...previewInput, ...(classId ? { classId } : {}) },
           idempotencyKey: idempotency.current,
         }),
       });
@@ -437,7 +464,7 @@ export function ReleaseDialog({
     if (variant && previewView === 'key') {
       return exportPrintHtml(
         `${snapshot.title} — Đáp án & Barem Mã ${variant.code}`,
-        `<p style="text-align:right;font-size:11pt;margin-bottom:6px"><b>Mã đề ${escapeHtml(variant.code)} · Bản chấm giáo viên</b></p>${variantKeyHtml}`,
+        answerVariantHtml(variant.code, variantKeyHtml),
       );
     }
     if (variant) {
@@ -449,11 +476,52 @@ export function ReleaseDialog({
     return exportPrintHtml(snapshot.title, cleanStudentContent);
   }, [variant, previewView, variantKeyHtml, snapshot.title, cleanStudentContent]);
 
-  const canGenerate = !busy && Boolean(snapshot.sourceExamId && snapshot.content.trim()) &&
+  const canGenerate = !busy && !pdfBusy && validCodes && Boolean(snapshot.sourceExamId && snapshot.content.trim()) &&
     (!replacementSelections.length || (reviewRows !== null && pendingReplacements === 0));
   const canPrepare = !busy && Boolean(snapshot.sourceExamId) && replacementSelections.length > 0 &&
-    replacementCodeCount > 0 && parsedCodes.length <= 12 && parsedCodes.every(code => RELEASE_CODE_RE.test(code)) &&
-    new Set(parsedCodes).size === parsedCodes.length && numericVariantCount <= MAX_NUMERIC_VARIANTS;
+    replacementCodeCount > 0 && validCodes && numericVariantCount <= MAX_NUMERIC_VARIANTS;
+  const configBusy = pdfBusy || (!!busy && busy !== 'replacements');
+  const sectionSettings = source.sections.map(({ section }) => rulesFor(section));
+  const questionShuffle = sectionSettings.length ? sectionSettings.some(rule => rule.questions) : shuffleQuestions;
+  const optionShuffle = sectionSettings.length ? sectionSettings.some(rule => rule.choices || rule.statements) : shuffleOptions;
+  const shuffleSummary = [
+    questionShuffle ? 'Trộn câu' : null,
+    optionShuffle ? 'đảo phương án' : null,
+    replacementSelections.length || recipes.length ? 'thay câu' : null,
+  ].filter(Boolean).join(', ');
+  const needsGrouping = /ngữ liệu trước|tạo nhóm ngữ cảnh/i.test(error);
+  const previewWarnings = preview?.warnings.filter(warning => warning !== 'Bản xem trước đề học sinh chưa kèm barem.') ?? [];
+
+  const downloadBundlePdf = async (kind: 'exam' | 'key') => {
+    if (!preview || (kind === 'key' && !previewInput)) return;
+    setPdfBusy(true);
+    setError('');
+    try {
+      const title = `${snapshot.title} — ${kind === 'key' ? 'Đáp án bộ mã đề' : 'Bộ mã đề'}`;
+      const content = preview.variants.map(({ code, examHtml, answerKey }) => kind === 'exam'
+        ? studentVariantHtml(code, examHtml)
+        : answerVariantHtml(code, renderAnswerKeyHtml(answerKey, document))).join(PAGE_BREAK);
+      await downloadPdf({ title, html: exportPrintHtml(title, content) });
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'Không tạo được tệp PDF.');
+    } finally {
+      setPdfBusy(false);
+    }
+  };
+
+  const downloadBundleWord = async () => {
+    if (!preview) return;
+    setBusy('docx');
+    setError('');
+    try {
+      const content = preview.variants.map(v => studentVariantHtml(v.code, v.examHtml)).join(PAGE_BREAK);
+      await downloadDocx({ title: snapshot.title, filename: safeDocxFilename(`${snapshot.title} - Bo ma de`), html: content });
+    } catch {
+      setError('Không tạo được tệp Word của bộ mã.');
+    } finally {
+      setBusy('');
+    }
+  };
 
   return (
     <div
@@ -472,71 +540,19 @@ export function ReleaseDialog({
         aria-labelledby="release-title"
         className="flex h-[90dvh] w-full max-w-6xl flex-col overflow-hidden rounded-lg border border-line bg-surface shadow-[var(--shadow-lg)]"
       >
-        {/* Top Studio Header + Clear 2-Mode Switcher */}
-        <header className="shrink-0 border-b border-line bg-surface px-5 py-3">
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0">
-              <h2 id="release-title" className="text-[16px] font-semibold text-ink">
-                Xuất đề &amp; Bộ mã đề
-              </h2>
-              <p className="mt-0.5 text-[12px] text-ink-3">
-                Trộn nhiều mã đề độc lập kèm phiếu OMR chấm tự động, hoặc xuất nhanh PDF / Word (.docx).
-              </p>
-            </div>
-
-            <div className="flex shrink-0 items-center gap-2">
-              {!published ? (
-                <div className="hidden rounded-md bg-surface-2 p-0.5 text-[12.5px] lg:flex">
-                  <button
-                    type="button"
-                    aria-pressed="true"
-                    className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-sm bg-surface px-3 font-semibold text-ink shadow-[var(--shadow-xs)]"
-                  >
-                    <Layers className="size-3.5 text-accent" />
-                    <span>Trộn mã đề &amp; Chốt chấm</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onQuickPrint}
-                    className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-sm px-3 font-medium text-ink-3 transition-colors hover:text-ink"
-                  >
-                    <Printer className="size-3.5" />
-                    <span>Xuất nhanh PDF · Word · Phiếu OMR</span>
-                  </button>
-                </div>
-              ) : null}
-
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label="Đóng bộ mã đề"
-                className="grid size-8 shrink-0 place-items-center rounded-md text-ink-3 hover:bg-surface-3 hover:text-ink"
-              >
-                <X className="size-4" />
+        <header className="flex shrink-0 items-center justify-between gap-3 border-b border-line bg-surface px-4 py-3 sm:px-5">
+          <h2 id="release-title" className="text-[16px] font-semibold text-ink">Tạo bộ mã đề</h2>
+          <div className="flex shrink-0 items-center gap-2">
+            {!published ? (
+              <button type="button" onClick={onQuickPrint} className="inline-flex h-8 items-center gap-1.5 rounded-md px-2 text-[12.5px] font-medium text-ink-2 hover:bg-surface-2">
+                <Printer className="size-3.5" aria-hidden /> Xuất đề gốc
               </button>
-            </div>
+            ) : null}
+            <button type="button" onClick={onClose} aria-label="Đóng bộ mã đề"
+              className="grid size-8 shrink-0 place-items-center rounded-md text-ink-3 hover:bg-surface-3 hover:text-ink">
+              <X className="size-4" />
+            </button>
           </div>
-
-          {!published ? (
-            <div className="mt-2.5 inline-flex max-w-full overflow-x-auto rounded-md bg-surface-2 p-0.5 text-[12px] lg:hidden">
-              <button
-                type="button"
-                aria-pressed="true"
-                className="inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-sm bg-surface px-2.5 font-semibold text-ink shadow-[var(--shadow-xs)]"
-              >
-                <Layers className="size-3.5 text-accent" />
-                <span>Trộn mã đề &amp; Chốt chấm</span>
-              </button>
-              <button
-                type="button"
-                onClick={onQuickPrint}
-                className="inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-sm px-2.5 font-medium text-ink-3 transition-colors hover:text-ink"
-              >
-                <Printer className="size-3.5" />
-                <span>Xuất nhanh PDF · Word · Phiếu OMR</span>
-              </button>
-            </div>
-          ) : null}
         </header>
 
         {/* Main Workspace Body */}
@@ -605,461 +621,435 @@ export function ReleaseDialog({
             </div>
           ) : (
             <div className="flex flex-col gap-4 lg:grid lg:min-h-0 lg:flex-1 lg:grid-cols-[356px_minmax(0,1fr)]">
-              {/* LEFT CONFIGURATION RAIL (Full natural flow on narrow screens; independent scroll + pinned CTA on lg+) */}
-              <div className="flex flex-col gap-2.5 text-[13px] lg:min-h-0">
-                <div className="flex flex-col gap-3 lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:[scrollbar-width:none] lg:[&::-webkit-scrollbar]:hidden">
-                {/* Answer Key & Rubric Status: 1-line compact strip when synced; action card only when missing/stale/unverified */}
-                {status === 'current' && keyQuestions.length > 0 ? (
-                  <div className="flex items-center justify-between gap-2 rounded-md border border-line bg-surface-2 px-3 py-2 text-[12px]">
-                    <span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-ink">
-                      <CheckCircle2 className="size-3.5 shrink-0 text-ok" />
-                      <span className="truncate">
-                        Đáp án đã khớp · <strong>{keyQuestions.length} câu · {totalKeyPoints}đ</strong>
-                      </span>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setRubricOpen(true)}
-                      className="shrink-0 text-[12px] font-medium text-accent hover:underline"
-                    >
-                      Sửa
+              <div className="space-y-3 text-[13px] lg:min-h-0 lg:overflow-y-auto">
+                <div className="rounded-md border border-line bg-surface p-4">
+                  <div className="flex items-center justify-between gap-3">
+                    <label htmlFor="release-code-count" className="font-semibold text-ink">Số mã đề</label>
+                    <select id="release-code-count" disabled={configBusy}
+                      value={validCodes ? parsedCodes.length : ''} onChange={event => {
+                        const count = Number(event.target.value);
+                        if (count) changeCodeCount(count);
+                      }}
+                      className="h-9 rounded-md border border-line-strong bg-surface px-2.5 font-medium text-ink">
+                      {!validCodes ? <option value="">Chọn số mã</option> : null}
+                      {CODE_COUNTS.map(count => <option key={count} value={count}>{count} mã</option>)}
+                    </select>
+                  </div>
+                  {validCodes ? <p className="mt-2 break-words text-[12px] text-ink-3">{parsedCodes.join(' · ')}</p> : null}
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
+                    <p className="text-[12px] text-ink-2 first-letter:uppercase">{singleOriginal ? 'Giữ nguyên đề gốc' : shuffleSummary || 'Giữ nguyên thứ tự'}</p>
+                    <button type="button" aria-expanded={advancedOpen} aria-controls="release-shuffle-settings"
+                      onClick={() => setAdvancedOpen(open => !open)}
+                      className="inline-flex items-center gap-1.5 rounded px-1 py-1 text-[12px] font-semibold text-accent hover:bg-accent-soft">
+                      <SlidersHorizontal className="size-3.5" aria-hidden /> Chỉnh cách trộn
+                      {advancedOpen ? <ChevronDown className="size-3.5" aria-hidden /> : <ChevronRight className="size-3.5" aria-hidden />}
                     </button>
                   </div>
-                ) : (
-                  <div className="rounded-md border border-warn-line bg-warn-soft/40 p-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[12.5px] font-semibold text-ink">
-                        Đáp án &amp; Thang điểm
-                      </span>
-                      <span className="rounded-full bg-warn-soft px-2 py-0.5 text-[11px] font-semibold text-warn">
-                        {status === 'stale' ? 'Cần cập nhật' : status === 'unverified' ? 'Chưa xác nhận' : 'Chưa có'}
-                      </span>
-                    </div>
+                </div>
 
-                    {status === 'missing' ? (
-                      <p role="status" className="mt-1.5 text-[12px] leading-snug text-ink-3">
-                        Chưa có đáp án liên kết. Bạn có thể tạo và tải đề học sinh. Thêm barem để xuất đáp án hoặc tạo đợt chấm.
-                      </p>
-                    ) : status === 'stale' ? (
-                      <p role="status" className="mt-1.5 text-[12px] leading-snug text-warn">
-                        Đề thi đã thay đổi. Cập nhật barem để dùng với các mã mới.
-                      </p>
+                {advancedOpen ? (
+                  <fieldset id="release-shuffle-settings" disabled={configBusy} className="min-w-0 space-y-3 rounded-md border border-line bg-surface-2 p-3">
+                    <label className="block text-[12px] font-medium text-ink-2">
+                      Các mã đề
+                      <input value={codes} aria-invalid={!validCodes} onChange={event => {
+                        setCodes(event.target.value);
+                        invalidate();
+                      }} placeholder="101, 102, 103, 104"
+                        className="mt-1 h-9 w-full rounded-md border border-line bg-surface px-2.5 text-[13px] text-ink outline-none focus:border-accent" />
+                    </label>
+                    {!validCodes ? (
+                      <p className="text-[12px] text-danger">Nhập 1–12 mã riêng biệt, mỗi mã tối đa 24 ký tự gồm chữ, số, gạch ngang hoặc gạch dưới.</p>
                     ) : null}
-
-                    {status === 'unverified' ? (
-                      <label className="mt-2 flex items-start gap-2 rounded-sm border border-warn-line bg-surface p-2 text-[11.5px] text-warn">
-                        <input
-                          type="checkbox"
-                          checked={legacyReviewed}
-                          onChange={(e) => {
-                            setLegacyReviewed(e.target.checked);
-                            invalidate();
-                          }}
-                          className="mt-0.5"
-                        />
-                        <span>Tôi đã đối chiếu barem cũ chưa có dấu phiên bản với đề hiện tại.</span>
+                    {parsedCodes.length === 1 ? (
+                      <label className="flex items-center gap-2 text-[12px]">
+                        <input type="checkbox" checked={keepSingleOriginal} onChange={event => {
+                          setKeepSingleOriginal(event.target.checked);
+                          invalidate();
+                        }} />
+                        Giữ nguyên đề khi chỉ có một mã
                       </label>
                     ) : null}
+                    {!singleOriginal ? (
+                      <>
+                        {source.sections.length ? (
+                          <div className="divide-y divide-line rounded-md border border-line bg-surface">
+                            {source.sections.map(({ section, label, count }) => {
+                              const current = rulesFor(section);
+                              const inPart = source.questions.filter(q => q.section === section);
+                              const choices = inPart.some(q => q.hasChoices) || /trắc nghiệm|lựa chọn/i.test(label);
+                              const statements = inPart.some(q => q.hasStatements) || /đúng\s*\/?\s*sai/i.test(label);
+                              const options = [
+                                ['questions', 'Trộn câu'],
+                                ...(choices ? [['choices', 'Đảo A–D'] as const] : []),
+                                ...(statements ? [['statements', 'Đảo a–d'] as const] : []),
+                              ] as const;
+                              return (
+                                <fieldset key={section} className="min-w-0 px-2.5 pb-2 pt-1.5">
+                                  <legend className="max-w-full truncate px-0.5 text-[12px] font-semibold text-ink" title={label}>{label}</legend>
+                                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-0.5 text-[11.5px]">
+                                    <span className="text-ink-3">{count} câu</span>
+                                    {options.map(([field, caption]) => (
+                                      <label key={field} className="inline-flex cursor-pointer items-center gap-1.5">
+                                        <input type="checkbox" checked={current[field]} onChange={event => {
+                                          setSectionRules(prev => [...prev.filter(rule => rule.section !== section), { ...current, [field]: event.target.checked }]);
+                                          invalidate();
+                                        }} />
+                                        {caption}
+                                      </label>
+                                    ))}
+                                  </div>
+                                </fieldset>
+                              );
+                            })}
+                          </div>
+                        ) : <div className="space-y-1.5 pt-0.5">
+                          <label className="flex cursor-pointer items-center gap-2 text-[12.5px] text-ink">
+                            <input
+                              type="checkbox"
+                              checked={shuffleQuestions}
+                              onChange={(e) => {
+                                setShuffleQuestions(e.target.checked);
+                                invalidate();
+                              }}
+                            />
+                            <span>Xáo thứ tự câu trong cùng từng phần</span>
+                          </label>
+                          <label className="flex cursor-pointer items-center gap-2 text-[12.5px] text-ink">
+                            <input
+                              type="checkbox"
+                              checked={shuffleOptions}
+                              onChange={(e) => {
+                                setShuffleOptions(e.target.checked);
+                                invalidate();
+                              }}
+                            />
+                            <span>Xáo phương án A–D / ý a–d &amp; tự cập nhật đáp án</span>
+                          </label>
+                        </div>}
+                        <div className="grid gap-1.5 text-[12px]">
+                          <label className="flex cursor-pointer items-center gap-2">
+                            <input type="checkbox" checked={keepFirstOriginal} onChange={event => { setKeepFirstOriginal(event.target.checked); invalidate(); }} />
+                            Giữ nguyên nội dung và thứ tự mã đầu
+                          </label>
+                          <label className="flex cursor-pointer items-center gap-2">
+                            <input type="checkbox" checked={reducePositionOverlap} onChange={event => { setReducePositionOverlap(event.target.checked); invalidate(); }} />
+                            Giảm trùng vị trí câu giữa các mã
+                          </label>
+                          <label className="flex cursor-pointer items-center gap-2">
+                            <input type="checkbox" checked={balanceChoices} disabled={!hasUsableKey} onChange={event => { setBalanceChoices(event.target.checked); invalidate(); }} />
+                            Cân bằng đáp án A–D khi có barem
+                          </label>
+                        </div>
 
-                    <div className="mt-2.5 grid grid-cols-2 gap-1.5">
-                      <button
-                        type="button"
-                        disabled={!!busy}
-                        onClick={() => void handleGenerateAiKey()}
-                        className="inline-flex h-8 items-center justify-center gap-1 rounded-md bg-accent px-2 text-[12px] font-semibold text-white transition-colors hover:bg-accent-hover disabled:opacity-50"
-                      >
-                        {busy === 'ai-key' ? (
-                          <Loader2 className="size-3.5 animate-spin" />
-                        ) : (
-                          <Sparkles className="size-3.5" />
-                        )}
-                        <span>{busy === 'ai-key' ? 'Đang giải…' : 'Tạo bằng AI'}</span>
-                      </button>
+                        {replacementQuestions.length > 0 ? (
+                          <details className="rounded-md border border-line bg-surface px-2.5 py-2">
+                            <summary className="cursor-pointer text-[12px] font-semibold text-ink">
+                              Câu thay thế {replacementSelections.length ? `· ${replacementSelections.length} câu gốc` : ''}
+                            </summary>
+                            <div className="mt-2 space-y-2 text-[12px]">
+                              <p className="text-ink-3">Áp dụng cho câu A–D độc lập. Thầy cô duyệt từng câu theo mã trước khi tạo đề.</p>
+                              <label className="flex items-center gap-1.5 font-medium text-ink">
+                                <input type="checkbox" checked={bankAll} onChange={event => { setBankAll(event.target.checked); invalidate(); }} />
+                                Câu tương đồng cho cả bộ
+                              </label>
+                              <div className="max-h-36 space-y-1 overflow-y-auto">
+                                {replacementQuestions.map(q => (
+                                  <label key={q.no} className="flex flex-wrap items-center justify-between gap-1 text-ink-2">
+                                    <span>{q.label}</span>
+                                    <select aria-label={`Cách thay ${q.label}`} className="w-40 max-w-full rounded border border-line bg-surface px-1.5 py-1"
+                                      value={replacementModes[q.no] ?? 'default'}
+                                      onChange={event => {
+                                        const mode = event.target.value as ReleaseReplacementMode | 'original' | 'default';
+                                        setReplacementModes(previous => {
+                                          const next = { ...previous };
+                                          if (mode === 'default') delete next[q.no];
+                                          else next[q.no] = mode;
+                                          return next;
+                                        });
+                                        invalidate();
+                                      }}>
+                                      <option value="default">{bankAll ? 'Theo bộ · Tìm từ kho' : 'Theo bộ · Giữ câu gốc'}</option>
+                                      <option value="original">Giữ câu gốc</option>
+                                      <option value="bank">Câu tương đồng từ kho</option>
+                                      {q.hasNumericData ? <option value="ai-numbers">Đổi số liệu bằng AI</option> : null}
+                                    </select>
+                                    {q.numericIssue ? <span className="basis-full text-[11px] text-ink-3">{q.numericIssue}</span> : null}
+                                  </label>
+                                ))}
+                              </div>
+                              {replacementSelections.some(row => row.mode === 'bank') ? (
+                                <label className="flex items-center gap-1.5 text-ink-2">
+                                  <input type="checkbox" checked={solveBank} onChange={event => { setSolveBank(event.target.checked); invalidate(); }} />
+                                  Nhờ AI giải câu từ kho còn thiếu đáp án
+                                </label>
+                              ) : null}
+                              {numericVariantCount || solveBank ? <p className="text-ink-3">AI dùng credit khi có kết quả. Mỗi lượt xử lý tối đa {MAX_NUMERIC_VARIANTS} câu tính trên các mã.</p> : null}
+                              {numericVariantCount > MAX_NUMERIC_VARIANTS ? <p className="text-warn">Đang chọn {numericVariantCount} lượt đổi số liệu. Hãy giảm số câu hoặc số mã.</p> : null}
+                              <div className="flex flex-wrap items-center gap-2">
+                                <button type="button" onClick={() => void prepareReplacements()} disabled={!canPrepare}
+                                  className="inline-flex items-center gap-1.5 rounded border border-line-strong px-2 py-1 font-medium text-ink hover:bg-surface-2 disabled:opacity-40">
+                                  {busy === 'replacements' ? <Loader2 className="size-3.5 animate-spin" /> : null}
+                                  {busy === 'replacements' ? 'Đang tìm và kiểm tra câu…' : reviewRows ? 'Tìm gợi ý lại' : 'Tìm và kiểm tra câu'}
+                                </button>
+                                {reviewRows && !reviewingReplacements ? (
+                                  <button type="button" onClick={() => setShowReplacementReview(true)} className="font-medium text-accent hover:underline">Xem lại câu thay thế</button>
+                                ) : null}
+                              </div>
+                              {reviewRows ? <p className="text-ink-3">{chosenReplacements.length} câu thay đã chọn{pendingReplacements ? ` · ${pendingReplacements} câu chờ duyệt` : ''}</p> : null}
+                            </div>
+                          </details>
+                        ) : null}
 
-                      <button
-                        type="button"
-                        onClick={() => setRubricOpen(true)}
-                        className="inline-flex h-8 items-center justify-center rounded-md border border-line-strong bg-surface px-2 text-[12px] font-medium text-ink hover:bg-surface-3"
-                      >
-                        Nhập barem ({keyQuestions.length || detectedCount} câu)
-                      </button>
-                    </div>
-                  </div>
-                )}
 
-                {/* CARD 2: Variant Codes, Class & Shuffle Rules */}
-                <div className="space-y-2.5 rounded-md border border-line bg-surface-2 p-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="whitespace-nowrap text-[12.5px] font-semibold text-ink">
-                      Thiết lập bộ mã đề
-                    </span>
-                  </div>
-
-                  <div>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[12px] font-medium text-ink-2">Các mã đề (1–12 mã)</span>
-                      <div className="flex gap-1">
-                        {CODE_PRESETS.map((preset) => (
-                          <button
-                            key={preset.label}
-                            type="button"
-                            onClick={() => {
-                              setCodes(preset.value);
-                              if (preset.value === '101') {
-                                setShuffleQuestions(false);
-                                setShuffleOptions(false);
-                                setRecipes([]);
-                                setBankAll(false);
-                                setReplacementModes({});
-                              } else if (!shuffleQuestions && !shuffleOptions) {
-                                setShuffleQuestions(true);
-                                setShuffleOptions(true);
-                              }
-                              setSectionRules([]);
-                              invalidate();
-                            }}
-                            className={cn(
-                              'whitespace-nowrap rounded-sm px-1.5 py-0.5 text-[11px] font-medium transition-colors',
-                              codes.trim() === preset.value
-                                ? 'bg-accent text-white'
-                                : 'bg-surface text-ink-3 hover:bg-surface-3 hover:text-ink',
-                            )}
-                          >
-                            {preset.label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                    <input
-                      aria-label="Các mã đề"
-                      value={codes}
-                      onChange={(e) => {
-                        setCodes(e.target.value);
-                        invalidate();
-                      }}
-                      placeholder="101, 102, 103, 104"
-                      className="mt-1 h-8 w-full rounded-md border border-line bg-surface px-2.5 text-[13px] font-medium text-ink outline-none focus:border-accent"
-                    />
-                  </div>
-
-                  <label className="block text-[12px] font-medium text-ink-2">
-                    Gắn lớp học (để in sẵn danh sách SBD &amp; ghép bảng điểm)
-                    <select
-                      aria-label="Gắn lớp học"
-                      value={classId}
-                      onChange={(e) => {
-                        setClassId(e.target.value);
-                        invalidate();
-                      }}
-                      className="mt-1 h-8 w-full rounded-md border border-line bg-surface px-2 text-[12.5px] text-ink outline-none focus:border-accent"
-                    >
-                      <option value="">Không gắn lớp — phát phiếu trống</option>
-                      {savedClasses.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          Lớp {c.name} ({c.studentCount} học sinh)
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-
-                  {source.sections.length ? (
-                    <div className="divide-y divide-line rounded-md border border-line bg-surface">
-                      {source.sections.map(({ section, label, count }) => {
-                        const current = rulesFor(section);
-                        const inPart = source.questions.filter(q => q.section === section);
-                        const choices = inPart.some(q => q.hasChoices) || /trắc nghiệm|lựa chọn/i.test(label);
-                        const statements = inPart.some(q => q.hasStatements) || /đúng\s*\/?\s*sai/i.test(label);
-                        const options = [
-                          ['questions', 'Trộn câu'],
-                          ...(choices ? [['choices', 'Đảo A–D'] as const] : []),
-                          ...(statements ? [['statements', 'Đảo a–d'] as const] : []),
-                        ] as const;
-                        return (
-                          <fieldset key={section} className="min-w-0 px-2.5 pb-2 pt-1.5">
-                            <legend className="max-w-full truncate px-0.5 text-[12px] font-semibold text-ink" title={label}>{label}</legend>
-                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-0.5 text-[11.5px]">
-                              <span className="text-ink-3">{count} câu</span>
-                              {options.map(([field, caption]) => (
-                                <label key={field} className="inline-flex cursor-pointer items-center gap-1.5">
-                                  <input type="checkbox" checked={current[field]} onChange={event => {
-                                    setSectionRules(prev => [...prev.filter(rule => rule.section !== section), { ...current, [field]: event.target.checked }]);
+                        <details open={needsGrouping ? true : undefined} className="rounded-md border border-line bg-surface px-2.5 py-2">
+                          <summary className="cursor-pointer text-[12px] font-semibold text-ink">Ghim câu và nhóm ngữ liệu</summary>
+                            <div className="mt-2.5 space-y-2 text-[12px]">
+                              <div className="space-y-1.5">
+                                <span className="font-medium text-ink">Nhóm câu chung ngữ liệu</span>
+                                <div className="grid grid-cols-2 gap-1.5">
+                                  <select aria-label="Câu đầu của nhóm" className="min-w-0 rounded border border-line bg-surface px-1.5 py-1"
+                                    value={groupStart ?? ''} onChange={event => {
+                                      setGroupStart(event.target.value ? Number(event.target.value) : null);
+                                      setGroupEnd(null);
+                                    }}>
+                                    <option value="">Từ câu</option>
+                                    {source.questions.map(q => <option key={q.no} value={q.no}>{q.label}</option>)}
+                                  </select>
+                                  <select aria-label="Câu cuối của nhóm" className="min-w-0 rounded border border-line bg-surface px-1.5 py-1"
+                                    value={groupEnd ?? ''} disabled={groupStart === null}
+                                    onChange={event => setGroupEnd(event.target.value ? Number(event.target.value) : null)}>
+                                    <option value="">Đến câu</option>
+                                    {source.questions.filter(q => groupStart !== null && q.no >= groupStart && q.section === source.questions.find(first => first.no === groupStart)?.section)
+                                      .map(q => <option key={q.no} value={q.no}>{q.label}</option>)}
+                                  </select>
+                                </div>
+                                <button type="button" disabled={!selectedGroup.length || selectedGroup.some(q => groups.some(ids => ids.includes(q.no)))}
+                                  className="rounded border border-line bg-surface px-2 py-1 font-medium text-ink hover:bg-surface-3 disabled:opacity-40"
+                                  onClick={() => {
+                                    setGroups(prev => [...prev, selectedGroup.map(q => q.no)]);
+                                    setGroupStart(null);
+                                    setGroupEnd(null);
                                     invalidate();
-                                  }} />
-                                  {caption}
+                                  }}>Thêm nhóm</button>
+                                {groups.map(ids => (
+                                  <div key={ids.join(',')} className="flex justify-between gap-2 rounded border border-line bg-surface px-2 py-1">
+                                    <span>{ids.map(id => source.questions.find(q => q.no === id)?.label).join(' · ')}</span>
+                                    <button type="button" onClick={() => { setGroups(prev => prev.filter(group => group !== ids)); invalidate(); }}
+                                      className="shrink-0 text-accent hover:underline">Bỏ nhóm</button>
+                                  </div>
+                                ))}
+                              </div>
+                              <div className="max-h-36 divide-y divide-line overflow-auto rounded border border-line bg-surface">
+                                {source.questions.map(q => (
+                                  <div key={q.no} className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2 py-1.5">
+                                    <span className="mr-auto font-medium">{q.label}</span>
+                                    <label className="flex items-center gap-1">
+                                      <input type="checkbox" checked={pinned.includes(q.no)}
+                                        aria-label={`Ghim vị trí ${q.label}`}
+                                        onChange={event => {
+                                          setPinned(prev => event.target.checked ? [...prev, q.no] : prev.filter(no => no !== q.no));
+                                          invalidate();
+                                        }} />
+                                      Ghim vị trí
+                                    </label>
+                                    {q.hasChoices || q.hasStatements ? <label className="flex items-center gap-1">
+                                      <input type="checkbox" checked={pinnedOptions.includes(q.no)}
+                                        aria-label={`Giữ phương án ${q.label}`}
+                                        onChange={event => {
+                                          setPinnedOptions(prev => event.target.checked ? [...prev, q.no] : prev.filter(no => no !== q.no));
+                                          invalidate();
+                                        }} />
+                                      Giữ phương án
+                                    </label> : null}
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                        </details>
+                        {source.questions.length ? (
+                          <label className="flex cursor-pointer items-start gap-2 text-[11.5px] text-ink-3">
+                            <input className="mt-0.5" type="checkbox" checked={generalInstructions} onChange={event => {
+                              setGeneralInstructions(event.target.checked);
+                              invalidate();
+                            }} />
+                            Các đoạn dẫn chưa gán nhóm là hướng dẫn chung của phần.
+                          </label>
+                        ) : null}
+                        {source.questions.some(q => q.hasChoices) ? (
+                          <details className="border-t border-line pt-2">
+                            <summary className="cursor-pointer text-[12px] font-medium text-ink">Mẫu biến thể Toán</summary>
+                            <p className="my-1.5 text-[11.5px] text-ink-3">Mẫu thay cả câu trong các mã được trộn. Đề gốc giữ nguyên.</p>
+                            <div className="max-h-40 space-y-1 overflow-auto">
+                              {source.questions.filter(q => q.hasChoices).map(q => (
+                                <label key={q.no} className="flex items-center justify-between gap-2 text-[11.5px]">
+                                  <span>{q.label}</span>
+                                  <select className="min-w-0 rounded border border-line bg-surface px-1.5 py-1"
+                                    value={recipes.find(r => r.questionNo === q.no)?.recipeId ?? ''}
+                                    onChange={event => {
+                                      const recipeId = event.target.value as RecipeId | '';
+                                      setRecipes(prev => [...prev.filter(r => r.questionNo !== q.no), ...(recipeId ? [{ questionNo: q.no, recipeId }] : [])]);
+                                      invalidate();
+                                    }}>
+                                    <option value="">Giữ câu gốc</option>
+                                    {Object.entries(RECIPE_LABELS).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+                                  </select>
                                 </label>
                               ))}
                             </div>
-                          </fieldset>
-                        );
-                      })}
-                    </div>
-                  ) : <div className="space-y-1.5 pt-0.5">
-                    <label className="flex cursor-pointer items-center gap-2 text-[12.5px] text-ink">
-                      <input
-                        type="checkbox"
-                        checked={shuffleQuestions}
-                        onChange={(e) => {
-                          setShuffleQuestions(e.target.checked);
-                          invalidate();
-                        }}
-                      />
-                      <span>Xáo thứ tự câu trong cùng từng phần</span>
-                    </label>
-                    <label className="flex cursor-pointer items-center gap-2 text-[12.5px] text-ink">
-                      <input
-                        type="checkbox"
-                        checked={shuffleOptions}
-                        onChange={(e) => {
-                          setShuffleOptions(e.target.checked);
-                          invalidate();
-                        }}
-                      />
-                      <span>Xáo phương án A–D / ý a–d &amp; tự cập nhật đáp án</span>
-                    </label>
-                  </div>}
-                  <div className="grid gap-1.5 text-[12px]">
-                    <label className="flex cursor-pointer items-center gap-2">
-                      <input type="checkbox" checked={keepFirstOriginal} onChange={event => { setKeepFirstOriginal(event.target.checked); invalidate(); }} />
-                      Giữ nguyên nội dung và thứ tự mã đầu
-                    </label>
-                    <label className="flex cursor-pointer items-center gap-2">
-                      <input type="checkbox" checked={reducePositionOverlap} onChange={event => { setReducePositionOverlap(event.target.checked); invalidate(); }} />
-                      Giảm trùng vị trí câu giữa các mã
-                    </label>
-                    <label className="flex cursor-pointer items-center gap-2">
-                      <input type="checkbox" checked={balanceChoices} disabled={!hasUsableKey} onChange={event => { setBalanceChoices(event.target.checked); invalidate(); }} />
-                      Cân bằng đáp án A–D khi có barem
-                    </label>
-                  </div>
-
-                  {replacementQuestions.length > 0 ? (
-                    <details className="rounded-md border border-line bg-surface px-2.5 py-2">
-                      <summary className="cursor-pointer text-[12px] font-semibold text-ink">
-                        Câu thay thế {replacementSelections.length ? `· ${replacementSelections.length} câu gốc` : ''}
-                      </summary>
-                      <div className="mt-2 space-y-2 text-[12px]">
-                        <p className="text-ink-3">Áp dụng cho câu A–D độc lập. Thầy cô duyệt từng câu theo mã trước khi tạo đề.</p>
-                        <label className="flex items-center gap-1.5 font-medium text-ink">
-                          <input type="checkbox" checked={bankAll} onChange={event => { setBankAll(event.target.checked); invalidate(); }} />
-                          Câu tương đồng cho cả bộ
-                        </label>
-                        <div className="max-h-36 space-y-1 overflow-y-auto">
-                          {replacementQuestions.map(q => (
-                            <label key={q.no} className="flex flex-wrap items-center justify-between gap-1 text-ink-2">
-                              <span>{q.label}</span>
-                              <select aria-label={`Cách thay ${q.label}`} className="w-40 max-w-full rounded border border-line bg-surface px-1.5 py-1"
-                                value={replacementModes[q.no] ?? 'default'}
-                                onChange={event => {
-                                  const mode = event.target.value as ReleaseReplacementMode | 'original' | 'default';
-                                  setReplacementModes(previous => {
-                                    const next = { ...previous };
-                                    if (mode === 'default') delete next[q.no];
-                                    else next[q.no] = mode;
-                                    return next;
-                                  });
-                                  invalidate();
-                                }}>
-                                <option value="default">{bankAll ? 'Theo bộ · Tìm từ kho' : 'Theo bộ · Giữ câu gốc'}</option>
-                                <option value="original">Giữ câu gốc</option>
-                                <option value="bank">Câu tương đồng từ kho</option>
-                                {q.hasNumericData ? <option value="ai-numbers">Đổi số liệu bằng AI</option> : null}
-                              </select>
-                              {q.numericIssue ? <span className="basis-full text-[11px] text-ink-3">{q.numericIssue}</span> : null}
-                            </label>
-                          ))}
-                        </div>
-                        {replacementSelections.some(row => row.mode === 'bank') ? (
-                          <label className="flex items-center gap-1.5 text-ink-2">
-                            <input type="checkbox" checked={solveBank} onChange={event => { setSolveBank(event.target.checked); invalidate(); }} />
-                            Nhờ AI giải câu từ kho còn thiếu đáp án
-                          </label>
+                          </details>
                         ) : null}
-                        {numericVariantCount || solveBank ? <p className="text-ink-3">AI dùng credit khi có kết quả. Mỗi lượt xử lý tối đa {MAX_NUMERIC_VARIANTS} câu tính trên các mã.</p> : null}
-                        {numericVariantCount > MAX_NUMERIC_VARIANTS ? <p className="text-warn">Đang chọn {numericVariantCount} lượt đổi số liệu. Hãy giảm số câu hoặc số mã.</p> : null}
-                        <div className="flex flex-wrap items-center gap-2">
-                          <button type="button" onClick={() => void prepareReplacements()} disabled={!canPrepare}
-                            className="inline-flex items-center gap-1.5 rounded border border-line-strong px-2 py-1 font-medium text-ink hover:bg-surface-2 disabled:opacity-40">
-                            {busy === 'replacements' ? <Loader2 className="size-3.5 animate-spin" /> : null}
-                            {busy === 'replacements' ? 'Đang tìm và kiểm tra câu…' : reviewRows ? 'Tìm gợi ý lại' : 'Tìm và kiểm tra câu'}
-                          </button>
-                          {reviewRows && !reviewingReplacements ? (
-                            <button type="button" onClick={() => setShowReplacementReview(true)} className="font-medium text-accent hover:underline">Xem lại câu thay thế</button>
-                          ) : null}
-                        </div>
-                        {reviewRows ? <p className="text-ink-3">{chosenReplacements.length} câu thay đã chọn{pendingReplacements ? ` · ${pendingReplacements} câu chờ duyệt` : ''}</p> : null}
-                      </div>
-                    </details>
-                  ) : null}
-
-                  {/* Clean Optional Advanced Section */}
-                  <div className="border-t border-line pt-2">
-                    <button
-                      type="button"
-                      onClick={() => setAdvancedOpen((v) => !v)}
-                      className="flex w-full items-center justify-between text-left text-[12px] font-medium text-ink-3 hover:text-ink"
-                    >
-                      <span className="inline-flex items-center gap-1.5">
-                        <SlidersHorizontal className="size-3.5" />
-                        Tuỳ chọn nâng cao (ghim câu, nhóm ngữ liệu)
-                      </span>
-                      {advancedOpen ? (
-                        <ChevronDown className="size-3.5" />
-                      ) : (
-                        <ChevronRight className="size-3.5" />
-                      )}
-                    </button>
-
-                    {advancedOpen ? (
-                      <div className="mt-2.5 space-y-2 text-[12px]">
-                        <div className="space-y-1.5">
-                          <span className="font-medium text-ink">Nhóm câu chung ngữ liệu</span>
-                          <div className="grid grid-cols-2 gap-1.5">
-                            <select aria-label="Câu đầu của nhóm" className="min-w-0 rounded border border-line bg-surface px-1.5 py-1"
-                              value={groupStart ?? ''} onChange={event => {
-                                setGroupStart(event.target.value ? Number(event.target.value) : null);
-                                setGroupEnd(null);
-                              }}>
-                              <option value="">Từ câu</option>
-                              {source.questions.map(q => <option key={q.no} value={q.no}>{q.label}</option>)}
-                            </select>
-                            <select aria-label="Câu cuối của nhóm" className="min-w-0 rounded border border-line bg-surface px-1.5 py-1"
-                              value={groupEnd ?? ''} disabled={groupStart === null}
-                              onChange={event => setGroupEnd(event.target.value ? Number(event.target.value) : null)}>
-                              <option value="">Đến câu</option>
-                              {source.questions.filter(q => groupStart !== null && q.no >= groupStart && q.section === source.questions.find(first => first.no === groupStart)?.section)
-                                .map(q => <option key={q.no} value={q.no}>{q.label}</option>)}
-                            </select>
-                          </div>
-                          <button type="button" disabled={!selectedGroup.length || selectedGroup.some(q => groups.some(ids => ids.includes(q.no)))}
-                            className="rounded border border-line bg-surface px-2 py-1 font-medium text-ink hover:bg-surface-3 disabled:opacity-40"
-                            onClick={() => {
-                              setGroups(prev => [...prev, selectedGroup.map(q => q.no)]);
-                              setGroupStart(null);
-                              setGroupEnd(null);
-                              invalidate();
-                            }}>Thêm nhóm</button>
-                          {groups.map(ids => (
-                            <div key={ids.join(',')} className="flex justify-between gap-2 rounded border border-line bg-surface px-2 py-1">
-                              <span>{ids.map(id => source.questions.find(q => q.no === id)?.label).join(' · ')}</span>
-                              <button type="button" onClick={() => { setGroups(prev => prev.filter(group => group !== ids)); invalidate(); }}
-                                className="shrink-0 text-accent hover:underline">Bỏ nhóm</button>
-                            </div>
-                          ))}
-                        </div>
-                        <div className="max-h-36 divide-y divide-line overflow-auto rounded border border-line bg-surface">
-                          {source.questions.map(q => (
-                            <div key={q.no} className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2 py-1.5">
-                              <span className="mr-auto font-medium">{q.label}</span>
-                              <label className="flex items-center gap-1">
-                                <input type="checkbox" checked={pinned.includes(q.no)}
-                                  aria-label={`Ghim vị trí ${q.label}`}
-                                  onChange={event => {
-                                    setPinned(prev => event.target.checked ? [...prev, q.no] : prev.filter(no => no !== q.no));
-                                    invalidate();
-                                  }} />
-                                Ghim vị trí
-                              </label>
-                              {q.hasChoices || q.hasStatements ? <label className="flex items-center gap-1">
-                                <input type="checkbox" checked={pinnedOptions.includes(q.no)}
-                                  aria-label={`Giữ phương án ${q.label}`}
-                                  onChange={event => {
-                                    setPinnedOptions(prev => event.target.checked ? [...prev, q.no] : prev.filter(no => no !== q.no));
-                                    invalidate();
-                                  }} />
-                                Giữ phương án
-                              </label> : null}
-                            </div>
-                          ))}
-                        </div>
-                      </div>
+                      </>
                     ) : null}
-                  </div>
-                  {source.sections.length ? (
-                    <label className="flex cursor-pointer items-start gap-2 text-[11.5px] text-ink-3">
-                      <input className="mt-0.5" type="checkbox" checked={generalInstructions} onChange={event => {
-                        setGeneralInstructions(event.target.checked);
-                        invalidate();
-                      }} />
-                      Các đoạn dẫn chưa gán nhóm là hướng dẫn chung của phần.
-                    </label>
-                  ) : null}
-                  {source.questions.some(q => q.hasChoices) ? (
-                    <details className="border-t border-line pt-2">
-                      <summary className="cursor-pointer text-[12px] font-medium text-ink">Mẫu biến thể Toán</summary>
-                      <p className="my-1.5 text-[11.5px] text-ink-3">Mẫu thay cả câu trong các mã được trộn. Đề gốc giữ nguyên.</p>
-                      <div className="max-h-40 space-y-1 overflow-auto">
-                        {source.questions.filter(q => q.hasChoices).map(q => (
-                          <label key={q.no} className="flex items-center justify-between gap-2 text-[11.5px]">
-                            <span>{q.label}</span>
-                            <select className="min-w-0 rounded border border-line bg-surface px-1.5 py-1"
-                              value={recipes.find(r => r.questionNo === q.no)?.recipeId ?? ''}
-                              onChange={event => {
-                                const recipeId = event.target.value as RecipeId | '';
-                                setRecipes(prev => [...prev.filter(r => r.questionNo !== q.no), ...(recipeId ? [{ questionNo: q.no, recipeId }] : [])]);
-                                invalidate();
-                              }}>
-                              <option value="">Giữ câu gốc</option>
-                              {Object.entries(RECIPE_LABELS).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-                            </select>
-                          </label>
-                        ))}
-                      </div>
-                    </details>
-                  ) : null}
-                </div>
-
-                {/* Pinned Generate / Re-shuffle Action Row */}
-                </div>
-                <div className="shrink-0 space-y-2 border-t border-line pt-2.5">
-                {replacementSelections.length > 0 && (!reviewRows || pendingReplacements > 0) ? (
-                  <p className="text-[12px] text-ink-3">
-                    {reviewRows ? (
-                      <button type="button" className="font-medium text-accent hover:underline" onClick={() => setShowReplacementReview(true)}>Duyệt các câu còn lại để tạo mã đề</button>
-                    ) : 'Tìm và duyệt câu thay thế để tạo mã đề.'}
-                  </p>
-                ) : null}
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    disabled={!canGenerate}
-                    onClick={() => void generate()}
-                    className="flex h-9 flex-1 items-center justify-center gap-1.5 rounded-md bg-accent px-3 text-[13px] font-semibold text-white transition-colors hover:bg-accent-hover disabled:opacity-40"
-                  >
-                    {busy === 'preview' ? <Loader2 className="size-4 animate-spin" /> : null}
-                    <span>Tạo &amp; kiểm tra các mã đề</span>
-                  </button>
-                  <button
-                    type="button"
-                    title="Đổi hạt giống ngẫu nhiên để sinh lượt xáo khác"
-                    aria-label="Tạo lượt xáo khác"
-                    disabled={!canGenerate}
-                    onClick={() => {
-                      const nextSeed = crypto.randomUUID();
-                      setSeed(nextSeed);
-                      void generate(nextSeed);
-                    }}
-                    className="grid size-9 shrink-0 place-items-center rounded-md border border-line-strong bg-surface text-ink-2 hover:bg-surface-2 hover:text-ink disabled:opacity-40"
-                  >
-                    <Shuffle className="size-4" />
-                  </button>
-                </div>
-
-                {error ? (
-                  <div className="rounded-md bg-danger-soft px-3 py-2 text-[12px] leading-snug text-danger">
-                    <p role="alert">{error}</p>
-                    {hasUsableKey && /barem|đáp án|thang điểm/i.test(error) ? (
-                      <button type="button" disabled={!canGenerate} onClick={() => void generate(undefined, true)} className="mt-1 font-medium underline">
-                        Tạo bản đề học sinh
+                    {preview && !singleOriginal ? (
+                      <button type="button" disabled={!canGenerate} onClick={() => void generate({ withAnswers: !!previewInput, newSeed: crypto.randomUUID() })}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-md border border-line-strong bg-surface px-2.5 font-medium text-ink hover:bg-surface-3 disabled:opacity-40">
+                        <Shuffle className="size-3.5" aria-hidden /> Tạo lượt trộn khác
                       </button>
                     ) : null}
-                  </div>
+                  </fieldset>
                 ) : null}
 
+                {preview || gradingOpen ? (
+                  <div className="rounded-md border border-line bg-surface">
+                    <button type="button" aria-expanded={gradingOpen} aria-controls="release-grading-settings"
+                      onClick={() => setGradingOpen(open => !open)}
+                      className="flex w-full items-center justify-between gap-2 px-4 py-3 text-left font-medium text-ink-2 hover:bg-surface-2">
+                      Đáp án và chấm bài
+                      {gradingOpen ? <ChevronDown className="size-4" aria-hidden /> : <ChevronRight className="size-4" aria-hidden />}
+                    </button>
+                    {gradingOpen ? (
+                      <div id="release-grading-settings" className="space-y-3 border-t border-line p-3">
+                        {status === 'current' && keyQuestions.length > 0 ? (
+                          <div className="flex items-center justify-between gap-2 rounded-md border border-line bg-surface-2 px-3 py-2 text-[12px]">
+                            <span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-ink">
+                              <CheckCircle2 className="size-3.5 shrink-0 text-ok" />
+                              <span className="truncate">
+                                Đáp án đã khớp · <strong>{keyQuestions.length} câu · {totalKeyPoints}đ</strong>
+                              </span>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setRubricOpen(true)}
+                              className="shrink-0 text-[12px] font-medium text-accent hover:underline"
+                            >
+                              Sửa
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="rounded-md border border-warn-line bg-warn-soft/40 p-3">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[12.5px] font-semibold text-ink">
+                                Đáp án &amp; Thang điểm
+                              </span>
+                              <span className="rounded-full bg-warn-soft px-2 py-0.5 text-[11px] font-semibold text-warn">
+                                {status === 'stale' ? 'Cần cập nhật' : status === 'unverified' ? 'Chưa xác nhận' : 'Chưa có'}
+                              </span>
+                            </div>
+
+                            {status === 'missing' ? (
+                              <p role="status" className="mt-1.5 text-[12px] leading-snug text-ink-3">
+                                Chưa có đáp án liên kết. Bạn có thể tạo và tải đề học sinh. Thêm barem để xuất đáp án hoặc tạo đợt chấm.
+                              </p>
+                            ) : status === 'stale' ? (
+                              <p role="status" className="mt-1.5 text-[12px] leading-snug text-warn">
+                                Đề thi đã thay đổi. Cập nhật barem để dùng với các mã mới.
+                              </p>
+                            ) : null}
+
+                            {status === 'unverified' ? (
+                              <label className="mt-2 flex items-start gap-2 rounded-sm border border-warn-line bg-surface p-2 text-[11.5px] text-warn">
+                                <input
+                                  type="checkbox"
+                                  checked={legacyReviewed}
+                                  onChange={(e) => {
+                                    setLegacyReviewed(e.target.checked);
+                                    invalidateAnswers();
+                                  }}
+                                  className="mt-0.5"
+                                />
+                                <span>Tôi đã đối chiếu barem cũ chưa có dấu phiên bản với đề hiện tại.</span>
+                              </label>
+                            ) : null}
+
+                            <div className="mt-2.5 grid grid-cols-2 gap-1.5">
+                              <button
+                                type="button"
+                                disabled={!!busy}
+                                onClick={() => void handleGenerateAiKey()}
+                                className="inline-flex h-8 items-center justify-center gap-1 rounded-md bg-accent px-2 text-[12px] font-semibold text-white transition-colors hover:bg-accent-hover disabled:opacity-50"
+                              >
+                                {busy === 'ai-key' ? (
+                                  <Loader2 className="size-3.5 animate-spin" />
+                                ) : (
+                                  <Sparkles className="size-3.5" />
+                                )}
+                                <span>{busy === 'ai-key' ? 'Đang giải…' : 'Tạo bằng AI'}</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => setRubricOpen(true)}
+                                className="inline-flex h-8 items-center justify-center rounded-md border border-line-strong bg-surface px-2 text-[12px] font-medium text-ink hover:bg-surface-3"
+                              >
+                                Nhập barem ({keyQuestions.length || detectedCount} câu)
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        <label className="block text-[12px] font-medium text-ink-2">
+                            Lớp học
+                            <select
+                              aria-label="Gắn lớp học"
+                              value={classId}
+                              disabled={!!busy}
+                              onChange={(e) => {
+                                setClassId(e.target.value);
+                                idempotency.current = crypto.randomUUID();
+                              }}
+                              className="mt-1 h-8 w-full rounded-md border border-line bg-surface px-2 text-[12.5px] text-ink outline-none focus:border-accent"
+                            >
+                              <option value="">Không gắn lớp</option>
+                              {savedClasses.map((c) => (
+                                <option key={c.id} value={c.id}>
+                                  Lớp {c.name} ({c.studentCount} học sinh)
+                                </option>
+                              ))}
+                            </select>
+                        </label>
+
+                        {previewInput ? (
+                          <>
+                            <button type="button" disabled={pdfBusy || !!busy} onClick={() => void downloadBundlePdf('key')}
+                              className="block h-8 rounded-md border border-line-strong px-2.5 text-[12px] font-medium text-ink hover:bg-surface-2 disabled:opacity-40">
+                              Tải đáp án PDF
+                            </button>
+                            <label className="flex cursor-pointer items-start gap-2 text-[12px] text-ink-2">
+                              <input type="checkbox" className="mt-0.5" checked={reviewed} onChange={event => setReviewed(event.target.checked)} />
+                              Tôi đã rà soát tất cả mã đề và đáp án
+                            </label>
+                            <button type="button" disabled={!reviewed || !!busy || pdfBusy} onClick={() => void publish()}
+                              className="inline-flex min-h-8 items-center gap-1.5 rounded-md border border-line-strong px-2.5 text-[12px] font-semibold text-ink hover:bg-surface-2 disabled:opacity-40">
+                              {busy === 'publish' ? <Loader2 className="size-3.5 animate-spin" /> : null}
+                              Chốt bộ in &amp; tạo đợt chấm
+                            </button>
+                          </>
+                        ) : (
+                          <button type="button" disabled={!canGenerate || !hasUsableKey} onClick={() => void generate({ withAnswers: true })}
+                            className="inline-flex min-h-8 items-center gap-1.5 rounded-md border border-line-strong px-2.5 text-[12px] font-semibold text-ink hover:bg-surface-2 disabled:opacity-40">
+                            {busy === 'preview' ? <Loader2 className="size-3.5 animate-spin" /> : null}
+                            Xem trước mã đề kèm đáp án
+                          </button>
+                        )}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
                 {releases.length > 0 ? (
-                  <div className="rounded-md border border-line bg-surface p-2.5 text-[12px]">
-                    <p className="font-semibold text-ink-2">
+                  <details className="rounded-md border border-line bg-surface p-2.5 text-[12px]">
+                    <summary className="cursor-pointer font-medium text-ink-2">
                       Bộ mã đề đã chốt trước đây ({releases.length})
-                    </p>
+                    </summary>
                     <ul className="mt-1.5 max-h-24 space-y-1 overflow-y-auto">
                       {releases.map((r) => (
                         <li key={r.id} className="flex items-center justify-between gap-2">
@@ -1075,13 +1065,12 @@ export function ReleaseDialog({
                         </li>
                       ))}
                     </ul>
-                  </div>
+                  </details>
                 ) : null}
-                </div>
               </div>
 
               {/* RIGHT LIVE PREVIEW PANE */}
-              <div className="flex h-[460px] min-w-0 flex-col overflow-hidden rounded-md border border-line bg-surface-2 lg:h-auto lg:min-h-0">
+              <div ref={previewPanel} tabIndex={-1} aria-label="Xem trước đề" className="flex h-[460px] min-w-0 flex-col overflow-hidden rounded-md border border-line bg-surface-2 lg:h-auto lg:min-h-0">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-surface px-3 py-2">
                   {reviewingReplacements ? (
                     <>
@@ -1096,6 +1085,7 @@ export function ReleaseDialog({
                           <button
                             key={v.code}
                             type="button"
+                            aria-pressed={selectedCode === v.code}
                             onClick={() => {
                               setSelectedCode(v.code);
                               setReady(false);
@@ -1126,10 +1116,9 @@ export function ReleaseDialog({
                           >
                             Đề thi
                           </button>
-                          <button
+                          {previewInput ? <button
                             type="button"
                             onClick={() => setPreviewView('key')}
-                            disabled={!previewInput}
                             className={cn(
                               'whitespace-nowrap rounded-sm px-2 py-0.5 font-medium disabled:opacity-40',
                               previewView === 'key'
@@ -1138,7 +1127,7 @@ export function ReleaseDialog({
                             )}
                           >
                             Đáp án &amp; Barem
-                          </button>
+                          </button> : null}
                           <button
                             type="button"
                             onClick={() => setPreviewView('mapping')}
@@ -1181,15 +1170,15 @@ export function ReleaseDialog({
                   ) : (
                     <div className="flex w-full items-center justify-between gap-2 text-[12px]">
                       <span className="font-medium text-ink-2">
-                        Xem trước đề gốc · Thiết lập cấu hình rồi bấm <strong>Tạo &amp; kiểm tra các mã đề</strong>
+                        Đề gốc
                       </span>
                     </div>
                   )}
                 </div>
 
-                {!reviewingReplacements && preview?.warnings.length ? (
+                {!reviewingReplacements && previewWarnings.length > 0 ? (
                   <div className="border-b border-warn-line bg-warn-soft px-3 py-1.5 text-[11.5px] text-warn">
-                    {preview.warnings.join(' · ')}
+                    {previewWarnings.join(' · ')}
                   </div>
                 ) : null}
 
@@ -1309,45 +1298,17 @@ export function ReleaseDialog({
           )}
         </div>
 
-        {/* Clean Action Footer */}
-        <footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-line bg-surface-2 px-5 py-3">
-          {!published ? (
-            <button
-              type="button"
-              disabled={!!busy}
-              onClick={() => {
-                setBusy('docx');
-                void fetch(basePath('/api/question-bank/auto-sync'), {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({
-                    docId: snapshot.sourceExamId,
-                    title: snapshot.title,
-                    rawHtml: cleanStudentContent,
-                    answerKeyQuestions: keyQuestions,
-                  }),
-                }).catch(() => {});
-                void downloadDocx({ title: snapshot.title, html: cleanStudentContent })
-                  .catch(() => setError('Không tạo được tệp Word (.docx).'))
-                  .finally(() => setBusy(''));
-              }}
-              className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-line-strong bg-surface px-3 text-[12.5px] font-medium text-ink hover:bg-surface-3 disabled:opacity-50"
-            >
-              {busy === 'docx' ? (
-                <Loader2 className="size-3.5 animate-spin" />
-              ) : (
-                <FileDown className="size-3.5" />
-              )}
-              <span>Tải Word đề gốc (.docx)</span>
-            </button>
-          ) : (
-            <span className="text-[12px] text-ink-3">
-              Chọn loại tài liệu ở trên rồi bấm Tải PDF hoặc Tải Word.
-            </span>
-          )}
-
+        <footer className="shrink-0 border-t border-line bg-surface px-4 py-3 sm:px-5">
+          {error ? (
+            <div role="alert" className="mb-2 rounded-md bg-danger-soft px-3 py-2 text-[12px] leading-snug text-danger">{error}</div>
+          ) : null}
+          {answersChangedOrder && !published ? (
+            <p role="status" className="mb-2 rounded-md bg-warn-soft px-3 py-2 text-[12px] text-warn">
+              Bản có đáp án thay đổi thứ tự so với bản xem trước. Hãy tải lại đề nếu đã tải bản trước.
+            </p>
+          ) : null}
           {published ? (
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center justify-end gap-2">
               {artifact !== 'sheet' ? (
                 <button
                   type="button"
@@ -1391,41 +1352,35 @@ export function ReleaseDialog({
               </button>
             </div>
           ) : (
-            <div className="ml-auto flex flex-wrap items-center justify-end gap-3">
-              {preview ? (
-                <button type="button" disabled={!!busy} onClick={() => {
-                  setBusy('docx');
-                  setError('');
-                  const content = preview.variants.map(v => studentVariantHtml(v.code, v.examHtml))
-                    .join('<div class="page-break" data-page-break></div>');
-                  void downloadDocx({ title: snapshot.title, filename: safeDocxFilename(`${snapshot.title} - Bo ma de`), html: content })
-                    .catch(() => setError('Không tạo được tệp Word của bộ mã.'))
-                    .finally(() => setBusy(''));
-                }} className="inline-flex h-9 items-center gap-1.5 rounded-md border border-line px-3 text-[12px] font-semibold text-ink hover:bg-surface-2 disabled:opacity-40">
-                  {busy === 'docx' ? <Loader2 className="size-4 animate-spin" /> : <FileDown className="size-4" />}
-                  Word cả bộ đề
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              {replacementSelections.length > 0 && (!reviewRows || pendingReplacements > 0) ? (
+                <button type="button" className="text-[12px] font-medium text-accent hover:underline" onClick={() => {
+                  setAdvancedOpen(true);
+                  if (reviewRows) setShowReplacementReview(true);
+                }}>
+                  {reviewRows ? 'Duyệt câu thay thế' : 'Mở thiết lập câu thay thế'}
                 </button>
               ) : null}
-              {previewInput ? (
-                <label className="flex cursor-pointer items-center gap-2 text-[12.5px] text-ink-2">
-                  <input
-                    type="checkbox"
-                    checked={reviewed}
-                    onChange={(e) => setReviewed(e.target.checked)}
-                  />
-                  <span>Tôi đã rà soát tất cả mã đề và đáp án</span>
-                </label>
-              ) : preview ? <span className="text-[12px] text-ink-3">Thêm barem và kiểm tra lại để tạo đợt chấm.</span> : null}
-
-              <button
-                type="button"
-                disabled={!previewInput || !reviewed || !!busy}
-                onClick={() => void publish()}
-                className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-accent px-4 text-[13px] font-semibold text-white hover:bg-accent-hover disabled:opacity-40"
-              >
-                {busy === 'publish' ? <Loader2 className="size-4 animate-spin" /> : null}
-                <span>Chốt bộ in &amp; tạo đợt chấm</span>
-              </button>
+              {preview ? (
+                <>
+                  <button type="button" disabled={!!busy || pdfBusy} onClick={() => void downloadBundleWord()}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-md border border-line px-3 text-[12px] font-medium text-ink hover:bg-surface-2 disabled:opacity-40">
+                    {busy === 'docx' ? <Loader2 className="size-4 animate-spin" /> : null}
+                    Word cả bộ đề
+                  </button>
+                  <button type="button" disabled={pdfBusy || !!busy} onClick={() => void downloadBundlePdf('exam')}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-md bg-accent px-4 text-[13px] font-semibold text-white hover:bg-accent-hover disabled:opacity-40">
+                    {pdfBusy ? <Loader2 className="size-4 animate-spin" /> : <FileDown className="size-4" />}
+                    {pdfBusy ? 'Đang tạo PDF…' : 'Tải đề'}
+                  </button>
+                </>
+              ) : (
+                <button type="button" disabled={!canGenerate} onClick={() => void generate()}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-md bg-accent px-4 text-[13px] font-semibold text-white hover:bg-accent-hover disabled:opacity-40">
+                  {busy === 'preview' ? <Loader2 className="size-4 animate-spin" /> : null}
+                  {validCodes ? `Xem trước ${parsedCodes.length} mã đề` : 'Xem trước mã đề'}
+                </button>
+              )}
             </div>
           )}
         </footer>
@@ -1440,7 +1395,7 @@ export function ReleaseDialog({
         onSave={(qs) => {
           setEditedQuestions(qs);
           onSaveAnswerKey?.(qs);
-          invalidate();
+          invalidateAnswers();
         }}
       />
     </div>

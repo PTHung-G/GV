@@ -10,14 +10,14 @@ test("teacher reviews legacy key, previews multiple codes and publishes an immut
     .click();
   await page.getByRole("dialog").getByRole("button", { name: "Tạo bộ mã đề", exact: true }).click();
   const dialog = page.getByRole("dialog");
-  await dialog.getByLabel("Các mã đề").fill("101, 102");
+  await dialog.getByLabel("Số mã đề").selectOption("2");
+  await dialog.getByRole("button", { name: "Xem trước 2 mã đề" }).click();
+  await dialog.getByRole("button", { name: "Đáp án và chấm bài" }).click();
   await dialog
     .getByRole("checkbox", { name: /Tôi đã đối chiếu barem cũ/ })
     .check();
-  await dialog.getByRole("checkbox", { name: /Các đoạn dẫn chưa gán nhóm/ }).check();
-  await dialog
-    .getByRole("button", { name: "Tạo & kiểm tra các mã đề", exact: true })
-    .click();
+  await dialog.getByRole("button", { name: "Xem trước mã đề kèm đáp án" }).click();
+  await expect(dialog.getByRole("button", { name: "Tải đáp án PDF" })).toBeVisible();
   await expect(
     dialog.getByRole("button", { name: "Mã 101", exact: true }),
   ).toBeVisible();
@@ -29,6 +29,11 @@ test("teacher reviews legacy key, previews multiple codes and publishes an immut
   await expect(frame.locator("body")).not.toContainText("HƯỚNG DẪN CHẤM");
   await dialog.getByRole("button", { name: "Mã 102", exact: true }).click();
   await expect(frame.locator("body")).toContainText("Mã đề 102");
+  const [keyDownload] = await Promise.all([
+    page.waitForEvent("download"),
+    dialog.getByRole("button", { name: "Tải đáp án PDF" }).click(),
+  ]);
+  expect(keyDownload.suggestedFilename()).toMatch(/Đáp án bộ mã đề\.pdf$/);
   await dialog.getByRole("button", { name: "Đối chiếu", exact: true }).click();
   await dialog.getByLabel("Đối chiếu câu gốc").selectOption("1");
   await expect(dialog.getByText(/Mã 101 ·/)).toBeVisible();
@@ -78,22 +83,50 @@ test("creates a student paper without a barem and keeps publication unavailable"
     .getByRole("button", { name: "Tải đề", exact: true })
     .click();
   await page.getByRole("dialog").getByRole("button", { name: "Tạo bộ mã đề", exact: true }).click();
-  await expect(
-    page.getByRole("dialog").getByText(/Chưa có đáp án liên kết/),
-  ).toBeVisible();
   const dialog = page.getByRole("dialog");
-  await dialog.getByRole("checkbox", { name: /Các đoạn dẫn chưa gán nhóm/ }).check();
-  await dialog.getByRole("button", { name: "Tạo & kiểm tra các mã đề", exact: true }).click();
+  await expect(dialog.getByText(/Chưa có đáp án liên kết/)).toBeHidden();
+  await expect(dialog.getByLabel("Các mã đề")).toBeHidden();
+  const count = dialog.getByLabel("Số mã đề");
+  await expect(count).toHaveValue("4");
+  await count.press("Space");
+  await expect.poll(() => count.evaluate(select => select.matches(":open"))).toBe(true);
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeVisible();
+  await expect(count).toHaveValue("4");
+  await expect(count).toBeFocused();
+  await dialog.getByRole("button", { name: "Xem trước 4 mã đề" }).click();
   await expect(dialog.getByRole("button", { name: "Mã 101", exact: true })).toBeVisible();
+  const [pdf, pdfRequest] = await Promise.all([
+    page.waitForEvent("download"),
+    page.waitForRequest("**/api/editor/export-pdf"),
+    dialog.getByRole("button", { name: "Tải đề", exact: true }).click(),
+  ]);
+  expect(pdf.suggestedFilename()).toMatch(/Bộ mã đề\.pdf$/);
+  expect(await pdf.failure()).toBeNull();
+  const pdfHtml = pdfRequest.postDataJSON().html as string;
+  for (const code of ["101", "102", "103", "104"]) expect(pdfHtml).toContain(`Mã đề ${code}`);
+  expect(pdfHtml.match(/class="page-break"/g)).toHaveLength(3);
+  expect(pdfHtml).not.toContain("HƯỚNG DẪN CHẤM");
   const [word] = await Promise.all([
     page.waitForEvent("download"),
     dialog.getByRole("button", { name: "Word cả bộ đề", exact: true }).click(),
   ]);
   expect(word.suggestedFilename()).toMatch(/\.docx$/);
   expect(await word.failure()).toBeNull();
-  await expect(dialog.getByRole("button", { name: "Chốt bộ in & tạo đợt chấm" })).toBeDisabled();
+  await dialog.getByRole("button", { name: "Đáp án và chấm bài" }).click();
+  await expect(dialog.getByText(/Chưa có đáp án liên kết/)).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Xem trước mã đề kèm đáp án" })).toBeDisabled();
+  await dialog.getByRole("button", { name: "Đáp án và chấm bài" }).click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await dialog.getByLabel("Số mã đề").selectOption("1");
+  await expect(dialog.getByRole("button", { name: "Tải đề", exact: true })).toBeHidden();
+  await dialog.getByRole("button", { name: "Xem trước 1 mã đề" }).click();
+  await expect(dialog.getByRole("button", { name: "Tải đề", exact: true })).toBeInViewport();
+  await expect(dialog.getByRole("button", { name: "Mã 101", exact: true })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Mã 102", exact: true })).toBeHidden();
   await page
-    .getByRole("button", { name: "Xuất nhanh PDF · Word · Phiếu OMR" })
+    .getByRole("button", { name: "Xuất đề gốc" })
     .click();
   await expect(
     page.frameLocator('iframe[title="Xem trước bản in"]').locator("body"),
@@ -123,10 +156,11 @@ test("reviewing replacements requires an answer and a separate decision for each
   await page.getByRole("button", { name: "Tải đề", exact: true }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByRole("button", { name: "Tạo bộ mã đề", exact: true }).click();
+  await dialog.getByRole("button", { name: "Chỉnh cách trộn" }).click();
   await dialog.getByLabel("Các mã đề").fill("101, 102");
   await dialog.getByText("Câu thay thế", { exact: true }).click();
   await dialog.getByLabel("Cách thay Phần 1 · Câu 1", { exact: true }).selectOption("bank");
-  const build = dialog.getByRole("button", { name: "Tạo & kiểm tra các mã đề", exact: true });
+  const build = dialog.getByRole("button", { name: /Xem trước \d+ mã đề/ });
   await expect(build).toBeDisabled();
   await dialog.getByRole("button", { name: "Tìm và kiểm tra câu", exact: true }).click();
   await expect(dialog.getByRole("heading", { name: "Duyệt câu thay thế", exact: true })).toBeVisible();
@@ -156,6 +190,7 @@ test("changing codes while suggestions are running discards the old result", asy
   await page.getByRole("button", { name: "Tải đề", exact: true }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByRole("button", { name: "Tạo bộ mã đề", exact: true }).click();
+  await dialog.getByRole("button", { name: "Chỉnh cách trộn" }).click();
   const codes = dialog.getByLabel("Các mã đề");
   await codes.fill("101, 102");
   await dialog.getByText("Câu thay thế", { exact: true }).click();

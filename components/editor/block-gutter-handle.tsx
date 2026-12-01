@@ -502,7 +502,7 @@ export function BlockGutterHandle({
           <div
             role="menu"
             aria-label="Chèn nhanh khối câu hỏi"
-            className="absolute top-full left-0 z-30 mt-1 w-56 rounded-md border border-line-strong bg-surface p-1 shadow-[var(--shadow-lg)]"
+            className="sdt-dropdown-panel absolute top-full left-0 z-30 mt-1 w-56"
           >
             <p className="px-2 py-1 text-[10.5px] font-semibold tracking-wider text-ink-4 uppercase">
               Chèn bên dưới {unit.label || 'đoạn này'}
@@ -532,7 +532,7 @@ export function BlockGutterHandle({
           <div
             role="menu"
             aria-label="Menu thao tác câu hỏi"
-            className="absolute top-full left-0 z-30 mt-1 w-52 rounded-md border border-line-strong bg-surface p-1 shadow-[var(--shadow-lg)]"
+            className="sdt-dropdown-panel absolute top-full left-0 z-30 mt-1 w-52"
           >
             <p className="px-2 py-1 text-[10.5px] font-semibold tracking-wider text-ink-4 uppercase">
               {unit.isQuestion ? `${unit.label} (${unit.blocks.length} khối)` : 'Khối văn bản'}

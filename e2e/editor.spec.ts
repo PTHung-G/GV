@@ -39,8 +39,9 @@ test('toolbar dropdown is not clipped and applies a block format', async ({ page
   await page.goto(DOC);
   await page.locator('#doc-surface').click();
   await page.keyboard.press('Control+Home');
-  await page.getByRole('button', { name: 'Kiểu đoạn', exact: true }).filter({ hasText: 'Văn bản thường' }).click();
-  const menu = page.getByRole('menu');
+  const trigger = page.getByRole('button', { name: 'Kiểu đoạn', exact: true });
+  await trigger.filter({ hasText: 'Văn bản thường' }).click();
+  const menu = page.getByRole('group', { name: 'Kiểu đoạn', exact: true });
   await expect(menu).toBeVisible();
   const box = await menu.boundingBox();
   expect(box && box.height).toBeGreaterThan(100);
@@ -48,6 +49,14 @@ test('toolbar dropdown is not clipped and applies a block format', async ({ page
   await expect(menu).toBeInViewport();
   await menu.getByText('Tiêu đề cấp 2').click();
   await expect(page.locator('#doc-surface h2')).toHaveCount(1);
+  await trigger.press('ArrowDown');
+  const actions = menu.getByRole('button');
+  await expect(actions.first()).toBeFocused();
+  await page.keyboard.press('End');
+  await expect(actions.last()).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(menu).toBeHidden();
+  await expect(trigger).toBeFocused();
 });
 
 test('outline lists the questions and templates overwrite the page', async ({ page }) => {

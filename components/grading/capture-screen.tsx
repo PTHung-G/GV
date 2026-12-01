@@ -249,7 +249,7 @@ export function CaptureScreen() {
                 value={studentId}
                 onChange={(event) => setStudentId(event.target.value)}
                 disabled={Boolean(current)}
-                className="h-10 w-full rounded-md border border-line-strong bg-white px-2 text-[13.5px] text-ink"
+                className="h-10 w-full rounded-md border border-line-strong bg-surface px-2 text-[13.5px] text-ink"
               >
                 <option value="">— Chưa gán, để sau —</option>
                 {students.map((student) => (

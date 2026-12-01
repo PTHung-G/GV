@@ -247,7 +247,7 @@ export function GlobalAiDrawer() {
       {open && (
         <aside
           aria-label="Trợ lý AI toàn trang"
-          className="no-print fixed right-3 bottom-3 z-50 flex h-[min(580px,calc(100dvh-5rem))] w-[min(410px,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-xl border border-line bg-surface shadow-2xl"
+          className="no-print fixed right-3 bottom-3 z-50 flex h-[min(580px,calc(100dvh-5rem))] w-[min(410px,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-lg border border-line bg-surface shadow-2xl"
         >
           {/* Header */}
           <div className="flex items-center justify-between gap-2 border-b border-line bg-surface-2/80 px-3 py-2.5">
@@ -364,13 +364,13 @@ export function GlobalAiDrawer() {
                   )}
                 >
                   {m.role === 'user' ? (
-                    <div className="max-w-[85%] rounded-2xl rounded-br-sm bg-accent px-3 py-2 text-[13px] text-white">
+                    <div className="max-w-[85%] rounded-md rounded-br-sm bg-accent px-3 py-2 text-[13px] text-white">
                       {m.text}
                     </div>
                   ) : (
                     <div
                       className={cn(
-                        'max-w-[95%] rounded-xl border border-line bg-surface-2/60 px-3 py-2 text-[13px] leading-relaxed text-ink',
+                        'max-w-[95%] rounded-md border border-line bg-surface-2/60 px-3 py-2 text-[13px] leading-relaxed text-ink',
                         m.failed && 'border-danger/40 bg-danger-soft/40 text-danger',
                       )}
                     >

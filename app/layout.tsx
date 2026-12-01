@@ -7,6 +7,7 @@ import { AuthDialog } from '@/components/auth-dialog';
 import { WelcomeBonusDialog } from '@/components/welcome-bonus-dialog';
 import { FeedbackPromoBanner } from '@/components/feedback/feedback-promo-banner';
 import { GlobalAiDrawer } from '@/components/global-ai-drawer';
+import { SelectPickerEvents } from '@/components/ui/select-picker-events';
 import { APP_NAME, APP_TAGLINE, BUSINESS } from '@/lib/site';
 
 const base = process.env.NEXT_PUBLIC_BASE_PATH ?? '';
@@ -60,6 +61,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <ThemeProvider>
           <AuthProvider>
             <DocsProvider>
+              <SelectPickerEvents />
               <FeedbackPromoBanner />
               {children}
               <GlobalAiDrawer />

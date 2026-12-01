@@ -234,7 +234,7 @@ export function SlashCommandPopover({
       role="listbox"
       aria-label="Menu lệnh chèn nhanh"
       style={{ position: 'fixed', top: clampedTop, left: clampedLeft, width: 320 }}
-      className="no-print z-50 overflow-hidden rounded-lg border border-line-strong bg-surface p-1.5 shadow-[var(--shadow-lg)]"
+      className="sdt-dropdown-panel no-print z-50 overflow-hidden"
       onMouseDown={(e) => e.preventDefault()}
     >
       <div className="flex items-center justify-between px-2 py-1">
