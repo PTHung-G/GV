@@ -8,7 +8,9 @@ const ANSWER_SECTION_HEADING_RE =
 const POST_END_KEY_HINT_RE =
   /(?:HƯỚNG\s+DẪN\s+CHẤM|ĐÁP\s+ÁN\s+(?:VÀ\s+)?(?:THANG\s+ĐIỂM|BIỂU\s+ĐIỂM|HƯỚNG\s+DẪN)|BẢNG\s+ĐÁP\s+ÁN|LỜI\s+GIẢI\s+CHI\s+TIẾT|\bĐáp\s+án\b)/iu;
 
-const END_OF_EXAM_RE = /^[-–—=\s]*HẾT[-–—=\s]*$/iu;
+export function isExamEndMarker(value: string): boolean {
+  return /^[-–—−_=\s]*HẾT[-–—−_=\s]*$/iu.test(value);
+}
 
 function nodePlainText(node: ChildNode): string {
   if (node.nodeName === '#text' && 'value' in node) {
@@ -94,7 +96,7 @@ export function splitEmbeddedAnswerKey(html: string): SplitExamResult {
   if (splitIdx < 0) {
     for (let i = 0; i < children.length; i += 1) {
       const txt = nodePlainText(children[i]).replace(/\s+/g, ' ').trim();
-      if (!END_OF_EXAM_RE.test(txt)) continue;
+      if (!isExamEndMarker(txt)) continue;
       let afterEnd = i + 1;
       if (
         afterEnd < children.length &&
@@ -142,7 +144,7 @@ export function splitEmbeddedAnswerKey(html: string): SplitExamResult {
 
   for (let k = Math.max(0, examEndIdx - 3); k < examEndIdx; k += 1) {
     const txt = nodePlainText(children[k]).trim();
-    if (END_OF_EXAM_RE.test(txt)) {
+    if (isExamEndMarker(txt)) {
       let keepEnd = k + 1;
       if (
         keepEnd < examEndIdx &&

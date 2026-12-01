@@ -1,5 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { buildReleaseVariants, describeReleaseSource } from "../lib/exam-release/engine";
+import { compileExamMarkdownToHtml } from "../lib/exam-markdown";
 import {
   generateRecipe,
   recipeDomainSize,
@@ -85,6 +86,75 @@ test("Word-style paragraph whitespace and bold option labels preserve replacemen
   expect(buildReleaseVariants(input({
     content, answerKey: [{ label: "1", points: "1", answer: "A" }], codes: ["101"],
   })).variants[0].mapping[0].optionOrder).toHaveLength(4);
+});
+
+test("keeps the exam footer fixed while shuffling a multiple-choice paper", () => {
+  const footer = '<p style="text-align:center">________ HẾT ________</p><p>Thí sinh không được sử dụng tài liệu.</p>';
+  const content = "<h1>ĐỀ THI</h1><h3>PHẦN I. TRẮC NGHIỆM</h3>" +
+    '<p>Thí sinh trả lời từ Câu 1 đến Câu 4. Mỗi câu hỏi thí sinh chỉ chọn một phương án.</p>' +
+    [1, 2, 3, 4].map(n => question(n)).join("") + footer;
+  const source = input({ content });
+  for (const result of [buildReleaseVariants({ ...source, answerKey: [] }, true), buildReleaseVariants(source)]) {
+    expect(new Set(result.variants.map(v => v.examHtml)).size).toBe(3);
+    expect(result.variants.some(v => v.mapping.some(row => row.sourceNo !== row.printedNo))).toBe(true);
+    for (const variant of result.variants) {
+      expect(variant.examHtml.endsWith(footer)).toBe(true);
+      expect(variant.mapping.every(row => row.optionOrder?.length === 4)).toBe(true);
+      for (let i = 0; i < variant.answerKey.length; i++) {
+        const row = variant.mapping[i];
+        expect(variant.answerKey[i].answer).toBe("ABCD"[row.optionOrder!.indexOf("ABCD"[row.sourceNo - 1])]);
+      }
+    }
+  }
+});
+
+test("shuffles the standard AI-authored exam with a student header and combined footer", () => {
+  const content = compileExamMarkdownToHtml([
+    ":::header",
+    "TRƯỜNG THCS | ĐỀ KIỂM TRA",
+    "---",
+    "**Họ và tên thí sinh:** ............ **Số báo danh:** ........ Mã đề: 101",
+    ":::",
+    "### PHẦN I. TRẮC NGHIỆM",
+    "*Thí sinh trả lời từ Câu 1 đến Câu 4. Mỗi câu hỏi thí sinh chỉ chọn một phương án.*",
+    ...[1, 2, 3, 4].flatMap(n => [`**Câu ${n}.** Tính ${n} + 1.`, `A. ${n}`, `B. ${n + 1}`, `C. ${n + 2}`, `D. ${n + 3}`]),
+    "—————— HẾT ——————",
+    "*Thí sinh không được sử dụng tài liệu. Cán bộ coi thi không giải thích gì thêm.*",
+  ].join("\n"));
+  const footer = content.slice(content.lastIndexOf("<p>"));
+  expect(footer).toContain("HẾT");
+  const { variants } = buildReleaseVariants(input({ content, answerKey: [] }), true);
+  for (const variant of variants) {
+    expect(variant.examHtml).toContain(`Mã đề: ${variant.code}`);
+    expect(variant.examHtml.endsWith(footer)).toBe(true);
+    expect(variant.mapping.every(row => row.optionOrder?.length === 4)).toBe(true);
+  }
+});
+
+test("reads split Word choice labels and leaves only actual option references pinned", () => {
+  const content = [
+    "<h3>PHẦN I. TRẮC NGHIỆM</h3>",
+    "<p><b>Câu 1.</b> Cho hai điểm A và B. Khoảng cách là bao nhiêu?</p>",
+    "<p>&nbsp;<strong>A</strong>: 10 cm</p>",
+    "<p><strong>B</strong>. 20 cm</p>",
+    "<p>&#160;C: 30 cm</p>",
+    "<p>D) 40 cm</p>",
+    question(2, true),
+  ].join("\n");
+  const source = input({
+    content, shuffleQuestions: false,
+    answerKey: [{ label: "1", points: "1", answer: "A" }, { label: "2", points: "1", answer: "B" }],
+  });
+  expect(describeReleaseSource(content).questions[0]).toMatchObject({ hasChoices: true, options: ["10 cm", "20 cm", "30 cm", "40 cm"] });
+  for (const variant of buildReleaseVariants(source).variants) {
+    expect(variant.mapping[0].optionOrder).toHaveLength(4);
+    expect(variant.mapping[1].optionOrder).toBeUndefined();
+    expect(variant.examHtml).toContain("Cho hai điểm A và B.");
+    expect(variant.examHtml).toContain("cả A và B");
+    const relabeled = "ABCD"[variant.mapping[0].optionOrder!.indexOf("C")];
+    expect(variant.examHtml).toContain(`<p>&#160;${relabeled}: 30 cm</p>`);
+    expect(variant.answerKey[0].answer).toBe("ABCD"[variant.mapping[0].optionOrder!.indexOf("A")]);
+  }
 });
 
 test("number variations leave formula structure intact and reject changed exponents, duplicate options and linked questions", () => {

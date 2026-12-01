@@ -1,4 +1,5 @@
 import { parseFragment, type DefaultTreeAdapterMap } from "parse5";
+import { isExamEndMarker } from "../exam-answer-split";
 import { examContentHash } from "../exam-revision";
 import { escapeHtml } from "../math";
 import {
@@ -35,6 +36,10 @@ const SECTION_HEADER_RE = /^(?:PHẦN|Phần|SECTION)\s+(?:[IVX]+|\d+|[A-Z])\b/u
 const H_SECTION_RE = /^(?:PHẦN|Phần|SECTION)\s/u;
 const Q_MARKER_RE = /^(?:Câu|Bài)\s+(\d+)(?:\s*\([^)]*điểm\))?\s*[.:)]/iu;
 const Q_NESTED_RE = /(?:^|\n)\s*(?:Câu|Bài)\s+\d+(?:\s*\([^)]*điểm\))?\s*[.:)]/iu;
+const CHOICE_LABEL_RE = /^\s*([A-D])\s*[.):：]/u;
+const OPTION_REFERENCE_RE = /(?<![\p{L}\p{N}])[A-D]\s*(?:và|hoặc|,|đều|and\b|or\b)/iu;
+const EXPLICIT_REFERENCE_RE = /(?:(?:đáp án|phương án|lựa chọn|ý|mệnh đề|phát biểu)\s+[A-D](?![\p{L}\p{N}])|tất cả|cả bốn|cả ba|cả hai|ở trên|nêu trên|câu\s+\d+|(?:all|none|both)\s+of\s+the\s+(?:above|below)|(?:options?|answers?)\s+[A-D]\b)/iu;
+const FOOTER_NOTE_RE = /(?=Thí sinh (?:không được|được) sử dụng tài liệu\b|Cán bộ coi thi không giải thích gì thêm\b)/iu;
 
 function isSectionHeaderNode(node: Node): boolean {
   if (!("tagName" in node)) return false;
@@ -137,16 +142,43 @@ function instructionText(node: Node): string {
 }
 function isStandardInstruction(node: Node): boolean {
   if (!("tagName" in node) || node.tagName !== "p") return false;
-  const lines = instructionText(node).trim().split(/\n+/);
+  const instruction = instructionText(node).trim();
+  // The standard heading includes blank fields for student information.
+  if (/^Họ (?:và )?tên(?: thí sinh)?\s*:\s*[._…\s]+(?:(?:Số báo danh|Lớp)\s*:\s*[._…\s]+)*(?:Mã đề(?: thi)?\s*:?\s*[A-Z0-9_-]+)?$/iu.test(instruction)) return true;
+  const lines = instruction.split(/\n+|(?<=[.!?])\s+(?=\p{Lu})/u);
   return lines.every(line => {
     const value = line.trim().replace(/\s+/g, " ");
     return /^Môn(?: thi)?: [\p{L}\d .–-]+$/iu.test(value) ||
       /^Thời gian(?: làm bài)?: \d+\s*phút(?: \(không kể thời gian phát đề\))?\.?$/iu.test(value) ||
-      /^Chọn (?:một|1) đáp án đúng cho mỗi câu\.?(?: Mỗi câu \d+(?:[.,]\d+)? điểm\.?)?$/iu.test(value);
+      /^Chọn (?:một|1) đáp án đúng cho mỗi câu\.?(?: Mỗi câu \d+(?:[.,]\d+)? điểm\.?)?$/iu.test(value) ||
+      /^Mỗi câu \d+(?:[.,]\d+)? điểm\.?$/iu.test(value) ||
+      /^(?:Thí sinh trả lời từ câu \d+ đến câu \d+|Mỗi câu hỏi thí sinh chỉ chọn một phương án|Trong mỗi ý a\), b\), c\), d\) ở mỗi câu, thí sinh chọn đúng hoặc sai)(?: \(\d+(?:[.,]\d+)? điểm\/câu\))?\.?$/iu.test(value);
   });
 }
 function texts(n: Node): Text[] {
   return n.nodeName === "#text" ? [n as Text] : children(n).flatMap(texts);
+}
+function readChoice(node: Node, content: string, inGrid = false): QuestionOption | null {
+  const loc = node.sourceCodeLocation;
+  const value = text(node);
+  const match = CHOICE_LABEL_RE.exec(value);
+  const lead = texts(node).find(part => part.value.trim())?.sourceCodeLocation;
+  if (!loc || !match || !lead || (!inGrid && !/^\s/u.test(value.slice(match[0].length)))) return null;
+
+  // Use the source bytes for the letter offset because entities such as &nbsp; occupy one decoded character.
+  const rawLead = content.slice(lead.startOffset, lead.endOffset);
+  const rawLabel = /^(?:\s|&(?:nbsp|ensp|emsp|thinsp|#0*160|#x0*a0);)*([A-D])/iu.exec(rawLead);
+  if (!rawLabel || rawLabel[1] !== match[1]) return null;
+  const start = lead.startOffset + rawLabel[0].length - 1;
+  return {
+    start: loc.startOffset,
+    end: loc.endOffset,
+    label: { start, end: start + 1, text: match[1] },
+    letter: match[1],
+  };
+}
+function optionBody(content: string, option: QuestionOption): string {
+  return text(parseFragment(content.slice(option.start, option.end))).replace(CHOICE_LABEL_RE, "").trim();
 }
 function attr(n: Node, name: string): string {
   return "attrs" in n
@@ -251,11 +283,17 @@ function parse(
       q.no = idx + 1;
     });
   }
+  const lastQuestion = out[out.length - 1];
+  const footer = ast.childNodes.find(node =>
+    node.sourceCodeLocation && node.sourceCodeLocation.startOffset > lastQuestion.start &&
+    "tagName" in node && /^(p|h[1-6])$/.test(node.tagName) &&
+    isExamEndMarker(children(node).map(instructionText).join("").split(FOOTER_NOTE_RE, 1)[0]),
+  );
   // Section headers are fixed separators, never attached to a moving question.
   for (let i = 0; i < out.length; i++) {
     const q = out[i];
     const requireMovableContext = canMoveInSection?.(q.section) ?? false;
-    let end = out[i + 1]?.start ?? content.length;
+    let end = out[i + 1]?.start ?? footer?.sourceCodeLocation?.startOffset ?? content.length;
     for (const n of ast.childNodes) {
       const loc = n.sourceCodeLocation;
       if (loc && loc.startOffset > q.start && loc.startOffset < end && isSectionHeaderNode(n))
@@ -280,39 +318,13 @@ function parse(
       const cells = children(grid).filter(
         (n) => n.nodeName !== "#text" || text(n).trim(),
       );
-      if (cells.length === 4) {
-        const opts: QuestionOption[] = [];
-        for (let j = 0; j < 4; j++) {
-          const cell = cells[j],
-            loc = cell.sourceCodeLocation,
-            t = texts(cell).find((t) => t.value.trim()),
-            m = t && /^\s*([A-D])\s*[.)]/.exec(t.value);
-          if (!loc || !t?.sourceCodeLocation || !m || m[1] !== "ABCD"[j]) {
-            opts.length = 0;
-            break;
-          }
-          const p = t.sourceCodeLocation.startOffset + m[0].indexOf(m[1]);
-          if (content[p] !== m[1]) {
-            opts.length = 0;
-            break;
-          }
-          opts.push({
-            start: loc.startOffset,
-            end: loc.endOffset,
-            label: { start: p, end: p + 1, text: m[1] },
-            letter: m[1],
-          });
-        }
-        if (opts.length === 4) q.options = opts;
-      }
+      const options = cells.map(cell => readChoice(cell, content, true));
+      if (options.length === 4 && options.every((option, i): option is QuestionOption => option?.letter === "ABCD"[i]))
+        q.options = options;
     } else {
       const lineOptions = nodes.slice(1).flatMap((node, index) => {
-        const loc = node.sourceCodeLocation;
-        const lead = texts(node).find(t => t.value.trim());
-        const match = lead && /^\s*([A-D])[.)](?:\s|$)/.exec(lead.value);
-        if (!loc || !lead?.sourceCodeLocation || !match || !/^\s*[A-D][.)]\s/u.test(text(node))) return [];
-        const start = lead.sourceCodeLocation.startOffset + match[0].indexOf(match[1]);
-        return [{ index, start: loc.startOffset, end: loc.endOffset, label: { start, end: start + 1, text: match[1] }, letter: match[1] }];
+        const option = "tagName" in node && readChoice(node, content);
+        return option ? [{ ...option, index }] : [];
       });
       if (lineOptions.length === 4 && lineOptions.every((o, i) =>
         o.index === lineOptions[0].index + i && o.letter === "ABCD"[i]
@@ -371,17 +383,12 @@ function parse(
         next.start = begin;
       }
     }
-    q.dependent =
-      /(?:\b[A-D]\s*(?:và|hoặc|,|đều|and\b|or\b)|(?:đáp án|phương án|lựa chọn|ý|mệnh đề|phát biểu)\s+(?:[A-D]|[a-d]\b)|tất cả|cả bốn|cả ba|cả hai|ở trên|nêu trên|câu\s+\d+|(?:all|none|both)\s+of\s+the\s+(?:above|below)|(?:options?|answers?)\s+[A-D]\b)/iu.test(
-        nodes
-          .filter(
-            (n) =>
-              !n.sourceCodeLocation || n.sourceCodeLocation.startOffset < q.end,
-          )
-          .map(text)
-          .join(" ")
-          .replace(/^\s*(?:Câu|Bài)\s+\d+(?:\s*\([^)]*điểm\))?\s*[.:)]/iu, ""),
-      );
+    const body = nodes.filter(n => !n.sourceCodeLocation || n.sourceCodeLocation.startOffset < q.end)
+      .map(text).join(" ").trim().replace(Q_MARKER_RE, "");
+    // A–D can name mathematical objects in a stem. Bare references in choices may depend on option positions.
+    q.dependent = EXPLICIT_REFERENCE_RE.test(body) || (q.options
+      ? q.options.some(option => OPTION_REFERENCE_RE.test(optionBody(content, option)))
+      : OPTION_REFERENCE_RE.test(body));
   }
   return out;
 }
@@ -438,7 +445,7 @@ function replacementSource(content: string, question: Question) {
   const score = /^\(\s*[\d.,]+\s*điểm\s*\)\s*/iu.exec(rest)?.[0] ?? "";
   const stem = rest.slice(score.length);
   if (!stem || /(?:dựa vào|quan sát|sử dụng|theo)\s+(?:(?:các|thông tin|dữ kiện|nội dung)\s+)*(?:hình|bảng|biểu đồ|đồ thị|đoạn|ngữ liệu|văn bản|đề bài|câu)|hình\s+(?:bên|sau|dưới)|the (?:passage|figure|table|diagram)\b/iu.test(stem)) return null;
-  const options = question.options.map(option => releaseQuestionText(text(parseFragment(content.slice(option.start, option.end)))).replace(/^[A-D]\s*[.)]\s*/u, ""));
+  const options = question.options.map(option => releaseQuestionText(optionBody(content, option)));
   if (options.some(option => !option)) return null;
   return { stem, options, marker: score ? `${marker[0]} ${score.trim()}` : marker[0], uid: attr(head, "data-bank-uid") || undefined };
 }
