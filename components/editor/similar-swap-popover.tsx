@@ -6,6 +6,7 @@ import {
   Check,
   FolderKanban,
   Globe,
+  GripHorizontal,
   Image as ImageIcon,
   Loader2,
   Plus,
@@ -25,6 +26,7 @@ import {
 } from '@/lib/curated-bank/render';
 import type { CuratedSimilarCandidate } from '@/lib/curated-bank/types';
 import { cn } from '@/lib/utils';
+import { useDraggableOffset } from '@/lib/use-draggable-offset';
 import type { SwapSimilarTarget } from './block-gutter-handle';
 
 type BankSourceMode = 'public' | 'private';
@@ -101,6 +103,7 @@ export function SimilarSwapPopover({
   onClose: () => void;
 }) {
   const popRef = useRef<HTMLDivElement>(null);
+  const { offset, onDragStart } = useDraggableOffset(target, popRef);
   const [bankSource, setBankSource] = useState<BankSourceMode>('public');
   const [difficultyMode, setDifficultyMode] = useState<DifficultyMode>('same');
   const [loading, setLoading] = useState(true);
@@ -271,17 +274,21 @@ export function SimilarSwapPopover({
       role="dialog"
       aria-label="Đổi câu tương tự tức thì"
       data-similar-swap-popover=""
+      style={{ transform: `translate3d(${offset.x}px, ${offset.y}px, 0)` }}
       className="no-print fixed inset-x-3 bottom-3 z-50 flex max-h-[calc(100dvh-4rem)] flex-col overflow-hidden rounded-lg border border-line-strong bg-surface shadow-[var(--shadow-lg)] sm:inset-x-auto sm:top-16 sm:right-4 sm:bottom-auto sm:w-[min(452px,calc(100vw-32px))] sm:max-h-[calc(100dvh-5rem)]"
     >
       {/* Header */}
-      <div className="flex items-start justify-between gap-2 border-b border-line bg-surface-2/60 px-3 py-2.5">
+      <div
+        onPointerDown={onDragStart}
+        title="Kéo để di chuyển hộp thoại"
+        className="flex shrink-0 touch-none cursor-grab select-none items-start justify-between gap-2 border-b border-line bg-surface-2/60 px-3 py-2.5 active:cursor-grabbing"
+      >
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="inline-flex items-center gap-1 text-[13px] font-semibold text-ink">
               <RefreshCw className="size-3.5 text-accent" aria-hidden />
               Đổi câu tương tự
             </span>
-
           </div>
           <p className="mt-0.5 truncate text-[11px] text-ink-3">
             {target.label}
@@ -291,6 +298,7 @@ export function SimilarSwapPopover({
               : ''}
           </p>
         </div>
+        <GripHorizontal className="mt-1 size-4 shrink-0 text-ink-4" aria-hidden />
         <button
           type="button"
           aria-label="Đóng bảng đổi câu tương tự"

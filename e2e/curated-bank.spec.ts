@@ -111,6 +111,25 @@ test.describe('Curated 15k Question Bank & 0ms Swap Similar', () => {
     await expect(popover.getByText('Câu hiện tại', { exact: true })).toBeVisible();
     const replaceBtn = popover.getByRole('button', { name: 'Thay câu này' }).first();
     await expect(replaceBtn).toBeVisible({ timeout: 8000 });
+
+    const handle = popover.getByTitle('Kéo để di chuyển hộp thoại');
+    const initialBox = (await popover.boundingBox())!;
+    const handleBox = (await handle.boundingBox())!;
+    const pointerX = handleBox.x + 48;
+    const pointerY = handleBox.y + 16;
+    await page.mouse.move(pointerX, pointerY);
+    await page.mouse.down();
+    await page.mouse.move(pointerX - 180, pointerY - 24, { steps: 8 });
+    await expect.poll(async () => Math.round((await popover.boundingBox())!.x - initialBox.x)).toBe(-180);
+    await expect.poll(async () => Math.round((await popover.boundingBox())!.y - initialBox.y)).toBe(-24);
+    await page.mouse.up();
+
+    await page.mouse.move(pointerX - 180, pointerY - 24);
+    await page.mouse.down();
+    await page.mouse.move(1, 1, { steps: 8 });
+    await page.mouse.up();
+    await expect.poll(async () => Math.round((await popover.boundingBox())!.x)).toBe(0);
+    await expect.poll(async () => Math.round((await popover.boundingBox())!.y)).toBe(0);
     await replaceBtn.click();
 
     await expect(popover).toBeHidden();
@@ -137,6 +156,7 @@ test.describe('Curated 15k Question Bank & 0ms Swap Similar', () => {
     await page.locator('[data-swap-similar-btn]').click();
     const swapPop = page.locator('[data-similar-swap-popover]');
     await expect(swapPop).toBeVisible();
+    await expect.poll(async () => (await swapPop.boundingBox())!.x).toBe(initialBox.x);
     await swapPop.getByRole('tab', { name: 'Kho cá nhân' }).click();
     await expect(swapPop).toContainText('câu từ kho cá nhân', { timeout: 8000 });
     await swapPop.getByRole('button', { name: 'Thay câu này' }).first().click();
