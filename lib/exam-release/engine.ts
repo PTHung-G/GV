@@ -1,5 +1,6 @@
-import { parseFragment, serialize, type DefaultTreeAdapterMap } from "parse5";
+import { parseFragment, type DefaultTreeAdapterMap } from "parse5";
 import { examContentHash } from "../exam-revision";
+import { escapeHtml } from "../math";
 import {
   formatTfStatements,
   normalizeRubric,
@@ -13,8 +14,8 @@ import type {
   AnswerKeyQuestion,
 } from "./types";
 import { generateRecipe, recipeDomainSize } from "./recipes";
+import { approvedReplacementAnswer, containsNumericData, matchesNumericVariation, numericReleaseIssue, RELEASE_CODE_RE, releaseQuestionText, replacementKey, validReleaseReplacement } from "./replacement-content";
 type Node = DefaultTreeAdapterMap["node"];
-type Element = DefaultTreeAdapterMap["element"];
 type Text = DefaultTreeAdapterMap["textNode"];
 type Patch = { start: number; end: number; text: string };
 type QuestionOption = { start: number; end: number; label: Patch; letter: string };
@@ -166,7 +167,7 @@ function shuffled<T>(items: T[], random: () => number): T[] {
 function parse(
   content: string,
   groupStarts: number[] = [],
-  requireMovableContext = false,
+  canMoveInSection?: (section: number) => boolean,
 ): Question[] {
   const errors: unknown[] = [];
   const ast = parseFragment(content, {
@@ -235,6 +236,7 @@ function parse(
   // Section headers are fixed separators, never attached to a moving question.
   for (let i = 0; i < out.length; i++) {
     const q = out[i];
+    const requireMovableContext = canMoveInSection?.(q.section) ?? false;
     let end = out[i + 1]?.start ?? content.length;
     for (const n of ast.childNodes) {
       const loc = n.sourceCodeLocation;
@@ -245,6 +247,7 @@ function parse(
     const nodes = ast.childNodes.filter(
       (n) =>
         n.sourceCodeLocation &&
+        (n.nodeName !== "#text" || text(n).trim()) &&
         n.sourceCodeLocation.startOffset >= q.start &&
         n.sourceCodeLocation.endOffset <= q.end,
     );
@@ -285,10 +288,25 @@ function parse(
         if (opts.length === 4) q.options = opts;
       }
     } else {
-      const tfParsed = extractTfStatements(nodes, content);
-      if (tfParsed) {
-        q.tfStatements = tfParsed.items;
-        structuredEndOffset = tfParsed.containerEnd;
+      const lineOptions = nodes.slice(1).flatMap((node, index) => {
+        const loc = node.sourceCodeLocation;
+        const lead = texts(node).find(t => t.value.trim());
+        const match = lead && /^\s*([A-D])[.)](?:\s|$)/.exec(lead.value);
+        if (!loc || !lead?.sourceCodeLocation || !match || !/^\s*[A-D][.)]\s/u.test(text(node))) return [];
+        const start = lead.sourceCodeLocation.startOffset + match[0].indexOf(match[1]);
+        return [{ index, start: loc.startOffset, end: loc.endOffset, label: { start, end: start + 1, text: match[1] }, letter: match[1] }];
+      });
+      if (lineOptions.length === 4 && lineOptions.every((o, i) =>
+        o.index === lineOptions[0].index + i && o.letter === "ABCD"[i]
+      )) {
+        q.options = lineOptions;
+        structuredEndOffset = lineOptions[3].end;
+      } else {
+        const tfParsed = extractTfStatements(nodes, content);
+        if (tfParsed) {
+          q.tfStatements = tfParsed.items;
+          structuredEndOffset = tfParsed.containerEnd;
+        }
       }
     }
     if (structuredEndOffset !== null) {
@@ -336,7 +354,7 @@ function parse(
       }
     }
     q.dependent =
-      /(?:\b[A-D]\s*(?:và|hoặc|,|đều)|(?:đáp án|phương án|lựa chọn|ý|mệnh đề|phát biểu)\s+(?:[A-D]|[a-d]\b)|tất cả|cả bốn|cả ba|cả hai|ở trên|nêu trên|câu\s+\d+)/iu.test(
+      /(?:\b[A-D]\s*(?:và|hoặc|,|đều|and\b|or\b)|(?:đáp án|phương án|lựa chọn|ý|mệnh đề|phát biểu)\s+(?:[A-D]|[a-d]\b)|tất cả|cả bốn|cả ba|cả hai|ở trên|nêu trên|câu\s+\d+|(?:all|none|both)\s+of\s+the\s+(?:above|below)|(?:options?|answers?)\s+[A-D]\b)/iu.test(
         nodes
           .filter(
             (n) =>
@@ -349,46 +367,147 @@ function parse(
   }
   return out;
 }
+function questionLabel(q: Question) {
+  return q.section ? `Phần ${q.section} · Câu ${q.displayNo}` : `Câu ${q.displayNo}`;
+}
+
+export function describeReleaseSource(content: string) {
+  const html = normalizeContainerDivs(content);
+  const headers = parseFragment(html).childNodes.filter(isSectionHeaderNode).map(node => text(node).trim());
+  try {
+    const questions = parse(html);
+    const protectedNos = referencedQuestions(html, questions);
+    return {
+      questions: questions.map(q => {
+        const source = protectedNos.has(q.displayNo) ? null : replacementSource(html, q);
+        return {
+          no: q.no, label: questionLabel(q), section: q.section,
+          hasChoices: Boolean(q.options), hasStatements: Boolean(q.tfStatements && !q.options),
+          canReplace: Boolean(source),
+          hasNumericData: containsNumericData(source?.stem ?? ""),
+          numericIssue: source && numericReleaseIssue(source.stem),
+          stem: source?.stem,
+          options: source?.options,
+        };
+      }),
+      sections: [...new Set(questions.map(q => q.section))].map(section => ({
+        section, label: headers[section - 1] ?? "Toàn đề",
+        count: questions.filter(q => q.section === section).length,
+      })),
+    };
+  } catch {
+    return { questions: [], sections: [] };
+  }
+}
+
+function replacementSource(content: string, question: Question) {
+  if (!question.options || question.dependent) return null;
+  const blocks = parseFragment(content.slice(question.start, question.end)).childNodes
+    .filter(node => node.nodeName !== "#text" || text(node).trim());
+  const [head, ...choices] = blocks;
+  if (!head || !("tagName" in head) || !/^(p|h[1-6])$/.test(head.tagName)) return null;
+  const grid = choices.length === 1 && attr(choices[0], "class").split(/\s/).includes("doc-grid");
+  if (!grid && (choices.length !== 4 || choices.some(node => !("tagName" in node) || node.tagName !== "p"))) return null;
+  // Reject questions where text extraction would discard a figure, equation object,
+  // superscript, table, or another non-text part of the question.
+  const plain = (node: Node): boolean => !("tagName" in node) ||
+    (/^(p|h[1-6]|div|span|strong|b|i|em|u)$/.test(node.tagName) && !attr(node, "data-latex") && children(node).every(plain));
+  if (blocks.some(node => !plain(node))) return null;
+  const raw = text(head).normalize("NFC").replace(/[ \t\r\n]+/gu, " ").trim();
+  const marker = Q_MARKER_RE.exec(raw);
+  if (!marker) return null;
+  const rest = raw.slice(marker[0].length).trim();
+  const score = /^\(\s*[\d.,]+\s*điểm\s*\)\s*/iu.exec(rest)?.[0] ?? "";
+  const stem = rest.slice(score.length);
+  if (!stem || /(?:dựa vào|quan sát|sử dụng|theo)\s+(?:(?:các|thông tin|dữ kiện|nội dung)\s+)*(?:hình|bảng|biểu đồ|đồ thị|đoạn|ngữ liệu|văn bản|đề bài|câu)|hình\s+(?:bên|sau|dưới)|the (?:passage|figure|table|diagram)\b/iu.test(stem)) return null;
+  const options = question.options.map(option => releaseQuestionText(text(parseFragment(content.slice(option.start, option.end)))).replace(/^[A-D]\s*[.)]\s*/u, ""));
+  if (options.some(option => !option)) return null;
+  return { stem, options, marker: score ? `${marker[0]} ${score.trim()}` : marker[0], uid: attr(head, "data-bank-uid") || undefined };
+}
+
+function referencedQuestions(html: string, questions: Question[]) {
+  const protectedNos = new Set<number>();
+  for (const question of questions) {
+    const body = text(parseFragment(html.slice(question.start, question.end))).trim().replace(Q_MARKER_RE, "");
+    for (const match of body.matchAll(/(?:theo|ở|tại|trong|của|xem|như|từ)\s+câu\s+(\d+)/giu)) {
+      protectedNos.add(Number(match[1]));
+    }
+  }
+  return protectedNos;
+}
+
+export function readReleaseReplacementSources(content: string) {
+  const html = normalizeContainerDivs(content);
+  const questions = parse(html);
+  const protectedNos = referencedQuestions(html, questions);
+  return questions.map(question => ({
+    no: question.no,
+    label: questionLabel(question),
+    ...(protectedNos.has(question.displayNo) ? null : replacementSource(html, question)),
+  }));
+}
 function keyNo(q: AnswerKeyQuestion): number {
-  const m = /^(?:Câu\s*)?(\d+)[.:)]?$/iu.exec(q.label.trim());
-  if (!m) fail("Nhãn đáp án cần là số câu hoặc “Câu N”.");
+  const m = /^(?:(?:Câu|Bài)\s*)?(\d+)[.:)]?$/iu.exec(q.label.trim());
+  if (!m || (q.displayNo !== undefined && q.displayNo !== Number(m[1])))
+    fail("Nhãn đáp án và số câu không khớp.");
   return Number(m[1]);
+}
+
+function alignKey(questions: Question[], key: AnswerKeyQuestion[]) {
+  const byNumber = new Map<number, Question[]>();
+  for (const question of questions) {
+    const matches = byNumber.get(question.displayNo) ?? [];
+    matches.push(question);
+    byNumber.set(question.displayNo, matches);
+  }
+  const exact = new Map(questions.map(q => [`${q.section}:${q.displayNo}`, q]));
+  const aligned = new Map<number, AnswerKeyQuestion>();
+  const legacyOrdered = key.every(q => q.sectionNo === undefined) &&
+    key.length === questions.length &&
+    key.every((q, i) => keyNo(q) === questions[i].displayNo);
+  for (const [index, answer] of key.entries()) {
+    const no = keyNo(answer);
+    const matches = byNumber.get(no);
+    const question = answer.sectionNo !== undefined
+      ? exact.get(`${answer.sectionNo}:${no}`)
+      : matches?.length === 1 ? matches[0] : legacyOrdered ? questions[index] : undefined;
+    if (!question || aligned.has(question.no))
+      fail(`Barem có câu sai hoặc trùng vị trí: ${answer.sectionNo ? `Phần ${answer.sectionNo} · ` : ""}${answer.label}.`);
+    if ((question.options && answer.type && answer.type !== "mc") ||
+        (question.tfStatements && question.tfStatements.length === 4 && answer.type === "mc"))
+      fail(`Dạng câu của barem không khớp với đề ở câu ${question.displayNo}.`);
+    aligned.set(question.no, {
+      ...answer,
+      sectionNo: question.section || undefined,
+      displayNo: question.displayNo,
+    });
+  }
+  if (aligned.size !== questions.length) fail("Số câu trong đề không khớp một-một với barem.");
+  return aligned;
 }
 
 const PRESERVED_DIV_CLASSES = new Set(["doc-header", "doc-grid", "doc-tf-list"]);
 const BLOCK_TAGS = new Set(["p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "table", "figure", "blockquote"]);
 
-type ChildNode = DefaultTreeAdapterMap["childNode"];
-
 /** Unwraps generic wrapper `<div>`s and converts inline-only `<div>`s to `<p>` so contentEditable/AI markup shuffles cleanly. */
 function normalizeContainerDivs(rawHtml: string): string {
-  const frag = parseFragment(rawHtml);
-  const flatten = (nodes: ChildNode[]): ChildNode[] => {
-    const out: ChildNode[] = [];
-    for (const node of nodes) {
-      if ("tagName" in node && node.tagName === "div") {
-        const cls = attr(node, "class").split(/\s+/).filter(Boolean);
-        if (!cls.some((c) => PRESERVED_DIV_CLASSES.has(c))) {
-          const kids = node.childNodes;
-          const hasBlockChild = kids.some((k) => "tagName" in k && BLOCK_TAGS.has(k.tagName));
-          if (hasBlockChild) {
-            out.push(...flatten(kids));
-            continue;
-          }
-          (node as Element).tagName = "p";
-          (node as Element).nodeName = "p";
-        }
-      }
-      out.push(node);
-    }
-    return out;
-  };
-  const nextNodes = flatten(frag.childNodes);
-  for (const n of nextNodes) {
-    if ("parentNode" in n) n.parentNode = frag;
+  const edits: Patch[] = [];
+  function visit(node: Node) {
+    if (!("tagName" in node) || node.tagName !== "div") return;
+    if (attr(node, "class").split(/\s+/).some(c => PRESERVED_DIV_CLASSES.has(c))) return;
+    const location = node.sourceCodeLocation;
+    if (!location?.startTag || !location.endTag) return;
+    const open = location.startTag;
+    const close = location.endTag;
+    const unwrap = node.childNodes.some(child => "tagName" in child && BLOCK_TAGS.has(child.tagName));
+    edits.push(
+      { start: open.startOffset, end: open.endOffset, text: unwrap ? "" : rawHtml.slice(open.startOffset, open.endOffset).replace(/^<div/i, "<p") },
+      { start: close.startOffset, end: close.endOffset, text: unwrap ? "" : "</p>" },
+    );
+    if (unwrap) node.childNodes.forEach(visit);
   }
-  frag.childNodes = nextNodes;
-  return serialize(frag);
+  parseFragment(rawHtml, { sourceCodeLocationInfo: true }).childNodes.forEach(visit);
+  return patch(rawHtml, edits);
 }
 
 /** Updates any `Mã đề: XXX` badge inside the exam header slice so variant `102` never prints `Mã đề: 101`. */
@@ -403,7 +522,9 @@ function syncHeaderExamCode(examHtml: string, code: string): string {
   );
   return replaced + tail;
 }
-export function buildReleaseVariants(input: ReleaseInput): ReleaseBuild {
+export function buildReleaseVariants(input: ReleaseInput): ReleaseBuild;
+export function buildReleaseVariants(input: ReleaseInput, paperOnly: boolean): ReleaseBuild<true>;
+export function buildReleaseVariants(input: ReleaseInput, paperOnly = false): ReleaseBuild | ReleaseBuild<true> {
   if (!input || !input.reviewed)
     throw new Error("Hãy rà soát đề và barem rồi xác nhận trước khi chốt.");
   if (
@@ -424,7 +545,7 @@ export function buildReleaseVariants(input: ReleaseInput): ReleaseBuild {
     input.codes.length < 1 ||
     input.codes.length > 12 ||
     input.codes.some(
-      (c) => typeof c !== "string" || !/^[A-Za-z0-9_-]{1,24}$/.test(c),
+      (c) => typeof c !== "string" || !RELEASE_CODE_RE.test(c),
     ) ||
     new Set(input.codes).size !== input.codes.length
   )
@@ -438,105 +559,74 @@ export function buildReleaseVariants(input: ReleaseInput): ReleaseBuild {
     throw new Error(
       "Đề đã thay đổi so với barem. Hãy cập nhật đáp án trước khi chốt.",
     );
-  const workingContent = normalizeContainerDivs(input.content);
-  if (
-    !Array.isArray(input.answerKey) ||
-    !input.answerKey.length ||
-    input.answerKey.length > 200
-  )
+  const settings = new Map((input.sections ?? []).map(rule => [rule.section, rule]));
+  if (settings.size !== (input.sections?.length ?? 0) || [...settings.values()].some(rule =>
+    !Number.isInteger(rule.section) || rule.section < 0 ||
+    [rule.questions, rule.choices, rule.statements].some(flag => typeof flag !== "boolean")
+  )) fail("Thiết lập từng phần không hợp lệ.");
+  const sectionRules = (section: number) => settings.get(section) ?? {
+    questions: settings.size === 0 && input.shuffleQuestions,
+    choices: settings.size === 0 && input.shuffleOptions,
+    statements: settings.size === 0 && input.shuffleOptions,
+  };
+  const hasQuestionShuffle = input.sections?.length ? input.sections.some(rule => rule.questions) : input.shuffleQuestions;
+  const hasOptionShuffle = input.sections?.length ? input.sections.some(rule => rule.choices || rule.statements) : input.shuffleOptions;
+  const transform = hasQuestionShuffle || hasOptionShuffle || !!input.recipes?.length || !!input.replacements?.length;
+  const workingContent = transform ? normalizeContainerDivs(input.content) : input.content;
+  if (!Array.isArray(input.answerKey) || input.answerKey.length > 200 || (!paperOnly && !input.answerKey.length))
     throw new Error("Barem cần từ 1 đến 200 câu.");
-  const key = input.answerKey.map((q) => ({
-    ...q,
-    steps: q.steps?.map((s) => ({ ...s })),
-  }));
-  if (
-    key.some(
-      (q) =>
-        q.type === "mc" &&
-        (!/^[A-D]$/i.test(q.answer?.trim()) || q.steps?.length),
-    )
-  )
-    throw new Error(
-      "Câu trắc nghiệm phải có đúng một đáp án A–D và không có thang bước tự luận.",
-    );
-  const rawNos = key.map(keyNo);
-  const hasExplicitSection = key.some(
-    (q) => typeof q.sectionNo === "number" && q.sectionNo > 0,
+  if (!transform && input.codes.length !== 1)
+    throw new Error("Nhiều mã giống nhau: hãy bật trộn hoặc xuất một mã giữ nguyên.");
+  const retained = !transform && paperOnly && !input.answerKey.length;
+  const groups = input.groups ?? [];
+  const questions = retained ? [] : parse(
+    transform ? workingContent : normalizeContainerDivs(workingContent),
+    groups.map(g => g.questionNos[0]),
+    hasQuestionShuffle ? section => sectionRules(section).questions : undefined,
   );
-  if (hasExplicitSection) {
-    const seen = new Set<string>();
-    for (let i = 0; i < key.length; i++) {
-      const pair = `${key[i].sectionNo ?? 0}:${rawNos[i]}`;
-      if (seen.has(pair)) throw new Error("Barem có số câu trùng.");
-      seen.add(pair);
+  if ([...settings.keys()].some(section => !questions.some(q => q.section === section)) && !retained)
+    fail("Có phần đã thay đổi. Hãy kiểm tra thiết lập từng phần.");
+  const key = paperOnly ? new Map<number, AnswerKeyQuestion>() : alignKey(questions, input.answerKey);
+  const sourceKeys = questions.flatMap(q => key.get(q.no) ?? []);
+  const buildRubric = (answers: AnswerKeyQuestion[]) => {
+    const rubric = rubricFromAnswerKey(answers.map((answer, i) => ({
+      ...answer, sectionNo: undefined, label: String(questions[i].no),
+    })));
+    return normalizeRubric({ questions: rubric.questions.map(q => {
+      const index = questions.findIndex(question => question.no === q.no);
+      const answer = answers[index];
+      return { ...q, label: answer.label, sectionNo: answer.sectionNo, displayNo: answer.displayNo };
+    }) });
+  };
+  const rubric = paperOnly ? null : buildRubric(sourceKeys);
+  const sectionByNo = new Map(questions.map(question => [question.no, question.section]));
+  const sectionTotals = (value: NonNullable<typeof rubric>) => {
+    const totals = new Map<number, number>();
+    for (const question of value.questions) {
+      const section = sectionByNo.get(question.no);
+      if (section === undefined) fail("Có câu trong barem không thuộc phần nào của đề.");
+      totals.set(section, (totals.get(section) ?? 0) + Math.round(question.points * 100));
     }
-  } else if (new Set(rawNos).size !== rawNos.length) {
-    let sec = 1;
-    const seen = new Set<string>();
-    for (let i = 0; i < key.length; i++) {
-      if (i > 0 && rawNos[i] <= rawNos[i - 1]) {
-        if (
-          key[i].type &&
-          key[i - 1].type &&
-          key[i].type !== key[i - 1].type
-        ) {
-          sec++;
-        } else {
-          throw new Error("Barem có số câu trùng.");
-        }
-      }
-      const pair = `${sec}:${rawNos[i]}`;
-      if (seen.has(pair)) throw new Error("Barem có số câu trùng.");
-      seen.add(pair);
-      key[i].sectionNo = sec;
-      key[i].displayNo = key[i].displayNo ?? rawNos[i];
-    }
-  }
-  const hasKeySections = key.some(
-    (q) => typeof q.sectionNo === "number" && q.sectionNo > 0,
-  );
-  const nos =
-    hasKeySections || new Set(rawNos).size !== rawNos.length
-      ? key.map((_, i) => i + 1)
-      : rawNos;
-  const rubric = normalizeRubric(rubricFromAnswerKey(key));
-  if (rubric.questions.filter((q) => q.type === "mc").length > 60)
-    throw new Error("Phiếu tô hỗ trợ tối đa 60 câu A–D.");
-  const transform =
-    input.shuffleQuestions || input.shuffleOptions || !!input.recipes?.length;
+    return totals;
+  };
+  const originalTotals = rubric ? sectionTotals(rubric) : null;
+  if (rubric && rubric.questions.filter(q => q.type === "mc").length > 60)
+    fail("Phiếu tô hỗ trợ tối đa 60 câu A–D.");
   if (!transform) {
-    if (input.codes.length !== 1)
-      throw new Error(
-        "Nhiều mã giống nhau: hãy bật trộn hoặc xuất một mã giữ nguyên.",
-      );
     return {
       algorithmVersion: 1,
-      warnings: [
-        "Giữ nguyên HTML nguồn; không phân tích hay thay đổi cấu trúc câu.",
-      ],
-      questions: nos.map((no, i) => ({
-        no,
-        label: key[i].label,
-        canShuffleOptions: false,
-        warnings: ["Bản giữ nguyên chưa xác minh cấu trúc lựa chọn."],
-      })),
-      variants: [
-        {
-          code: input.codes[0],
-          examHtml: syncHeaderExamCode(workingContent, input.codes[0]),
-          answerKey: key,
-          rubric,
-          mapping: nos.map((no) => ({ sourceNo: no, printedNo: no })),
-        },
-      ],
+      warnings: paperOnly ? ["Bản xem trước đề học sinh chưa kèm barem."] : ["Giữ nguyên vị trí và nội dung của các câu."],
+      questions: questions.map(q => ({ no: q.no, label: questionLabel(q), canShuffleOptions: false, warnings: [] })),
+      variants: [{
+        code: input.codes[0],
+        examHtml: syncHeaderExamCode(workingContent, input.codes[0]),
+        answerKey: sourceKeys,
+        rubric,
+        mapping: questions.map(({ no }) => ({ sourceNo: no, printedNo: no })),
+      }],
     };
   }
-  const questions = parse(
-    workingContent,
-    (input.groups ?? []).map((g) => g.questionNos[0]),
-    input.shuffleQuestions,
-  );
-  if (input.shuffleQuestions) {
+  if (hasQuestionShuffle) {
     const ast = parseFragment(workingContent, { sourceCodeLocationInfo: true });
     const firstSection = ast.childNodes.find((n) => isSectionHeaderNode(n));
     if (
@@ -556,7 +646,7 @@ export function buildReleaseVariants(input: ReleaseInput): ReleaseBuild {
         "Hãy xác nhận các đoạn trước phần đầu là hướng dẫn chung; ngữ liệu riêng cần đặt ngay trước nhóm câu.",
       );
     for (const first of questions.filter(
-      (q, i) => i === 0 || q.section !== questions[i - 1].section,
+      (q, i) => sectionRules(q.section).questions && (i === 0 || q.section !== questions[i - 1].section),
     )) {
       const headerEnd = Math.max(
         0,
@@ -575,12 +665,16 @@ export function buildReleaseVariants(input: ReleaseInput): ReleaseBuild {
           n.sourceCodeLocation.startOffset >= headerEnd &&
           n.sourceCodeLocation.endOffset <= first.start &&
           "tagName" in n &&
-          n.tagName === "p" &&
-          text(n).trim(),
+          ((n.tagName === "p" && text(n).trim()) || ["table", "figure", "blockquote"].includes(n.tagName)),
       );
       if (before.length) {
         if (input.groups?.some((g) => g.questionNos[0] === first.no)) {
           first.start = before[0].sourceCodeLocation!.startOffset;
+        } else if (before.some(node =>
+          /(?:đọc|dựa vào|sử dụng|cho)\s+(?:đoạn|ngữ liệu|văn bản|bảng|hình|thông tin|dữ kiện)|(?:dùng|chung)\s+cho\s+(?:các\s+)?câu/iu.test(text(node)) ||
+          ("tagName" in node && ["figure", "table", "blockquote"].includes(node.tagName))
+        )) {
+          fail(`Có ngữ liệu trước ${questionLabel(first)}. Hãy chọn nhóm câu dùng chung hoặc giữ thứ tự phần đó.`);
         } else if (!input.globalInstructionsReviewed)
           fail(
             "Có đoạn văn trước câu đầu: hãy xác nhận đây chỉ là hướng dẫn chung, tạo nhóm ngữ cảnh hoặc tắt trộn câu.",
@@ -591,8 +685,9 @@ export function buildReleaseVariants(input: ReleaseInput): ReleaseBuild {
   // Only check cross-question references inside actual question stems/bodies,
   // ignoring standard section instructions like "Thí sinh trả lời từ Câu 1 đến Câu 6."
   if (
-    input.shuffleQuestions &&
+    hasQuestionShuffle &&
     questions.some((q) => {
+      if (!sectionRules(q.section).questions) return false;
       const qBody = text(parseFragment(workingContent.slice(q.start, q.end)))
         .replace(/^\s*(?:Câu|Bài)\s+\d+(?:\s*\([^)]*điểm\))?\s*[.:)]/iu, "")
         .replace(/từ\s+câu\s+\d+\s+đến\s+câu\s+\d+/giu, "");
@@ -604,12 +699,7 @@ export function buildReleaseVariants(input: ReleaseInput): ReleaseBuild {
     fail(
       "Có tham chiếu số/thứ tự câu trong nội dung; ghim riêng không thể bảo đảm tham chiếu sau đổi số. Hãy tắt trộn câu.",
     );
-  if (
-    questions.length !== nos.length ||
-    questions.some((q) => !nos.includes(q.no))
-  )
-    fail("Số câu trong đề không khớp một-một với barem.");
-  const known = new Set(nos);
+  const known = new Set(questions.map(q => q.no));
   for (const list of [
     input.pinnedQuestionNos ?? [],
     input.pinnedOptionNos ?? [],
@@ -617,7 +707,6 @@ export function buildReleaseVariants(input: ReleaseInput): ReleaseBuild {
     if (new Set(list).size !== list.length || list.some((n) => !known.has(n)))
       fail("Danh sách câu ghim không hợp lệ.");
   const grouped = new Set<number>();
-  const groups = input.groups ?? [];
   for (const g of groups) {
     if (
       !g.questionNos.length ||
@@ -644,12 +733,34 @@ export function buildReleaseVariants(input: ReleaseInput): ReleaseBuild {
     recipes.some(
       (r) =>
         !known.has(r.questionNo) ||
-        rubric.questions.find((q) => q.no === r.questionNo)?.type !== "mc",
+        (rubric ? rubric.questions.find(q => q.no === r.questionNo)?.type !== "mc" : !questions.find(q => q.no === r.questionNo)?.options),
     )
   )
     fail("Chỉ áp dụng một mẫu số liệu cho mỗi câu A–D hợp lệ.");
+  const proposals = new Map<string, NonNullable<ReleaseInput["replacements"]>[number]>();
+  if (input.replacements !== undefined && (!Array.isArray(input.replacements) || input.replacements.length > 2400))
+    fail("Danh sách câu thay thế không hợp lệ.");
+  const protectedNos = input.replacements?.length ? referencedQuestions(workingContent, questions) : new Set<number>();
+  const replacementSources = new Map<number, NonNullable<ReturnType<typeof replacementSource>>>();
+  for (const row of input.replacements ?? []) {
+    if (!validReleaseReplacement(row) || !approvedReplacementAnswer(row)) fail("Câu thay thế cần đáp án A–D đã duyệt.");
+    const q = questions.find(question => question.no === row.questionNo);
+    const source = q && (replacementSources.get(q.no) ?? replacementSource(workingContent, q));
+    const key = replacementKey(row);
+    if (!input.codes.includes(row.code) || (input.keepFirstOriginal && input.codes[0] === row.code) ||
+      !q || !source || protectedNos.has(q.displayNo) || grouped.has(row.questionNo) || recipes.some(recipe => recipe.questionNo === row.questionNo) || proposals.has(key) ||
+      (rubric && rubric.questions.find(question => question.no === row.questionNo)?.type !== "mc") ||
+      (row.mode === "ai-numbers" && !matchesNumericVariation(source.stem, row.stem)))
+      fail("Câu thay thế không còn khớp cấu hình của mã đề.");
+    proposals.set(key, row);
+    replacementSources.set(q.no, source);
+  }
   const warnings: string[] = [];
-  const variants: BuiltVariant[] = input.codes.map((code) => {
+  const signatures = new Set<string>();
+  const previousOrders: number[][] = [];
+  const variants: BuiltVariant<true>[] = input.codes.map((code, codeIndex) => {
+    const keep = codeIndex === 0 && input.keepFirstOriginal;
+    const choiceCounts = [0, 0, 0, 0];
     const random = rng(`${input.seed}\0${code}`);
     const ordered: Question[] = [];
     for (const section of [...new Set(questions.map((q) => q.section))]) {
@@ -675,13 +786,24 @@ export function buildReleaseVariants(input: ReleaseInput): ReleaseBuild {
             random,
           ),
         );
-      ordered.push(
-        ...units.flatMap((u) =>
-          input.shuffleQuestions && !pinned(u)
-            ? buckets.get(u.length)!.shift()!
-            : u,
-        ),
-      );
+      const movable = !keep && sectionRules(section).questions;
+      const candidates = (attempt: number) => {
+        const pools = new Map([...buckets].map(([size, bucket]) => [size, attempt ? shuffled(bucket, random) : [...bucket]]));
+        return units.flatMap(u => movable && !pinned(u) ? pools.get(u.length)!.shift()! : u);
+      };
+      let best = candidates(0);
+      if (movable && input.reducePositionOverlap && previousOrders.length) {
+        const offset = ordered.length;
+        const score = (list: Question[]) => previousOrders.reduce((total, order) =>
+          total + list.filter((q, index) => order[offset + index] === q.no).length, 0);
+        let bestScore = score(best);
+        for (let attempt = 1; attempt < 24 && bestScore > 0; attempt++) {
+          const candidate = candidates(attempt);
+          const value = score(candidate);
+          if (value < bestScore) { best = candidate; bestScore = value; }
+        }
+      }
+      ordered.push(...best);
     }
     const mapping: BuiltVariant["mapping"] = [];
     const answerKey: AnswerKeyQuestion[] = [];
@@ -691,16 +813,16 @@ export function buildReleaseVariants(input: ReleaseInput): ReleaseBuild {
         slot = questions[i],
         printedNo = slot.no,
         printedDisplayNo = slot.displayNo,
-        original = key[nos.indexOf(q.no)];
+        original = key.get(q.no);
       let unit = workingContent.slice(q.start, q.end);
       const usesSectionMeta =
-        slot.displayNo !== slot.no || typeof original.sectionNo === "number";
-      let next: AnswerKeyQuestion = {
+        slot.displayNo !== slot.no || typeof original?.sectionNo === "number";
+      let next: AnswerKeyQuestion | undefined = original && {
         ...original,
         label: String(printedDisplayNo),
         ...(usesSectionMeta
           ? {
-              sectionNo: original.sectionNo ?? (slot.section || undefined),
+              sectionNo: slot.section || undefined,
               displayNo: printedDisplayNo,
             }
           : {}),
@@ -709,10 +831,33 @@ export function buildReleaseVariants(input: ReleaseInput): ReleaseBuild {
       const map: BuiltVariant["mapping"][number] = {
         sourceNo: q.no,
         printedNo,
+        printedLabel: questionLabel(slot),
       };
-      const recipe = recipes.find((r) => r.questionNo === q.no);
+      const recipe = keep ? undefined : recipes.find((r) => r.questionNo === q.no);
+      const replacement = proposals.get(replacementKey({ code, questionNo: q.no }));
+      const replaced = recipe || replacement;
       let opts = q.options;
-      if (recipe) {
+      let optionOrderDependent = q.dependent;
+      if (replacement) {
+        const source = replacementSources.get(q.no)!;
+        const marker = source.marker.replace(/\d+/u, String(printedDisplayNo));
+        const grid = replacement.options.map((option, index) =>
+          `<div class="doc-grid-cell"><p>${"ABCD"[index]}. ${escapeHtml(option)}</p></div>`).join("");
+        const columns = replacement.options.some(option => option.length > 68) ? 1 : replacement.options.some(option => option.length > 24) ? 2 : 4;
+        unit = `<p class="doc-question"><b>${escapeHtml(marker)}</b> ${escapeHtml(replacement.stem)}</p><div class="doc-grid" data-columns="${columns}">${grid}</div>`;
+        if (next) next = { ...next, answer: approvedReplacementAnswer(replacement), steps: undefined, reviewNotes: undefined };
+        const { mode, bankUid, explanation, note } = replacement;
+        map.replacement = {
+          mode, bankUid,
+          explanation: replacement.teacherAnswer && replacement.teacherAnswer !== replacement.answer ? "" : explanation,
+          note: replacement.teacherAnswer && replacement.teacherAnswer !== replacement.answer
+            ? [note, "Đáp án do giáo viên xác nhận."].filter(Boolean).join(" ")
+            : note,
+        };
+        const parsed = parse(unit)[0];
+        opts = parsed.options;
+        optionOrderDependent ||= parsed.dependent;
+      } else if (recipe) {
         if (!/^(?:Câu|Bài)\s+\d+(?:\s*\([^)]*điểm\))?\s*[.:)]/iu.test(text(parseFragment(unit)).trim()))
           fail(
             `Câu ${q.no} có ngữ cảnh chung; không thay bằng mẫu số liệu khi chưa tách ngữ cảnh.`,
@@ -723,35 +868,44 @@ export function buildReleaseVariants(input: ReleaseInput): ReleaseBuild {
           printedDisplayNo,
         );
         unit = generated.html;
-        next = { ...next, answer: generated.answer };
+        if (next) next = { ...next, answer: generated.answer };
         map.recipe = generated.provenance; // Proof is teacher-only metadata, never append solution to student HTML.
         opts = parse(unit)[0].options;
       }
       const changes: Patch[] = [];
-      if (!recipe)
+      if (!replaced)
         changes.push({
           start: q.label.start - q.start,
           end: q.label.end - q.start,
           text: String(printedDisplayNo),
         });
-      const qRubric = rubric.questions.find((x) => x.no === q.no);
-      if (input.shuffleOptions && qRubric?.type === "mc") {
-        const pinned = q.dependent || input.pinnedOptionNos?.includes(q.no);
+      const type = rubric?.questions.find(x => x.no === q.no)?.type ?? (q.options ? "mc" : q.tfStatements ? "tf" : undefined);
+      const rules = sectionRules(q.section);
+      if (!keep && rules.choices && type === "mc") {
+        const pinned = optionOrderDependent || input.pinnedOptionNos?.includes(q.no);
         if (!opts && !pinned)
           fail(
-            `Câu ${q.no} chưa có đúng bốn lựa chọn A–D ở các ô .doc-grid riêng.`,
+            `${questionLabel(q)} cần bốn lựa chọn A–D tách riêng, hoặc giữ thứ tự phương án của câu này.`,
           );
         if (opts && !pinned) {
-          const order = shuffled([0, 1, 2, 3], random);
+          let order = shuffled([0, 1, 2, 3], random);
+          const correct = next ? "ABCD".indexOf(next.answer.toUpperCase()) : -1;
+          if (correct >= 0 && input.balanceChoices) {
+            const least = Math.min(...choiceCounts);
+            const slots = [0, 1, 2, 3].filter(i => choiceCounts[i] === least);
+            const slot = slots[Math.floor(random() * slots.length)];
+            const at = order.indexOf(correct);
+            [order[at], order[slot]] = [order[slot], order[at]];
+          }
           map.optionOrder = order.map((j) => "ABCD"[j]);
-          next.answer = "ABCD"[
-            order.indexOf("ABCD".indexOf(next.answer.toUpperCase()))
-          ];
-          if (!next.answer) fail(`Đáp án câu ${q.no} không ánh xạ được.`);
+          if (next) {
+            next.answer = "ABCD"[order.indexOf("ABCD".indexOf(next.answer.toUpperCase()))];
+            if (!next.answer) fail(`Đáp án câu ${q.no} không ánh xạ được.`);
+          }
           for (let j = 0; j < 4; j++) {
             const src = opts[order[j]],
               dest = opts[j],
-              base = recipe ? 0 : q.start;
+              base = replaced ? 0 : q.start;
             let cell = unit.slice(src.start - base, src.end - base);
             cell = patch(cell, [
               {
@@ -767,23 +921,19 @@ export function buildReleaseVariants(input: ReleaseInput): ReleaseBuild {
             });
           }
         }
-      } else if (input.shuffleOptions && qRubric?.type === "tf") {
+      } else if (!keep && rules.statements && type === "tf") {
         const pinned = q.dependent || input.pinnedOptionNos?.includes(q.no);
         const tfStmts = q.tfStatements;
         if (tfStmts && !pinned) {
-          const parsedSt = parseTfStatements(next.statements ?? next.answer);
-          if (!parsedSt) fail(`Đáp án Đúng/Sai câu ${q.no} không hợp lệ.`);
           const order = shuffled([0, 1, 2, 3], random);
           map.optionOrder = order.map((j) => "abcd"[j]);
-          const origVals = [parsedSt.a, parsedSt.b, parsedSt.c, parsedSt.d];
-          const nextSt = {
-            a: origVals[order[0]],
-            b: origVals[order[1]],
-            c: origVals[order[2]],
-            d: origVals[order[3]],
-          };
-          next.statements = nextSt;
-          next.answer = formatTfStatements(nextSt);
+          if (next) {
+            const parsed = parseTfStatements(next.statements ?? next.answer);
+            if (!parsed) fail(`Đáp án Đúng/Sai câu ${q.no} không hợp lệ.`);
+            const [a, b, c, d] = order.map(index => [parsed.a, parsed.b, parsed.c, parsed.d][index]);
+            next.statements = { a, b, c, d };
+            next.answer = formatTfStatements(next.statements);
+          }
           for (let j = 0; j < 4; j++) {
             const src = tfStmts[order[j]];
             const dest = tfStmts[j];
@@ -806,55 +956,54 @@ export function buildReleaseVariants(input: ReleaseInput): ReleaseBuild {
         }
       }
       unit = patch(unit, changes);
+      map.questionText = replacement?.stem ??
+        parseFragment(unit).childNodes.map(text).join(" ").replace(/\s+/g, " ").trim().slice(0, 240);
       replacements.push({ start: slot.start, end: slot.end, text: unit });
       mapping.push(map);
-      if (original.reviewNotes?.length && (recipe || map.optionOrder || printedNo !== q.no)) {
+      if (next && !replacement && original?.reviewNotes?.length && (recipe || map.optionOrder || printedNo !== q.no)) {
         const sourceLabel = original.sectionNo ? `Phần ${original.sectionNo} · ${original.label}` : original.label;
         next.reviewNotes = original.reviewNotes.map(note => `Đề gốc (${sourceLabel}): ${note}`);
       }
-      answerKey.push(next);
+      if (next) {
+        const letter = type === "mc" ? "ABCD".indexOf(next.answer.toUpperCase()) : -1;
+        if (letter >= 0) choiceCounts[letter]++;
+        answerKey.push(next);
+      }
     }
-    const nextRubric = normalizeRubric(rubricFromAnswerKey(answerKey));
-    if (nextRubric.totalPoints !== rubric.totalPoints)
+    const nextRubric = rubric ? buildRubric(answerKey) : null;
+    if (nextRubric && nextRubric.totalPoints !== rubric?.totalPoints)
       fail("Tổng điểm thay đổi khi ánh xạ.");
+    if (nextRubric && originalTotals) {
+      const totals = sectionTotals(nextRubric);
+      if (totals.size !== originalTotals.size || [...originalTotals].some(([section, points]) => totals.get(section) !== points))
+        fail(`Tổng điểm từng phần của mã ${code} đã thay đổi khi ánh xạ.`);
+    }
+    const shuffledHtml = keep ? input.content : patch(workingContent, replacements);
+    const signature = syncHeaderExamCode(shuffledHtml, "MADE");
+    if (signatures.has(signature)) warnings.push(`Mã ${code} trùng hoán vị hiệu dụng với một mã trước; hãy tạo lượt trộn khác hoặc giảm số mã.`);
+    signatures.add(signature);
+    previousOrders.push(ordered.map(q => q.no));
     return {
       code,
-      examHtml: syncHeaderExamCode(patch(workingContent, replacements), code),
+      examHtml: syncHeaderExamCode(shuffledHtml, code),
       answerKey,
       rubric: nextRubric,
       mapping,
     };
   });
-  for (let i = 0; i < variants.length; i++)
-    if (
-      variants
-        .slice(0, i)
-        .some(
-          (v) =>
-            v.examHtml === variants[i].examHtml &&
-            JSON.stringify(v.answerKey) ===
-              JSON.stringify(variants[i].answerKey),
-        )
-    )
-      warnings.push(
-        `Mã ${variants[i].code} trùng hoán vị hiệu dụng với một mã trước; hãy đổi hạt giống hoặc giảm số mã.`,
-      );
   return {
     algorithmVersion: 1,
     warnings,
     variants,
     questions: questions.map((q) => {
-      const qType = rubric.questions.find((x) => x.no === q.no)?.type;
+      const qType = rubric?.questions.find((x) => x.no === q.no)?.type;
       const canShuffleOptions =
         qType === "tf"
           ? !!q.tfStatements && !q.dependent && !input.pinnedOptionNos?.includes(q.no)
           : !!q.options && !q.dependent && !input.pinnedOptionNos?.includes(q.no);
       return {
         no: q.no,
-        label:
-          q.displayNo !== q.no
-            ? `Phần ${q.section} · Câu ${q.displayNo}`
-            : `Câu ${q.no}`,
+        label: questionLabel(q),
         canShuffleOptions,
         warnings: q.dependent
           ? ["Ghim đáp án vì có tham chiếu thứ tự/phương án/câu khác."]

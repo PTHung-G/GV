@@ -153,8 +153,6 @@ export function EditorToolbar({
   onOpenQuickBank,
   canvasMode = 'a4',
   onCanvasModeChange,
-  autocompleteOn = true,
-  onToggleAutocomplete,
   referenceOpen = false,
   onToggleReference,
   onOpenSettings,
@@ -172,8 +170,6 @@ export function EditorToolbar({
   onOpenQuickBank?: () => void;
   canvasMode?: 'a4' | 'focus';
   onCanvasModeChange?: (mode: 'a4' | 'focus') => void;
-  autocompleteOn?: boolean;
-  onToggleAutocomplete?: () => void;
   referenceOpen?: boolean;
   onToggleReference?: () => void;
   onOpenSettings?: () => void;
@@ -346,7 +342,7 @@ export function EditorToolbar({
         </div>
       </ScrollHint>
 
-      {/* Right-aligned Jenni Split Reference, Settings, Canvas Mode & Autocomplete Switch */}
+      {/* Reference, settings and canvas mode */}
       <div className="ml-1.5 flex shrink-0 flex-nowrap items-center justify-end gap-1">
         {onToggleReference ? (
           <ToolButton
@@ -394,33 +390,6 @@ export function EditorToolbar({
           </div>
         ) : null}
 
-        {onToggleAutocomplete ? (
-          <button
-            type="button"
-            role="switch"
-            aria-checked={autocompleteOn}
-            aria-label="Gợi ý AI tự động"
-            title="Bật/tắt gợi ý nối tiếp dạng ghost-text ngay khi gõ"
-            onClick={onToggleAutocomplete}
-            className="flex h-7 items-center gap-1.5 rounded-full px-1.5 text-[11.5px] font-medium text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink"
-          >
-            <span className="hidden sm:inline">Gợi ý AI</span>
-            <span
-              aria-hidden
-              className={cn(
-                'relative inline-flex h-4 w-7 items-center rounded-full transition-colors',
-                autocompleteOn ? 'bg-accent' : 'bg-line-strong',
-              )}
-            >
-              <span
-                className={cn(
-                  'size-3 rounded-full bg-surface transition-transform',
-                  autocompleteOn ? 'translate-x-3.5' : 'translate-x-0.5',
-                )}
-              />
-            </span>
-          </button>
-        ) : null}
       </div>
     </div>
   );

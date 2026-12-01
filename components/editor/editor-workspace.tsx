@@ -71,7 +71,6 @@ import { AiPanel } from './ai-panel';
 import { FigureDialog } from './figure-dialog';
 import { MathPopover, type MathTarget } from './math-popover';
 import { EmptyDocPromptCard } from './empty-doc-prompt-card';
-import { GhostAutocompleteOverlay } from './ghost-autocomplete';
 import { InlineAiMenu, type InlineAiTarget } from './inline-ai-menu';
 import { BlockGutterHandle, type SwapSimilarTarget } from './block-gutter-handle';
 import { FigureInspectorOverlay } from './figure-inspector-overlay';
@@ -128,7 +127,6 @@ export function EditorWorkspace({ docId }: { docId: string }) {
   const [selectedLibraryIds, setSelectedLibraryIds] = useState<string[]>([]);
   const [libraryRefreshTick, setLibraryRefreshTick] = useState(0);
   const [canvasMode, setCanvasMode] = useState<'a4' | 'focus'>('a4');
-  const [autocompleteOn, setAutocompleteOn] = useState(true);
   const [emptyPromptDismissed, setEmptyPromptDismissed] = useState(false);
   const [externalAiTarget, setExternalAiTarget] = useState<InlineAiTarget | null>(null);
   const [swapTarget, setSwapTarget] = useState<SwapSimilarTarget | null>(null);
@@ -235,8 +233,6 @@ export function EditorWorkspace({ docId }: { docId: string }) {
     try {
       const mode = window.localStorage.getItem('sdt.editor.canvasMode');
       if (mode === 'a4' || mode === 'focus') setCanvasMode(mode);
-      const auto = window.localStorage.getItem('sdt.editor.autocomplete');
-      if (auto === '0' || auto === '1') setAutocompleteOn(auto === '1');
     } catch {
       /* storage unavailable */
     }
@@ -856,42 +852,6 @@ export function EditorWorkspace({ docId }: { docId: string }) {
     const t = setTimeout(() => setSaveState('idle'), 2400);
     return () => clearTimeout(t);
   }, [saveState, doc]);
-
-  const acceptGhostSuggestion = useCallback(
-    (suggestionText: string) => {
-      const el = pageRef.current;
-      if (!el || !suggestionText.trim()) return;
-      history.pushSnapshot({ html: capture(), structure: artifactRef.current });
-      const escaped = suggestionText
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;');
-      const sel = window.getSelection();
-      const inside =
-        sel && sel.rangeCount > 0 && el.contains(sel.getRangeAt(0).commonAncestorContainer);
-      const needsSpace = (() => {
-        if (!sel || !sel.rangeCount) return true;
-        const r = sel.getRangeAt(0);
-        const containerText = r.startContainer.textContent ?? '';
-        const before = containerText.slice(0, r.startOffset);
-        return before.length > 0 && !/\s$/.test(before) && !/^\s/.test(suggestionText);
-      })();
-      const textToInsert = `${needsSpace ? ' ' : ''}${escaped}`;
-      if (inside) {
-        el.focus();
-        document.execCommand('insertHTML', false, textToInsert);
-      } else {
-        const last = el.lastElementChild as HTMLElement | null;
-        if (last && !last.hasAttribute('data-page-spacer')) {
-          last.insertAdjacentHTML('beforeend', textToInsert);
-        } else {
-          el.insertAdjacentHTML('beforeend', `<p>${textToInsert.trim()}</p>`);
-        }
-      }
-      commitSurfaceDom(false);
-    },
-    [capture, commitSurfaceDom, history],
-  );
 
   const handleApplyInlineAi = useCallback(
     ({
@@ -1934,12 +1894,11 @@ export function EditorWorkspace({ docId }: { docId: string }) {
               <button
                 type="button"
                 onClick={() => openExport()}
-                aria-label="Xem trước & tải PDF"
-                title="Xem trước đề thi và tải PDF"
+                title="Xem trước và tải đề"
                 className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md bg-accent px-3 text-[12.5px] font-semibold text-white transition-colors hover:bg-accent-hover"
               >
                 <Download className="size-3.5" aria-hidden />
-                <span>Tải PDF</span>
+                <span>Tải đề</span>
               </button>
 
               <Dropdown
@@ -2159,18 +2118,6 @@ export function EditorWorkspace({ docId }: { docId: string }) {
                 /* ignore */
               }
             }}
-            autocompleteOn={autocompleteOn}
-            onToggleAutocomplete={() => {
-              setAutocompleteOn((prev) => {
-                const next = !prev;
-                try {
-                  window.localStorage.setItem('sdt.editor.autocomplete', next ? '1' : '0');
-                } catch {
-                  /* ignore */
-                }
-                return next;
-              });
-            }}
             referenceOpen={referenceOpen}
             onToggleReference={() => setReferenceOpen((v) => !v)}
             onOpenSettings={() => setSettingsOpen(true)}
@@ -2339,18 +2286,6 @@ export function EditorWorkspace({ docId }: { docId: string }) {
                     scheduleSave();
                     relayout();
                   }}
-                />
-
-                <GhostAutocompleteOverlay
-                  enabled={autocompleteOn && !isAnswerKeyDoc}
-                  surfaceRef={pageRef}
-                  sheetRef={sheetRef}
-                  zoom={effectiveZoom}
-                  examTitle={title}
-                  aiInstructions={docSettings.aiInstructions}
-                  html={html}
-                  isComposingRef={isComposingRef}
-                  onAccept={acceptGhostSuggestion}
                 />
 
                 <div

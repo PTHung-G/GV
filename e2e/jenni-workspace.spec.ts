@@ -95,37 +95,31 @@ test.describe('Jenni-grade workspace & in-place AI', () => {
     await expect(page.locator('.doc-sheet')).toHaveAttribute('data-canvas-mode', 'a4');
   });
 
-  test('Ghost-text autocomplete stays outside #doc-surface until Tab acceptance and supports Undo', async ({ page }) => {
+  test('typing in the editor does not request autocomplete even with the old preference enabled', async ({ page }) => {
     await signInWithDocuments(page);
+    await page.addInitScript(() => localStorage.setItem('sdt.editor.autocomplete', '1'));
+    await page.clock.install();
     await page.goto('/doc/demo-de-giua-ky-toan-9');
     const surface = page.locator('#doc-surface');
     await expect(surface).toContainText('ĐỀ KIỂM TRA GIỮA HỌC KÌ I');
+    await expect(page.getByRole('switch', { name: 'Gợi ý AI tự động' })).toHaveCount(0);
+    const requests: string[] = [];
+    page.on('request', request => {
+      if (request.url().endsWith('/api/editor/autocomplete')) requests.push(request.url());
+    });
 
     await surface.click();
     await page.keyboard.press('Control+End');
     await page.keyboard.press('Enter');
-    await surface.pressSequentially('Câu 99. Tìm tham số m để hàm số đồng biến');
-
-    const ghost = page.locator('[data-ghost-autocomplete]');
-    await expect(ghost).toBeVisible({ timeout: 6000 });
-    await expect(ghost).toContainText('AI gợi ý');
-
-    const firstText = await ghost.textContent();
-    // Ensure ghost overlay did not mutate #doc-surface before accept
-    await expect(surface).not.toContainText('cực đại');
-    await expect(surface).not.toContainText('biến thiên');
-
-    await ghost.getByRole('button', { name: 'Đổi gợi ý' }).click();
-    await expect.poll(async () => await ghost.textContent()).not.toBe(firstText);
-    await expect(ghost).toContainText('cực đại');
-
-    await surface.focus();
-    await page.keyboard.press('Tab');
-    await expect(ghost).toBeHidden();
-    await expect(surface).toContainText('cực đại');
-
-    await page.keyboard.press('Control+z');
-    await expect(surface).not.toContainText('cực đại');
+    await page.keyboard.insertText('Câu 99. Tìm tham số m để hàm số đồng biến');
+    await page.clock.runFor(1500);
+    await page.keyboard.press('ArrowLeft');
+    await page.keyboard.press('ArrowRight');
+    await expect(surface).toContainText('Câu 99. Tìm tham số m để hàm số đồng biến');
+    expect(requests).toEqual([]);
+    expect((await page.request.post('/api/editor/autocomplete', {
+      data: { currentBlockText: 'Câu 99. Tìm tham số m để hàm số đồng biến' },
+    })).status()).toBe(404);
   });
 
   test('Gutter handle + Inline AI Edit preserves data-sdt-block identity and previews KaTeX', async ({ page }) => {
@@ -351,28 +345,13 @@ test.describe('Jenni-grade workspace & in-place AI', () => {
     await expect(page.locator('#doc-surface .doc-grid')).toHaveCount(1);
   });
 
-  test('Ctrl+Right progressive ghost accept, Visual Diff + persistent highlight, Document Settings, Split Reference, and Ctrl+K custom / prompt', async ({ page }) => {
+  test('Visual Diff, persistent highlight, Document Settings, Split Reference, and Ctrl+K custom prompt', async ({ page }) => {
     await signInWithDocuments(page);
     await page.goto('/doc/demo-de-giua-ky-toan-9');
     const surface = page.locator('#doc-surface');
     await expect(surface).toContainText('ĐỀ KIỂM TRA GIỮA HỌC KÌ I');
 
-    // 1. Progressive word-by-word Ghost Autocomplete via Ctrl+ArrowRight
-    await surface.click();
-    await page.keyboard.press('Control+End');
-    await page.keyboard.press('Enter');
-    await surface.pressSequentially('Câu 88. Tìm tham số m để hàm số đồng biến');
-    const ghost = page.locator('[data-ghost-autocomplete]');
-    await expect(ghost).toBeVisible({ timeout: 6000 });
-    const fullSuggestion = (await ghost.textContent()) ?? '';
-    await surface.focus();
-    await page.keyboard.press('Control+ArrowRight');
-    // Ghost overlay stays visible with remaining tail after accepting 1 word
-    await expect(ghost).toBeVisible();
-    expect((await ghost.textContent())?.length).toBeLessThan(fullSuggestion.length);
-    await page.keyboard.press('Escape');
-
-    // 2. Persistent Target Highlight + Visual Diff in Inline AI Edit
+    // Persistent target highlight and visual diff in inline AI edit
     const firstQ = surface.locator('p', { hasText: 'Câu 1.' }).first();
     await firstQ.hover();
     await page.locator('[data-block-gutter]').getByRole('button', { name: 'Sửa khối này với AI' }).click();
@@ -387,7 +366,7 @@ test.describe('Jenni-grade workspace & in-place AI', () => {
     await page.getByRole('button', { name: 'Bỏ kết quả AI' }).click();
     await expect(page.locator('[data-inline-ai-highlight]')).toHaveCount(0);
 
-    // 3. Document Settings: 2-column exam header builder + font switcher
+    // Two-column exam header builder and font switcher
     await page.getByRole('button', { name: 'Thiết lập đề thi' }).click();
     const settingsDlg = page.locator('[data-doc-settings-dialog]');
     await expect(settingsDlg).toBeVisible();
@@ -395,14 +374,14 @@ test.describe('Jenni-grade workspace & in-place AI', () => {
     await settingsDlg.getByRole('button', { name: 'Chèn / Cập nhật đầu đề' }).click();
     await expect(surface.locator('.doc-header')).toContainText('Mã đề: 101');
 
-    // 4. Split-View Source Reference Viewer
+    // Split-view source reference viewer
     await page.getByRole('button', { name: 'Đối chiếu tài liệu gốc' }).click();
     const refPane = page.locator('[data-source-reference-pane]');
     await expect(refPane).toBeVisible();
     await refPane.getByRole('button', { name: 'Đóng đối chiếu tài liệu gốc' }).click();
     await expect(refPane).toHaveCount(0);
 
-    // 5. Ctrl+K Command Palette -> create Saved Custom `/` Prompt -> appears in canvas `/` menu
+    // Saved custom prompt from the command palette appears in the canvas menu
     await page.keyboard.press('Control+k');
     const palette = page.locator('[data-command-palette]');
     await expect(palette).toBeVisible();
@@ -422,7 +401,7 @@ test.describe('Jenni-grade workspace & in-place AI', () => {
     await expect(slashPop).toBeVisible();
     await expect(slashPop).toContainText('Chuỗi phản ứng Hóa');
 
-    // 6. Screenshot / window blur-focus lifecycle never blanks #doc-surface, and gutter stays visible across left margin
+    // Window blur and focus preserve the editor and gutter
     await page.keyboard.press('Escape');
     await page.evaluate(() => {
       window.dispatchEvent(new Event('blur'));

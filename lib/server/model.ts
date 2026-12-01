@@ -806,10 +806,6 @@ export async function completeStream(
         const prompt = asText([...call.messages].reverse().find(m => m.role === 'user')?.content ?? '');
         return JSON.stringify(offlineStructuredExam(prompt));
     }
-    if (wantsJson && /\[editor-autocomplete\]/.test(system)) {
-        const userText = asText([...call.messages].reverse().find(m => m.role === 'user')?.content ?? '');
-        return JSON.stringify(offlineAutocomplete(userText));
-    }
     if (wantsJson && /\[editor-inline-edit\]/.test(system)) {
         const userText = asText([...call.messages].reverse().find(m => m.role === 'user')?.content ?? '');
         return JSON.stringify(offlineInlineEdit(userText));
@@ -905,47 +901,6 @@ function offlineStructuredExam(prompt: string) {
         return { key: `question${n}`, label: `Câu ${n}`, bodyKeys: [key], contextKeys: [] };
     });
     return { blocks, questions };
-}
-
-function offlineAutocomplete(userPrompt: string): { suggestion: string } {
-    const lower = userPrompt.toLowerCase();
-    const variantMatch = userPrompt.match(/Biến thể gợi ý:\s*(\d+)/i);
-    const variant = variantMatch ? Number(variantMatch[1]) : 0;
-    const alt = variant % 2 === 1;
-
-    if (/lời giải|hướng dẫn|giải:/i.test(lower)) {
-        return {
-            suggestion: alt
-                ? ' Ta có $\\Delta = b^{2} - 4ac > 0$, suy ra phương trình có hai nghiệm phân biệt $x_{1,2} = \\frac{-b \\pm \\sqrt{\\Delta}}{2a}$.'
-                : ' Áp dụng định nghĩa và tính chất đồng biến, ta xét đạo hàm $y\' = 3x^{2} - 3 = 0 \\Leftrightarrow x = \\pm 1$.',
-        };
-    }
-    if (/đúng\/?sai|mệnh đề/i.test(lower)) {
-        return {
-            suggestion: alt
-                ? ' a) Hàm số đồng biến trên $(1; +\\infty)$. b) Đồ thị cắt trục tung tại điểm có tung độ dương.'
-                : ' a) Tập xác định của hàm số là $D = \\mathbb{R}$. b) Giá trị cực tiểu của hàm số bằng $-2$.',
-        };
-    }
-    if (/\ba\.\s/i.test(lower) && !/\bd\.\s/i.test(lower)) {
-        return {
-            suggestion: alt
-                ? ' B. $x = 2$.   C. $x = -2$.   D. Vô nghiệm.'
-                : ' B. $1$.   C. $-1$.   D. $0$.',
-        };
-    }
-    if (/đồ thị|hàm số|cực trị|đạo hàm/i.test(lower)) {
-        return {
-            suggestion: alt
-                ? ' Khi đó giá trị cực đại của hàm số đã cho bằng $4$ tại $x = -1$.'
-                : ' Tìm tất cả các giá trị thực của tham số $m$ để hàm số đồng biến trên $\\mathbb{R}$.',
-        };
-    }
-    return {
-        suggestion: alt
-            ? ' Biết $x \\ge 0$ và biểu thức đạt giá trị nhỏ nhất tại $x = 4$.'
-            : ' Tính giá trị biểu thức $P = x_{1}^{2} + x_{2}^{2}$ biết $x_{1}, x_{2}$ là hai nghiệm của phương trình.',
-    };
 }
 
 function offlineInlineEdit(userPrompt: string): { html: string; summary: string } {

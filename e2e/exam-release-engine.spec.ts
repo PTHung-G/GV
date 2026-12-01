@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { buildReleaseVariants } from "../lib/exam-release/engine";
+import { buildReleaseVariants, describeReleaseSource } from "../lib/exam-release/engine";
 import {
   generateRecipe,
   recipeDomainSize,
@@ -7,6 +7,7 @@ import {
 } from "../lib/exam-release/recipes";
 import { examContentHash } from "../lib/exam-revision";
 import type { ReleaseInput } from "../lib/exam-release/types";
+import { applyNumericReleaseData, containsNumericData, matchesNumericVariation, numericReleaseData, numericReleaseIssue, validReplacementOptions } from "../lib/exam-release/replacement-content";
 function question(n: number, dependent = false) {
   return `<p><b>Câu ${n}.</b> UNIQUE_${n} $x_${n}=2$ <svg viewBox="0 0 10 10"><path d="M0 0L10 10"/></svg></p><div class="doc-grid">${["A", "B", "C", "D"].map((l) => `<div class="doc-grid-cell"><p>${l}. option_${n}_${l}${dependent && l === "D" ? " cả A và B" : ""}</p></div>`).join("")}</div>`;
 }
@@ -30,6 +31,102 @@ function input(patch: Partial<ReleaseInput> = {}): ReleaseInput {
     ...patch,
   };
 }
+
+test("numeric data round-trips grouped magnitudes across notation families and preserves document identifiers", () => {
+  const locales = ["vi-VN", "en-US", "fr-FR", "de-CH"];
+  for (const locale of locales) {
+    const format = new Intl.NumberFormat(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    for (let i = 1; i <= 30; i++) {
+      const first = 1200000 + i * 341 + 0.5;
+      const second = (i % 2 ? 2100000 : 999) + i * 37 + 0.25;
+      const firstStem = `Bảng 2. Năm 2024, khối 9 ghi nhận −${format.format(first)} kg. Cho $x_2^3$.`;
+      const expected = firstStem.replace(format.format(first), format.format(second));
+      expect(numericReleaseData(firstStem)).toEqual([String(first)]);
+      expect(applyNumericReleaseData(firstStem, [String(second)])).toBe(expected);
+      expect(matchesNumericVariation(firstStem, expected)).toBe(true);
+      expect(matchesNumericVariation(firstStem, expected.replace("2024", "2025"))).toBe(false);
+    }
+  }
+  const grouped = "Giá 1.200.000 đồng vào ngày 01/12/2026.";
+  expect(numericReleaseData(grouped)).toEqual(["1200000"]);
+  expect(applyNumericReleaseData(grouped, ["2300000"])).toBe("Giá 2.300.000 đồng vào ngày 01/12/2026.");
+  expect(applyNumericReleaseData(grouped, [2.5, 100])).toBeNull();
+  expect(matchesNumericVariation(grouped, "Giá 2.5.100 đồng vào ngày 01/12/2026.")).toBe(false);
+  expect(numericReleaseIssue("Tính với 1,200 kg.")).toContain("1,200");
+  expect(applyNumericReleaseData("Tính với 1,200 kg.", ["3"])).toBeNull();
+  expect(numericReleaseData("Đề số 04, ngày 2026-12-01.")).toEqual([]);
+});
+
+test("numeric answer uniqueness uses exact values, dimensions and question format", () => {
+  for (const [a, b] of [
+    ["0,5", "$\\frac{1}{2}$"], ["50%", "0.50"], ["−1,5", "-3/2"], ["1 1/2", "1,5"],
+    ["500 g", "0,5 kg"], ["10 m/s", "36 km/h"], ["1 L", "1 000 cm³"],
+    ["1.200.000 đồng", "1200000 VND"], ["3e3", "3 000"], ["$3 \\times 10^{3}$", "3000"],
+    ["100 cm²", "0,01 m²"], ["0,000000000001", "1/1000000000000"],
+  ]) expect(validReplacementOptions([a, b, "Khác A", "Khác B"], "Giá trị của đại lượng là bao nhiêu?"), `${a} và ${b}`).toBe(false);
+  expect(validReplacementOptions(["1 m", "1 s", "1 g", "1 L"])).toBe(true);
+  expect(validReplacementOptions(["500 g", "0,5 kg", "4 kg", "5 kg"], "Đổi 500 g sang kg.")).toBe(true);
+  expect(validReplacementOptions(["50%", "1/2", "1/4", "3/4"], "Viết 50% dưới dạng phân số.")).toBe(true);
+  expect(validReplacementOptions(["0,3", "1/3", "3", "0,033"])).toBe(true);
+});
+
+test("Word-style paragraph whitespace and bold option labels preserve replacement eligibility", () => {
+  const content = [
+    "<h3>PHẦN I. TRẮC NGHIỆM</h3>",
+    '<p class="doc-question"><b>Câu 1.</b> Giá 1.200.000 đồng giảm 25%. Mức giảm là bao nhiêu?</p>',
+    "<p><b>A.</b> 300.000 đồng</p>",
+    "<p>B. 200.000 đồng</p>",
+    "<p>  <strong>C.</strong> 100.000 đồng</p>",
+    "<p>D. 500.000 đồng</p>",
+  ].join("\n");
+  expect(describeReleaseSource(content).questions[0]).toMatchObject({
+    canReplace: true, hasNumericData: true, options: ["300.000 đồng", "200.000 đồng", "100.000 đồng", "500.000 đồng"],
+  });
+  expect(buildReleaseVariants(input({
+    content, answerKey: [{ label: "1", points: "1", answer: "A" }], codes: ["101"],
+  })).variants[0].mapping[0].optionOrder).toHaveLength(4);
+});
+
+test("number variations leave formula structure intact and reject changed exponents, duplicate options and linked questions", () => {
+  const stem = "Giá trị của $x_2^2$ tại $x_2=4$ là";
+  expect(containsNumericData("Tìm $x_2^2$")).toBe(false);
+  expect(matchesNumericVariation(stem, "Giá trị của $x_2^2$ tại $x_2=5$ là")).toBe(true);
+  expect(matchesNumericVariation(stem, "Giá trị của $x_3^2$ tại $x_3=5$ là")).toBe(false);
+  expect(matchesNumericVariation(stem, "Giá trị của $x_2^3$ tại $x_2=5$ là")).toBe(false);
+  expect(matchesNumericVariation(stem, "Giá trị lớn nhất của $x_2^2$ tại $x_2=5$ là")).toBe(false);
+  expect(applyNumericReleaseData("Tính x² khi x = 4,5.", [5.2])).toBe("Tính x² khi x = 5,2.");
+  expect(applyNumericReleaseData("Tính $x_2^2$ khi $x_2=4$", [2, 3, 5])).toBeNull();
+  expect(validReplacementOptions(["4", "$4$", "6", "8"])).toBe(false);
+  const standalone = `<p><b>Câu 1 (1 điểm).</b> ${stem}</p><p>A. 8</p><p>B. 12</p><p>C. 16</p><p>D. 4</p>`;
+  const changed = {
+    mode: "ai-numbers" as const, questionNo: 1, code: "102",
+    stem: "Giá trị của $x_2^2$ tại $x_2=5$ là",
+    options: ["5", "25", "125", "10"], answer: "B", explanation: "Lời giải riêng của câu thay.",
+    proof: "x".repeat(43),
+  };
+  const config = input({
+    codes: ["101", "102"], keepFirstOriginal: true,
+    content: standalone, shuffleQuestions: false, shuffleOptions: false,
+    answerKey: [{ label: "1", answer: "C", points: "1" }], replacements: [changed],
+  });
+  const result = buildReleaseVariants(config);
+  expect(result.variants[0].examHtml).toBe(standalone);
+  expect(result.variants[1].examHtml).toContain("Câu 1 (1 điểm).");
+  expect(result.variants[1].examHtml).not.toContain(changed.explanation);
+  expect(result.variants[1].answerKey[0].answer).toBe("B");
+  expect(result.variants[1].rubric.totalPoints).toBe(1);
+  const keepsOptionOrder = buildReleaseVariants({
+    ...config, shuffleOptions: true,
+    replacements: [{ ...changed, options: ["5", "25", "125", "None of the above"] }],
+  }).variants[1];
+  expect(keepsOptionOrder.mapping[0].optionOrder).toBeUndefined();
+  expect(keepsOptionOrder.answerKey[0].answer).toBe("B");
+  expect(() => buildReleaseVariants({
+    ...config,
+    content: standalone + "<p><b>Câu 2.</b> Dựa theo câu 1, tính tiếp.</p>",
+    answerKey: [...config.answerKey, { label: "2", answer: "1", points: "1", type: "short" }],
+  })).toThrow(/không còn khớp/);
+});
 test("deterministic variants preserve exact formula SVG option bodies, totals and remapped answers across seeds", () => {
   for (let seed = 0; seed < 40; seed++) {
     const source = input({ seed: String(seed) });
@@ -99,7 +196,7 @@ test("dependent options remain pinned without marker replacement inside bodies",
 });
 test("strict validation rejects missing points, stale keys, unknown groups and ambiguous structures", () => {
   expect(() =>
-    buildReleaseVariants(input({ answerKey: [{ label: "1", answer: "A" }] })),
+    buildReleaseVariants(input({ answerKey: input().answerKey.map((q, i) => i === 0 ? { ...q, points: undefined } : q) })),
   ).toThrow(/chưa có điểm/);
   expect(() =>
     buildReleaseVariants(input({ sourceContentHash: examContentHash("old") })),
@@ -127,20 +224,71 @@ test("strict validation rejects missing points, stale keys, unknown groups and a
     ),
   ).toThrow(/bốn lựa chọn/);
 });
-test("no-transform preserves arbitrary reviewed original byte-for-byte with no guessed structure", () => {
+test("paper-only preserves arbitrary original bytes and cannot publish an unrelated key", () => {
   const content =
     '<div><h4>Tài liệu lồng</h4><p>$x^2$</p><svg><path d="M1 2"/></svg></div>';
-  const b = buildReleaseVariants(
-    input({
+  const source = input({
       content,
       codes: ["original"],
       shuffleQuestions: false,
       shuffleOptions: false,
-      answerKey: [{ label: "1", answer: "A", points: "1" }],
-    }),
-  );
+      answerKey: [],
+  });
+  const b = buildReleaseVariants(source, true);
   expect(b.variants[0].examHtml).toBe(content);
-  expect(b.warnings[0]).toContain("Giữ nguyên");
+  expect(b.variants[0].rubric).toBeNull();
+  expect(() => buildReleaseVariants({
+    ...source, content: question(1) + question(2),
+    answerKey: [{ label: "9", answer: "A", points: "1" }],
+  })).toThrow(/sai hoặc trùng vị trí/);
+});
+
+test("matches repeated labels by section independently of barem order", () => {
+  const source = input({
+    content: "<h2>PHẦN I</h2>" + question(1) + "<h2>PHẦN II</h2>" + question(1).replace("UNIQUE_1", "UNIQUE_2"),
+    answerKey: [
+      { label: "Câu 1", sectionNo: 2, type: "mc", answer: "B", points: "2" },
+      { label: "Câu 1", sectionNo: 1, type: "mc", answer: "A", points: "1" },
+    ],
+    shuffleOptions: false,
+  });
+  expect(buildReleaseVariants(source).variants[0].answerKey.map(q => q.answer)).toEqual(["A", "B"]);
+  expect(buildReleaseVariants({ ...source, shuffleQuestions: false, codes: ["101"] }).variants[0].rubric.questions.map(q => q.points)).toEqual([1, 2]);
+});
+
+test("preserves shared passages and detects identical content across different header codes", () => {
+  const one = input({
+    content: "<h1>Mã đề: 100</h1><h2>PHẦN I</h2>" + question(1),
+    codes: ["101", "102"], shuffleOptions: false,
+    answerKey: [{ label: "1", answer: "A", points: "1" }],
+    keepFirstOriginal: true,
+  });
+  expect(buildReleaseVariants(one).warnings).toEqual([expect.stringContaining("Mã 102 trùng")]);
+  expect(() => buildReleaseVariants(input({
+    content: input().content.replace("<h3>PHẦN I</h3>", "<h3>PHẦN I</h3><p>Đọc đoạn văn dùng chung cho câu 1 và 2.</p>"),
+    globalInstructionsReviewed: true,
+  }))).toThrow(/ngữ liệu trước/);
+});
+
+test("applies settings per section, preserves the first code, and balances editable choices", () => {
+  const source = input({
+    content: "<h2>PHẦN I</h2>" + [1, 2, 3, 4].map(n => question(n)).join("") + "<h2>PHẦN II</h2>" + question(5),
+    answerKey: [1, 2, 3, 4, 5].map(n => ({ label: String(n), answer: "A", type: "mc", points: "1" })),
+    sections: [
+      { section: 1, questions: true, choices: true, statements: false },
+      { section: 2, questions: false, choices: false, statements: false },
+    ],
+    keepFirstOriginal: true, balanceChoices: true, reducePositionOverlap: true,
+  });
+  const { variants } = buildReleaseVariants(source);
+  expect(variants[0].examHtml).toBe(source.content);
+  for (const variant of variants.slice(1)) {
+    expect(variant.mapping[4]).toMatchObject({ sourceNo: 5, printedNo: 5 });
+    expect(variant.mapping[4].optionOrder).toBeUndefined();
+    expect(variant.answerKey.slice(0, 4).map(q => q.answer).sort()).toEqual(["A", "B", "C", "D"]);
+  }
+  const draft = buildReleaseVariants({ ...source, answerKey: [] }, true);
+  expect(draft.variants.every(v => !v.rubric && !v.answerKey.length)).toBe(true);
 });
 test("finite recipes verify all cases with four exact distinct choices and deterministic provenance", () => {
   for (const id of RECIPE_IDS)

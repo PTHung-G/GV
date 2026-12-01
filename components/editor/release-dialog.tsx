@@ -26,7 +26,10 @@ import {
   exportPrintHtml,
   type ExportSnapshot,
 } from '@/lib/editor-export';
-import type { ReleaseBuild, ReleaseInput } from '@/lib/exam-release/types';
+import { describeReleaseSource } from '@/lib/exam-release/engine';
+import { MAX_NUMERIC_VARIANTS, RELEASE_CODE_RE, replacementKey } from '@/lib/exam-release/replacement-content';
+import type { RecipeId, ReleaseBuild, ReleaseInput, ReleaseReplacementMode, ReleaseSuggestion, ReleaseSuggestionRequest, SectionShuffle } from '@/lib/exam-release/types';
+import { ReleaseReplacementReview, type ReplacementDecision } from './release-replacement-review';
 import { parseAnswerKeyHtml } from '@/lib/grading/answer-key-html';
 import { renderAnswerKeyHtml } from '@/lib/grading/answer-key-render';
 import { splitEmbeddedAnswerKey } from '@/lib/exam-answer-split';
@@ -47,6 +50,17 @@ const CODE_PRESETS = [
   { label: '6 mã', value: '101, 102, 103, 104, 105, 106' },
   { label: '1 mã gốc', value: '101' },
 ] as const;
+const RECIPE_LABELS: Record<RecipeId, string> = {
+  'square-root': 'Căn bậc hai số học',
+  'linear-equation': 'Phương trình bậc nhất',
+  'rational-addition': 'Cộng hai phân số cùng mẫu',
+};
+
+function studentVariantHtml(code: string, content: string) {
+  const hasCode = new RegExp(`Mã\\s*đề\\s*:?\\s*(?:<[^>]+>\\s*)*${code}(?![A-Za-z0-9_-])`, 'iu');
+  return hasCode.test(content) ? content
+    : `<p style="text-align:right"><b>Mã đề ${escapeHtml(code)}</b></p>${content}`;
+}
 
 export function ReleaseDialog({
   snapshot,
@@ -66,16 +80,31 @@ export function ReleaseDialog({
   const [shuffleQuestions, setShuffleQuestions] = useState(true);
   const [shuffleOptions, setShuffleOptions] = useState(true);
   const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [groupsText, setGroupsText] = useState('');
-  const [pinned, setPinned] = useState('');
-  const [pinnedOptions, setPinnedOptions] = useState('');
+  const [groups, setGroups] = useState<number[][]>([]);
+  const [groupStart, setGroupStart] = useState<number | null>(null);
+  const [groupEnd, setGroupEnd] = useState<number | null>(null);
+  const [pinned, setPinned] = useState<number[]>([]);
+  const [pinnedOptions, setPinnedOptions] = useState<number[]>([]);
+  const [sectionRules, setSectionRules] = useState<SectionShuffle[]>([]);
+  const [keepFirstOriginal, setKeepFirstOriginal] = useState(false);
+  const [reducePositionOverlap, setReducePositionOverlap] = useState(true);
+  const [balanceChoices, setBalanceChoices] = useState(true);
+  const [generalInstructions, setGeneralInstructions] = useState(false);
+  const [recipes, setRecipes] = useState<NonNullable<ReleaseInput['recipes']>>([]);
+  const [bankAll, setBankAll] = useState(false);
+  const [solveBank, setSolveBank] = useState(false);
+  const [replacementModes, setReplacementModes] = useState<Record<number, ReleaseReplacementMode | 'original'>>({});
+  const [replacementReview, setReplacementReview] = useState<{ config: string; rows: ReleaseSuggestion[] } | null>(null);
+  const [replacementDecisions, setReplacementDecisions] = useState<Record<string, ReplacementDecision>>({});
+  const [showReplacementReview, setShowReplacementReview] = useState(false);
   const [reviewed, setReviewed] = useState(false);
   const [legacyReviewed, setLegacyReviewed] = useState(false);
-  const [preview, setPreview] = useState<ReleaseBuild | null>(null);
+  const [preview, setPreview] = useState<ReleaseBuild<true> | null>(null);
   const [previewInput, setPreviewInput] = useState<ReleaseInput | null>(null);
   const [previewView, setPreviewView] = useState<'paper' | 'key' | 'mapping'>('paper');
   const [selectedCode, setSelectedCode] = useState('');
-  const [busy, setBusy] = useState<'' | 'ai-key' | 'preview' | 'publish' | 'docx'>('');
+  const [compareQuestion, setCompareQuestion] = useState<number | null>(null);
+  const [busy, setBusy] = useState<'' | 'ai-key' | 'preview' | 'publish' | 'docx' | 'replacements'>('');
   const [error, setError] = useState('');
   const [releases, setReleases] = useState<Summary[]>([]);
   const [published, setPublished] = useState<{ id: string; title: string } | null>(null);
@@ -94,6 +123,8 @@ export function ReleaseDialog({
   const frame = useRef<HTMLIFrameElement>(null);
   const modal = useRef<HTMLElement>(null);
   const idempotency = useRef(crypto.randomUUID());
+  const generation = useRef(0);
+  const replacementRequest = useRef<AbortController | null>(null);
 
   // Gateways/CDNs may force X-Frame-Options on frame-navigations, so the
   // published preview is fetched with the session and rendered via srcDoc —
@@ -139,29 +170,89 @@ export function ReleaseDialog({
     () => seedQuestionsFromHtml(snapshot.content).length,
     [snapshot.content],
   );
+  const source = useMemo(() => describeReleaseSource(snapshot.content), [snapshot.content]);
+  const parsedCodes = codes.split(/[,;\s]+/).filter(Boolean);
+  const replacementCodeCount = Math.max(0, parsedCodes.length - (keepFirstOriginal ? 1 : 0));
+  const replacementQuestions = source.questions.filter(q =>
+    q.canReplace && !groups.some(group => group.includes(q.no)) && !recipes.some(recipe => recipe.questionNo === q.no));
+  const replacementSelections: ReleaseSuggestionRequest['selections'] = replacementQuestions.flatMap(q => {
+    const mode = replacementModes[q.no] ?? (bankAll ? 'bank' : 'original');
+    return mode === 'original' ? [] : [{ questionNo: q.no, mode }];
+  });
+  const numericVariantCount = replacementSelections.filter(row => row.mode === 'ai-numbers').length * replacementCodeCount;
+  const replacementConfig = JSON.stringify([
+    snapshot.sourceExamId, snapshot.title, examContentHash(snapshot.content), parsedCodes, keepFirstOriginal, replacementSelections, solveBank,
+  ]);
+  useEffect(() => () => replacementRequest.current?.abort(), [replacementConfig, hidden]);
+  const reviewRows = replacementReview?.config === replacementConfig ? replacementReview.rows : null;
+  const pendingReplacements = reviewRows?.filter(row => row.candidate && !replacementDecisions[replacementKey(row)]).length ?? 0;
+  const chosenReplacements = reviewRows?.flatMap(row => {
+    const decision = replacementDecisions[replacementKey(row)];
+    return row.candidate && decision?.use ? [{ ...row.candidate, teacherAnswer: decision.teacherAnswer }] : [];
+  }) ?? [];
+  const reviewingReplacements = showReplacementReview && reviewRows !== null;
+  const rulesFor = (section: number): SectionShuffle =>
+    sectionRules.find(rule => rule.section === section) ?? {
+      section,
+      questions: shuffleQuestions && !/tự luận/i.test(source.sections.find(part => part.section === section)?.label ?? ''),
+      choices: shuffleOptions && source.questions.some(q => q.section === section && q.hasChoices),
+      statements: shuffleOptions && source.questions.some(q => q.section === section && q.hasStatements),
+    };
+  const hasUsableKey = status !== 'missing' && status !== 'stale' &&
+    keyQuestions.length > 0 && (status !== 'unverified' || legacyReviewed);
 
   const totalKeyPoints = useMemo(() => {
     const sum = keyQuestions.reduce((acc, q) => acc + (parsePoints(q.points) ?? 0), 0);
     return (Math.round(sum * 100) / 100).toFixed(2).replace(/\.?0+$/, '').replace('.', ',');
   }, [keyQuestions]);
 
-  const parseNumberList = (value: string) =>
-    value.trim()
-      ? value.split(/[,;\s]+/).map((n) => {
-          if (!/^\d+$/.test(n)) {
-            throw new Error('Số câu phải là số nguyên dương, phân cách bằng dấu phẩy.');
-          }
-          return Number(n);
-        })
-      : [];
-
+  const selectedGroup = groupStart === null || groupEnd === null ? []
+    : source.questions.filter(q => q.section === source.questions.find(first => first.no === groupStart)?.section &&
+      q.no >= groupStart && q.no <= groupEnd);
   const invalidate = () => {
+    generation.current++;
     setPreview(null);
     setPreviewInput(null);
     setReviewed(false);
     setError('');
     setReady(false);
     idempotency.current = crypto.randomUUID();
+  };
+
+  const prepareReplacements = async () => {
+    if (!snapshot.sourceExamId) return;
+    replacementRequest.current?.abort();
+    const request = new AbortController();
+    replacementRequest.current = request;
+    setBusy('replacements');
+    setError('');
+    try {
+      const input: ReleaseSuggestionRequest = {
+        sourceExamId: snapshot.sourceExamId, title: snapshot.title, content: snapshot.content,
+        codes: parsedCodes, keepFirstOriginal, selections: replacementSelections, solveBank,
+      };
+      const response = await fetch(basePath('/api/exam-releases/replacements'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(input),
+        signal: request.signal,
+      });
+      const data = await response.json() as { suggestions?: ReleaseSuggestion[]; error?: string };
+      if (request.signal.aborted || request !== replacementRequest.current) return;
+      if (!response.ok || !data.suggestions) throw new Error(data.error || 'Chưa chuẩn bị được câu thay thế.');
+      invalidate();
+      setReplacementReview({ config: replacementConfig, rows: data.suggestions });
+      setReplacementDecisions({});
+      setShowReplacementReview(true);
+    } catch (error) {
+      if (!request.signal.aborted && request === replacementRequest.current)
+        setError(error instanceof Error ? error.message : 'Chưa chuẩn bị được câu thay thế.');
+    } finally {
+      if (request === replacementRequest.current) {
+        replacementRequest.current = null;
+        setBusy(previous => previous === 'replacements' ? '' : previous);
+      }
+    }
   };
 
   useEffect(() => {
@@ -241,20 +332,10 @@ export function ReleaseDialog({
     }
   };
 
-  const buildInput = (): ReleaseInput => {
+  const buildInput = (paperOnly: boolean): ReleaseInput => {
     if (!snapshot.sourceExamId) {
       throw new Error('Hãy lưu đề vào tài khoản trước khi chốt bộ in.');
     }
-    if (status === 'stale') {
-      throw new Error('Đề vừa chỉnh sửa so với barem. Bấm “Cập nhật bằng AI” hoặc “Sửa barem” trước.');
-    }
-    if (status === 'unverified' && !legacyReviewed) {
-      throw new Error('Hãy tích xác nhận đã đối chiếu barem cũ với đề hiện tại.');
-    }
-    if (!keyQuestions.length) {
-      throw new Error('Cần có đáp án & điểm từng câu để trộn mã đề và tạo đợt chấm.');
-    }
-    const parsedCodes = codes.split(/[,;\s]+/).filter(Boolean);
     const shouldTransform =
       parsedCodes.length === 1 && !shuffleQuestions && !shuffleOptions
         ? false
@@ -264,46 +345,54 @@ export function ReleaseDialog({
       sourceExamId: snapshot.sourceExamId,
       title: snapshot.title,
       content: snapshot.content,
-      answerKey: keyQuestions,
-      sourceContentHash: effectiveHash,
+      answerKey: paperOnly ? [] : keyQuestions,
+      sourceContentHash: paperOnly ? undefined : effectiveHash,
       reviewed: true,
       codes: parsedCodes,
       seed,
       shuffleQuestions: shouldTransform ? shuffleQuestions : false,
-      globalInstructionsReviewed: true,
+      globalInstructionsReviewed: generalInstructions,
+      sections: source.sections.map(({ section }) => rulesFor(section)),
+      keepFirstOriginal,
+      reducePositionOverlap,
+      balanceChoices,
       shuffleOptions: shouldTransform ? shuffleOptions : false,
-      groups: groupsText
-        .split(/\n|;/)
-        .filter((s) => s.trim())
-        .map((s) => ({ questionNos: parseNumberList(s) })),
-      pinnedQuestionNos: parseNumberList(pinned),
-      pinnedOptionNos: parseNumberList(pinnedOptions),
-      recipes: [],
+      groups: groups.map(questionNos => ({ questionNos })),
+      pinnedQuestionNos: pinned,
+      pinnedOptionNos: pinnedOptions,
+      recipes,
+      ...(chosenReplacements.length ? { replacements: chosenReplacements } : {}),
       ...(classId ? { classId } : {}),
     };
   };
 
-  const generate = async (overrideSeed?: string) => {
+  const generate = async (overrideSeed?: string, forcePaperOnly = false) => {
+    const request = ++generation.current;
     setBusy('preview');
     setError('');
     setReviewed(false);
     setReady(false);
     try {
-      const base = buildInput();
+      const paperOnly = forcePaperOnly || !hasUsableKey;
+      const base = buildInput(paperOnly);
       const input = overrideSeed ? { ...base, seed: overrideSeed } : base;
       const r = await fetch(basePath('/api/exam-releases/preview'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(input),
+        body: JSON.stringify({ ...input, paperOnly }),
       });
-      const d = (await r.json()) as ReleaseBuild & { error?: string };
+      const d = (await r.json()) as ReleaseBuild<true> & { error?: string };
+      if (request !== generation.current) return;
       if (!r.ok) throw new Error(d.error || 'Không tạo được bản xem trước các mã đề.');
       setPreview(d);
-      setPreviewInput(input);
+      setPreviewInput(paperOnly ? null : input);
+      setShowReplacementReview(false);
       setPreviewView('paper');
       setSelectedCode(d.variants[0]?.code ?? '');
+      setCompareQuestion(null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Không xem trước được các mã đề.');
+      if (request === generation.current)
+        setError(e instanceof Error ? e.message : 'Không xem trước được các mã đề.');
     } finally {
       setBusy('');
     }
@@ -340,7 +429,7 @@ export function ReleaseDialog({
     [snapshot.content],
   );
   const variantKeyHtml = useMemo(() => {
-    if (!variant || typeof document === 'undefined') return '';
+    if (!variant?.answerKey.length || typeof document === 'undefined') return '';
     return renderAnswerKeyHtml(variant.answerKey, document);
   }, [variant]);
 
@@ -352,26 +441,19 @@ export function ReleaseDialog({
       );
     }
     if (variant) {
-      const hasInlineCodeBanner = new RegExp(`Mã\\s*đề\\s+${variant.code}\\b`, 'iu').test(
-        variant.examHtml,
-      );
-      const codeStrip = hasInlineCodeBanner
-        ? ''
-        : `<p style="text-align:right;font-size:11pt;margin-bottom:6px"><b>Mã đề ${escapeHtml(variant.code)}</b></p>`;
       return exportPrintHtml(
         `${snapshot.title} — Mã đề ${variant.code}`,
-        `${codeStrip}${variant.examHtml}`,
+        studentVariantHtml(variant.code, variant.examHtml),
       );
     }
     return exportPrintHtml(snapshot.title, cleanStudentContent);
   }, [variant, previewView, variantKeyHtml, snapshot.title, cleanStudentContent]);
 
-  const canGenerate =
-    !busy &&
-    status !== 'stale' &&
-    status !== 'missing' &&
-    keyQuestions.length > 0 &&
-    (status !== 'unverified' || legacyReviewed);
+  const canGenerate = !busy && Boolean(snapshot.sourceExamId && snapshot.content.trim()) &&
+    (!replacementSelections.length || (reviewRows !== null && pendingReplacements === 0));
+  const canPrepare = !busy && Boolean(snapshot.sourceExamId) && replacementSelections.length > 0 &&
+    replacementCodeCount > 0 && parsedCodes.length <= 12 && parsedCodes.every(code => RELEASE_CODE_RE.test(code)) &&
+    new Set(parsedCodes).size === parsedCodes.length && numericVariantCount <= MAX_NUMERIC_VARIANTS;
 
   return (
     <div
@@ -556,11 +638,11 @@ export function ReleaseDialog({
 
                     {status === 'missing' ? (
                       <p role="status" className="mt-1.5 text-[12px] leading-snug text-ink-3">
-                        Chưa có đáp án liên kết. Tạo tự động bằng AI hoặc nhập barem để trộn mã đề và tự cập nhật đáp án.
+                        Chưa có đáp án liên kết. Bạn có thể tạo và tải đề học sinh. Thêm barem để xuất đáp án hoặc tạo đợt chấm.
                       </p>
                     ) : status === 'stale' ? (
                       <p role="status" className="mt-1.5 text-[12px] leading-snug text-warn">
-                        Đề thi đã thay đổi so với barem cũ. Hãy cập nhật lại đáp án trước khi trộn.
+                        Đề thi đã thay đổi. Cập nhật barem để dùng với các mã mới.
                       </p>
                     ) : null}
 
@@ -626,10 +708,14 @@ export function ReleaseDialog({
                               if (preset.value === '101') {
                                 setShuffleQuestions(false);
                                 setShuffleOptions(false);
+                                setRecipes([]);
+                                setBankAll(false);
+                                setReplacementModes({});
                               } else if (!shuffleQuestions && !shuffleOptions) {
                                 setShuffleQuestions(true);
                                 setShuffleOptions(true);
                               }
+                              setSectionRules([]);
                               invalidate();
                             }}
                             className={cn(
@@ -676,7 +762,38 @@ export function ReleaseDialog({
                     </select>
                   </label>
 
-                  <div className="space-y-1.5 pt-0.5">
+                  {source.sections.length ? (
+                    <div className="divide-y divide-line rounded-md border border-line bg-surface">
+                      {source.sections.map(({ section, label, count }) => {
+                        const current = rulesFor(section);
+                        const inPart = source.questions.filter(q => q.section === section);
+                        const choices = inPart.some(q => q.hasChoices) || /trắc nghiệm|lựa chọn/i.test(label);
+                        const statements = inPart.some(q => q.hasStatements) || /đúng\s*\/?\s*sai/i.test(label);
+                        const options = [
+                          ['questions', 'Trộn câu'],
+                          ...(choices ? [['choices', 'Đảo A–D'] as const] : []),
+                          ...(statements ? [['statements', 'Đảo a–d'] as const] : []),
+                        ] as const;
+                        return (
+                          <fieldset key={section} className="min-w-0 px-2.5 pb-2 pt-1.5">
+                            <legend className="max-w-full truncate px-0.5 text-[12px] font-semibold text-ink" title={label}>{label}</legend>
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-0.5 text-[11.5px]">
+                              <span className="text-ink-3">{count} câu</span>
+                              {options.map(([field, caption]) => (
+                                <label key={field} className="inline-flex cursor-pointer items-center gap-1.5">
+                                  <input type="checkbox" checked={current[field]} onChange={event => {
+                                    setSectionRules(prev => [...prev.filter(rule => rule.section !== section), { ...current, [field]: event.target.checked }]);
+                                    invalidate();
+                                  }} />
+                                  {caption}
+                                </label>
+                              ))}
+                            </div>
+                          </fieldset>
+                        );
+                      })}
+                    </div>
+                  ) : <div className="space-y-1.5 pt-0.5">
                     <label className="flex cursor-pointer items-center gap-2 text-[12.5px] text-ink">
                       <input
                         type="checkbox"
@@ -699,7 +816,80 @@ export function ReleaseDialog({
                       />
                       <span>Xáo phương án A–D / ý a–d &amp; tự cập nhật đáp án</span>
                     </label>
+                  </div>}
+                  <div className="grid gap-1.5 text-[12px]">
+                    <label className="flex cursor-pointer items-center gap-2">
+                      <input type="checkbox" checked={keepFirstOriginal} onChange={event => { setKeepFirstOriginal(event.target.checked); invalidate(); }} />
+                      Giữ nguyên nội dung và thứ tự mã đầu
+                    </label>
+                    <label className="flex cursor-pointer items-center gap-2">
+                      <input type="checkbox" checked={reducePositionOverlap} onChange={event => { setReducePositionOverlap(event.target.checked); invalidate(); }} />
+                      Giảm trùng vị trí câu giữa các mã
+                    </label>
+                    <label className="flex cursor-pointer items-center gap-2">
+                      <input type="checkbox" checked={balanceChoices} disabled={!hasUsableKey} onChange={event => { setBalanceChoices(event.target.checked); invalidate(); }} />
+                      Cân bằng đáp án A–D khi có barem
+                    </label>
                   </div>
+
+                  {replacementQuestions.length > 0 ? (
+                    <details className="rounded-md border border-line bg-surface px-2.5 py-2">
+                      <summary className="cursor-pointer text-[12px] font-semibold text-ink">
+                        Câu thay thế {replacementSelections.length ? `· ${replacementSelections.length} câu gốc` : ''}
+                      </summary>
+                      <div className="mt-2 space-y-2 text-[12px]">
+                        <p className="text-ink-3">Áp dụng cho câu A–D độc lập. Thầy cô duyệt từng câu theo mã trước khi tạo đề.</p>
+                        <label className="flex items-center gap-1.5 font-medium text-ink">
+                          <input type="checkbox" checked={bankAll} onChange={event => { setBankAll(event.target.checked); invalidate(); }} />
+                          Câu tương đồng cho cả bộ
+                        </label>
+                        <div className="max-h-36 space-y-1 overflow-y-auto">
+                          {replacementQuestions.map(q => (
+                            <label key={q.no} className="flex flex-wrap items-center justify-between gap-1 text-ink-2">
+                              <span>{q.label}</span>
+                              <select aria-label={`Cách thay ${q.label}`} className="w-40 max-w-full rounded border border-line bg-surface px-1.5 py-1"
+                                value={replacementModes[q.no] ?? 'default'}
+                                onChange={event => {
+                                  const mode = event.target.value as ReleaseReplacementMode | 'original' | 'default';
+                                  setReplacementModes(previous => {
+                                    const next = { ...previous };
+                                    if (mode === 'default') delete next[q.no];
+                                    else next[q.no] = mode;
+                                    return next;
+                                  });
+                                  invalidate();
+                                }}>
+                                <option value="default">{bankAll ? 'Theo bộ · Tìm từ kho' : 'Theo bộ · Giữ câu gốc'}</option>
+                                <option value="original">Giữ câu gốc</option>
+                                <option value="bank">Câu tương đồng từ kho</option>
+                                {q.hasNumericData ? <option value="ai-numbers">Đổi số liệu bằng AI</option> : null}
+                              </select>
+                              {q.numericIssue ? <span className="basis-full text-[11px] text-ink-3">{q.numericIssue}</span> : null}
+                            </label>
+                          ))}
+                        </div>
+                        {replacementSelections.some(row => row.mode === 'bank') ? (
+                          <label className="flex items-center gap-1.5 text-ink-2">
+                            <input type="checkbox" checked={solveBank} onChange={event => { setSolveBank(event.target.checked); invalidate(); }} />
+                            Nhờ AI giải câu từ kho còn thiếu đáp án
+                          </label>
+                        ) : null}
+                        {numericVariantCount || solveBank ? <p className="text-ink-3">AI dùng credit khi có kết quả. Mỗi lượt xử lý tối đa {MAX_NUMERIC_VARIANTS} câu tính trên các mã.</p> : null}
+                        {numericVariantCount > MAX_NUMERIC_VARIANTS ? <p className="text-warn">Đang chọn {numericVariantCount} lượt đổi số liệu. Hãy giảm số câu hoặc số mã.</p> : null}
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button type="button" onClick={() => void prepareReplacements()} disabled={!canPrepare}
+                            className="inline-flex items-center gap-1.5 rounded border border-line-strong px-2 py-1 font-medium text-ink hover:bg-surface-2 disabled:opacity-40">
+                            {busy === 'replacements' ? <Loader2 className="size-3.5 animate-spin" /> : null}
+                            {busy === 'replacements' ? 'Đang tìm và kiểm tra câu…' : reviewRows ? 'Tìm gợi ý lại' : 'Tìm và kiểm tra câu'}
+                          </button>
+                          {reviewRows && !reviewingReplacements ? (
+                            <button type="button" onClick={() => setShowReplacementReview(true)} className="font-medium text-accent hover:underline">Xem lại câu thay thế</button>
+                          ) : null}
+                        </div>
+                        {reviewRows ? <p className="text-ink-3">{chosenReplacements.length} câu thay đã chọn{pendingReplacements ? ` · ${pendingReplacements} câu chờ duyệt` : ''}</p> : null}
+                      </div>
+                    </details>
+                  ) : null}
 
                   {/* Clean Optional Advanced Section */}
                   <div className="border-t border-line pt-2">
@@ -721,54 +911,113 @@ export function ReleaseDialog({
 
                     {advancedOpen ? (
                       <div className="mt-2.5 space-y-2 text-[12px]">
-                        <label className="block text-ink-2">
-                          Nhóm câu chung ngữ liệu (mỗi dòng 1 nhóm)
-                          <textarea
-                            aria-label="Nhóm câu"
-                            placeholder={'1, 2, 3\n7, 8'}
-                            value={groupsText}
-                            onChange={(e) => {
-                              setGroupsText(e.target.value);
+                        <div className="space-y-1.5">
+                          <span className="font-medium text-ink">Nhóm câu chung ngữ liệu</span>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <select aria-label="Câu đầu của nhóm" className="min-w-0 rounded border border-line bg-surface px-1.5 py-1"
+                              value={groupStart ?? ''} onChange={event => {
+                                setGroupStart(event.target.value ? Number(event.target.value) : null);
+                                setGroupEnd(null);
+                              }}>
+                              <option value="">Từ câu</option>
+                              {source.questions.map(q => <option key={q.no} value={q.no}>{q.label}</option>)}
+                            </select>
+                            <select aria-label="Câu cuối của nhóm" className="min-w-0 rounded border border-line bg-surface px-1.5 py-1"
+                              value={groupEnd ?? ''} disabled={groupStart === null}
+                              onChange={event => setGroupEnd(event.target.value ? Number(event.target.value) : null)}>
+                              <option value="">Đến câu</option>
+                              {source.questions.filter(q => groupStart !== null && q.no >= groupStart && q.section === source.questions.find(first => first.no === groupStart)?.section)
+                                .map(q => <option key={q.no} value={q.no}>{q.label}</option>)}
+                            </select>
+                          </div>
+                          <button type="button" disabled={!selectedGroup.length || selectedGroup.some(q => groups.some(ids => ids.includes(q.no)))}
+                            className="rounded border border-line bg-surface px-2 py-1 font-medium text-ink hover:bg-surface-3 disabled:opacity-40"
+                            onClick={() => {
+                              setGroups(prev => [...prev, selectedGroup.map(q => q.no)]);
+                              setGroupStart(null);
+                              setGroupEnd(null);
                               invalidate();
-                            }}
-                            rows={2}
-                            className="mt-1 w-full rounded-md border border-line bg-surface px-2 py-1.5 text-[12.5px] text-ink"
-                          />
-                        </label>
-                        <div className="grid grid-cols-2 gap-2">
-                          <label className="block text-ink-2">
-                            Ghim vị trí câu
-                            <input
-                              value={pinned}
-                              onChange={(e) => {
-                                setPinned(e.target.value);
-                                invalidate();
-                              }}
-                              placeholder="VD: 4, 10"
-                              className="mt-1 h-7 w-full rounded-sm border border-line bg-surface px-2 text-[12.5px] text-ink"
-                            />
-                          </label>
-                          <label className="block text-ink-2">
-                            Giữ nguyên A–D câu
-                            <input
-                              value={pinnedOptions}
-                              onChange={(e) => {
-                                setPinnedOptions(e.target.value);
-                                invalidate();
-                              }}
-                              placeholder="VD: 5, 9"
-                              className="mt-1 h-7 w-full rounded-sm border border-line bg-surface px-2 text-[12.5px] text-ink"
-                            />
-                          </label>
+                            }}>Thêm nhóm</button>
+                          {groups.map(ids => (
+                            <div key={ids.join(',')} className="flex justify-between gap-2 rounded border border-line bg-surface px-2 py-1">
+                              <span>{ids.map(id => source.questions.find(q => q.no === id)?.label).join(' · ')}</span>
+                              <button type="button" onClick={() => { setGroups(prev => prev.filter(group => group !== ids)); invalidate(); }}
+                                className="shrink-0 text-accent hover:underline">Bỏ nhóm</button>
+                            </div>
+                          ))}
+                        </div>
+                        <div className="max-h-36 divide-y divide-line overflow-auto rounded border border-line bg-surface">
+                          {source.questions.map(q => (
+                            <div key={q.no} className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2 py-1.5">
+                              <span className="mr-auto font-medium">{q.label}</span>
+                              <label className="flex items-center gap-1">
+                                <input type="checkbox" checked={pinned.includes(q.no)}
+                                  aria-label={`Ghim vị trí ${q.label}`}
+                                  onChange={event => {
+                                    setPinned(prev => event.target.checked ? [...prev, q.no] : prev.filter(no => no !== q.no));
+                                    invalidate();
+                                  }} />
+                                Ghim vị trí
+                              </label>
+                              {q.hasChoices || q.hasStatements ? <label className="flex items-center gap-1">
+                                <input type="checkbox" checked={pinnedOptions.includes(q.no)}
+                                  aria-label={`Giữ phương án ${q.label}`}
+                                  onChange={event => {
+                                    setPinnedOptions(prev => event.target.checked ? [...prev, q.no] : prev.filter(no => no !== q.no));
+                                    invalidate();
+                                  }} />
+                                Giữ phương án
+                              </label> : null}
+                            </div>
+                          ))}
                         </div>
                       </div>
                     ) : null}
                   </div>
+                  {source.sections.length ? (
+                    <label className="flex cursor-pointer items-start gap-2 text-[11.5px] text-ink-3">
+                      <input className="mt-0.5" type="checkbox" checked={generalInstructions} onChange={event => {
+                        setGeneralInstructions(event.target.checked);
+                        invalidate();
+                      }} />
+                      Các đoạn dẫn chưa gán nhóm là hướng dẫn chung của phần.
+                    </label>
+                  ) : null}
+                  {source.questions.some(q => q.hasChoices) ? (
+                    <details className="border-t border-line pt-2">
+                      <summary className="cursor-pointer text-[12px] font-medium text-ink">Mẫu biến thể Toán</summary>
+                      <p className="my-1.5 text-[11.5px] text-ink-3">Mẫu thay cả câu trong các mã được trộn. Đề gốc giữ nguyên.</p>
+                      <div className="max-h-40 space-y-1 overflow-auto">
+                        {source.questions.filter(q => q.hasChoices).map(q => (
+                          <label key={q.no} className="flex items-center justify-between gap-2 text-[11.5px]">
+                            <span>{q.label}</span>
+                            <select className="min-w-0 rounded border border-line bg-surface px-1.5 py-1"
+                              value={recipes.find(r => r.questionNo === q.no)?.recipeId ?? ''}
+                              onChange={event => {
+                                const recipeId = event.target.value as RecipeId | '';
+                                setRecipes(prev => [...prev.filter(r => r.questionNo !== q.no), ...(recipeId ? [{ questionNo: q.no, recipeId }] : [])]);
+                                invalidate();
+                              }}>
+                              <option value="">Giữ câu gốc</option>
+                              {Object.entries(RECIPE_LABELS).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+                            </select>
+                          </label>
+                        ))}
+                      </div>
+                    </details>
+                  ) : null}
                 </div>
 
                 {/* Pinned Generate / Re-shuffle Action Row */}
                 </div>
                 <div className="shrink-0 space-y-2 border-t border-line pt-2.5">
+                {replacementSelections.length > 0 && (!reviewRows || pendingReplacements > 0) ? (
+                  <p className="text-[12px] text-ink-3">
+                    {reviewRows ? (
+                      <button type="button" className="font-medium text-accent hover:underline" onClick={() => setShowReplacementReview(true)}>Duyệt các câu còn lại để tạo mã đề</button>
+                    ) : 'Tìm và duyệt câu thay thế để tạo mã đề.'}
+                  </p>
+                ) : null}
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
@@ -796,12 +1045,14 @@ export function ReleaseDialog({
                 </div>
 
                 {error ? (
-                  <p
-                    role="alert"
-                    className="rounded-md bg-danger-soft px-3 py-2 text-[12px] leading-snug text-danger"
-                  >
-                    {error}
-                  </p>
+                  <div className="rounded-md bg-danger-soft px-3 py-2 text-[12px] leading-snug text-danger">
+                    <p role="alert">{error}</p>
+                    {hasUsableKey && /barem|đáp án|thang điểm/i.test(error) ? (
+                      <button type="button" disabled={!canGenerate} onClick={() => void generate(undefined, true)} className="mt-1 font-medium underline">
+                        Tạo bản đề học sinh
+                      </button>
+                    ) : null}
+                  </div>
                 ) : null}
 
                 {releases.length > 0 ? (
@@ -832,7 +1083,13 @@ export function ReleaseDialog({
               {/* RIGHT LIVE PREVIEW PANE */}
               <div className="flex h-[460px] min-w-0 flex-col overflow-hidden rounded-md border border-line bg-surface-2 lg:h-auto lg:min-h-0">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-surface px-3 py-2">
-                  {preview ? (
+                  {reviewingReplacements ? (
+                    <>
+                      <h3 className="text-[13px] font-semibold text-ink">Duyệt câu thay thế</h3>
+                      <button type="button" onClick={() => setShowReplacementReview(false)}
+                        className="text-[12px] font-medium text-accent hover:underline">Xem {preview ? 'các mã đề' : 'đề gốc'}</button>
+                    </>
+                  ) : preview ? (
                     <>
                       <div className="flex flex-wrap items-center gap-1">
                         {preview.variants.map((v) => (
@@ -872,8 +1129,9 @@ export function ReleaseDialog({
                           <button
                             type="button"
                             onClick={() => setPreviewView('key')}
+                            disabled={!previewInput}
                             className={cn(
-                              'whitespace-nowrap rounded-sm px-2 py-0.5 font-medium',
+                              'whitespace-nowrap rounded-sm px-2 py-0.5 font-medium disabled:opacity-40',
                               previewView === 'key'
                                 ? 'bg-surface text-ink shadow-[var(--shadow-xs)]'
                                 : 'text-ink-3 hover:text-ink',
@@ -902,7 +1160,7 @@ export function ReleaseDialog({
                               const isKey = previewView === 'key';
                               void downloadDocx({
                                 title: `${snapshot.title} — ${isKey ? 'Đáp án ' : ''}Mã đề ${variant.code}`,
-                                html: isKey ? variantKeyHtml : variant.examHtml,
+                                html: isKey ? variantKeyHtml : studentVariantHtml(variant.code, variant.examHtml),
                                 filename: safeDocxFilename(
                                   `${snapshot.title} - ${isKey ? 'Dap an ' : ''}Ma de ${variant.code}`,
                                 ),
@@ -929,15 +1187,75 @@ export function ReleaseDialog({
                   )}
                 </div>
 
-                {preview?.warnings.length ? (
+                {!reviewingReplacements && preview?.warnings.length ? (
                   <div className="border-b border-warn-line bg-warn-soft px-3 py-1.5 text-[11.5px] text-warn">
                     {preview.warnings.join(' · ')}
                   </div>
                 ) : null}
 
-                <div className="min-h-0 flex-1 overflow-auto">
+                {reviewingReplacements ? (
+                  <ReleaseReplacementReview
+                    key={replacementReview?.config}
+                    suggestions={reviewRows}
+                    sources={source.questions}
+                    decisions={replacementDecisions}
+                    onDecision={(key, value) => {
+                      setReplacementDecisions(previous => {
+                        const next = { ...previous };
+                        if (value) next[key] = value;
+                        else delete next[key];
+                        return next;
+                      });
+                      invalidate();
+                    }}
+                    onKeepPending={() => {
+                      setReplacementDecisions(previous => {
+                        const next = { ...previous };
+                        for (const row of reviewRows) if (row.candidate && !next[replacementKey(row)]) next[replacementKey(row)] = { use: false };
+                        return next;
+                      });
+                      invalidate();
+                    }}
+                  />
+                ) : <div className="min-h-0 flex-1 overflow-auto">
                   {preview && previewView === 'mapping' && variant ? (
-                    <div className="p-4">
+                    <div className="space-y-4 p-3 sm:p-4">
+                      <label className="flex flex-wrap items-center gap-2 text-[12px] font-medium text-ink">
+                        Đối chiếu câu gốc
+                        <select className="max-w-full rounded-md border border-line bg-surface px-2 py-1.5 text-[12px]"
+                          value={compareQuestion ?? ''}
+                          onChange={event => setCompareQuestion(event.target.value ? Number(event.target.value) : null)}>
+                          <option value="">Toàn bộ câu của mã đang chọn</option>
+                          {preview.questions.map(q => <option key={q.no} value={q.no}>{q.label}</option>)}
+                        </select>
+                      </label>
+                      {compareQuestion !== null ? (
+                        <div className="divide-y divide-line rounded-md border border-line bg-surface">
+                          {preview.variants.map(v => {
+                            const index = v.mapping.findIndex(row => row.sourceNo === compareQuestion);
+                            const row = v.mapping[index];
+                            if (!row) return null;
+                            return (
+                              <div key={v.code} className="grid grid-cols-[minmax(0,1fr)_auto] gap-2 px-3 py-2.5 text-[12px]">
+                                <div className="min-w-0">
+                                  <p className="font-semibold text-ink">Mã {v.code} · {row.printedLabel ?? `Câu ${row.printedNo}`}</p>
+                                  {row.questionText ? <p className="mt-1 break-words text-ink-2" dangerouslySetInnerHTML={{ __html: renderMathInHtml(escapeHtml(row.questionText)) }} /> : null}
+                                  {row.recipe?.explanation ? <p className="mt-1 text-ink-3" dangerouslySetInnerHTML={{ __html: renderMathInHtml(escapeHtml(row.recipe.explanation)) }} /> : null}
+                                  {row.replacement ? (
+                                    <div className="mt-1 space-y-1 text-ink-3">
+                                      <p className="font-medium text-ink-2">{row.replacement.mode === 'bank' ? 'Câu tương đồng từ kho' : 'Đổi số liệu bằng AI'}</p>
+                                      {row.replacement.note ? <p>{row.replacement.note}</p> : null}
+                                      {row.replacement.explanation ? <p dangerouslySetInnerHTML={{ __html: renderMathInHtml(escapeHtml(row.replacement.explanation)) }} /> : null}
+                                    </div>
+                                  ) : null}
+                                  {row.optionOrder ? <p className="mt-1 text-ink-3">{row.replacement || row.recipe ? 'Thứ tự phương án câu thay' : 'Thứ tự gốc'} {row.optionOrder.join(' · ')}</p> : null}
+                                </div>
+                                {v.answerKey[index]?.answer ? <span className="self-start rounded border border-line px-1.5 py-0.5 font-semibold text-ink">Đáp án {v.answerKey[index].answer}</span> : null}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ) : (
                       <table className="w-full border-collapse text-left text-[12.5px]">
                         <thead>
                           <tr className="border-b border-line text-ink-3">
@@ -955,7 +1273,7 @@ export function ReleaseDialog({
                             return (
                               <tr key={m.sourceNo} className="border-b border-line/70">
                                 <td className="py-1.5 pr-3 font-medium text-ink">
-                                  Câu #{m.sourceNo} → <strong>{labelText}</strong>
+                                  {preview.questions.find(q => q.no === m.sourceNo)?.label ?? `Câu ${m.sourceNo}`} → <strong>{labelText}</strong>
                                 </td>
                                 <td className="py-1.5 pr-3 text-ink-2">
                                   {m.optionOrder?.join(' · ') ?? 'Giữ nguyên'}
@@ -973,6 +1291,7 @@ export function ReleaseDialog({
                           })}
                         </tbody>
                       </table>
+                      )}
                     </div>
                   ) : (
                     <iframe
@@ -984,7 +1303,7 @@ export function ReleaseDialog({
                       className="h-full w-full bg-surface"
                     />
                   )}
-                </div>
+                </div>}
               </div>
             </div>
           )}
@@ -995,7 +1314,7 @@ export function ReleaseDialog({
           {!published ? (
             <button
               type="button"
-              disabled={busy === 'docx'}
+              disabled={!!busy}
               onClick={() => {
                 setBusy('docx');
                 void fetch(basePath('/api/question-bank/auto-sync'), {
@@ -1074,6 +1393,20 @@ export function ReleaseDialog({
           ) : (
             <div className="ml-auto flex flex-wrap items-center justify-end gap-3">
               {preview ? (
+                <button type="button" disabled={!!busy} onClick={() => {
+                  setBusy('docx');
+                  setError('');
+                  const content = preview.variants.map(v => studentVariantHtml(v.code, v.examHtml))
+                    .join('<div class="page-break" data-page-break></div>');
+                  void downloadDocx({ title: snapshot.title, filename: safeDocxFilename(`${snapshot.title} - Bo ma de`), html: content })
+                    .catch(() => setError('Không tạo được tệp Word của bộ mã.'))
+                    .finally(() => setBusy(''));
+                }} className="inline-flex h-9 items-center gap-1.5 rounded-md border border-line px-3 text-[12px] font-semibold text-ink hover:bg-surface-2 disabled:opacity-40">
+                  {busy === 'docx' ? <Loader2 className="size-4 animate-spin" /> : <FileDown className="size-4" />}
+                  Word cả bộ đề
+                </button>
+              ) : null}
+              {previewInput ? (
                 <label className="flex cursor-pointer items-center gap-2 text-[12.5px] text-ink-2">
                   <input
                     type="checkbox"
@@ -1082,11 +1415,11 @@ export function ReleaseDialog({
                   />
                   <span>Tôi đã rà soát tất cả mã đề và đáp án</span>
                 </label>
-              ) : null}
+              ) : preview ? <span className="text-[12px] text-ink-3">Thêm barem và kiểm tra lại để tạo đợt chấm.</span> : null}
 
               <button
                 type="button"
-                disabled={!preview || !reviewed || !!busy}
+                disabled={!previewInput || !reviewed || !!busy}
                 onClick={() => void publish()}
                 className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-accent px-4 text-[13px] font-semibold text-white hover:bg-accent-hover disabled:opacity-40"
               >

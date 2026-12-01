@@ -219,7 +219,7 @@ export function DocSettingsDialog({
               <Sparkles className="size-3.5 text-accent" /> Quy ước cố định cho AI trong đề này
             </h3>
             <p className="text-[11.5px] text-ink-3">
-              Áp dụng đồng thời cho Gợi ý nối tiếp (Ghost-text), Sửa câu hỏi (`Ctrl+J`) và Trợ lý AI.
+              Áp dụng khi sửa câu hỏi bằng AI (`Ctrl+J`) và khi dùng Trợ lý AI.
             </p>
             <textarea
               rows={2}

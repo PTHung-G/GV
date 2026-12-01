@@ -12,20 +12,27 @@ import { buildSheetTemplate, renderSheetHtml, type SheetTemplate } from '@/lib/g
 import { authorizeRelease, verifyPublishedIdentity } from './access';
 import { releaseArtifact, escapeHtml } from './render-server';
 import { autoSyncExamToBank } from '@/lib/server/question-bank-store';
+import { verifyReleaseReplacementProofs } from './replacement-proof';
 const sha=(value:string)=>createHash('sha256').update(value).digest('hex');
 const canonical=(value:unknown):string=>JSON.stringify(value,(_key,item)=>item&&typeof item==='object'&&!Array.isArray(item)?Object.fromEntries(Object.keys(item).sort().map(key=>[key,item[key]])):item);
 export type ReleaseVariantDetail={id:string;code:string;sessionId:string;mapping:ReleaseBuild['variants'][number]['mapping'];rubric:Rubric;template:SheetTemplate;printUrls:{exam:string;key:string;sheet:string}};
 export type ReleaseDetail={id:string;title:string;sourceExamId:string;classId?:string|null;className?:string|null;createdAt:string;warnings:string[];variants:ReleaseVariantDetail[]};
-export async function validateRelease(ownerId:string,input:ReleaseInput,client?:PoolClient):Promise<ReleaseBuild> {
- if(!input||typeof input!=='object'||typeof input.sourceExamId!=='string'||typeof input.title!=='string'||!input.title.trim()||input.title.length>300||typeof input.content!=='string'||input.content.length>160000||input.reviewed!==true||!Array.isArray(input.answerKey)||input.answerKey.length<1||input.answerKey.length>200)throw new HttpError(400,'Cần đề đầy đủ và đáp án có cấu trúc đã rà soát.','invalid_release');
+export function validateRelease(ownerId:string,input:ReleaseInput,client?:PoolClient):Promise<ReleaseBuild>;
+export function validateRelease(ownerId:string,input:ReleaseInput,client:undefined,paperOnly:boolean):Promise<ReleaseBuild<true>>;
+export async function validateRelease(ownerId:string,input:ReleaseInput,client?:PoolClient,paperOnly=false):Promise<ReleaseBuild | ReleaseBuild<true>> {
+ if(!input||typeof input!=='object'||typeof input.sourceExamId!=='string'||typeof input.title!=='string'||!input.title.trim()||input.title.length>300||typeof input.content!=='string'||input.content.length>160000||input.reviewed!==true||!Array.isArray(input.answerKey)||(!paperOnly&&input.answerKey.length<1)||input.answerKey.length>200)throw new HttpError(400,'Cần đề đầy đủ và đáp án có cấu trúc đã rà soát.','invalid_release');
+ await requireReleaseSource(ownerId,input.sourceExamId,client);
+ if(input.sourceContentHash&&input.sourceContentHash!==examContentHash(input.content))throw new HttpError(409,'Đáp án không khớp bản đề đang chốt. Hãy rà soát và cập nhật đáp án.','stale_answer_key');
+ await verifyReleaseReplacementProofs(input);
+ try {return buildReleaseVariants(input,paperOnly);}catch(error){throw new HttpError(422,(error as Error).message,'invalid_release_structure');}
+}
+export async function requireReleaseSource(ownerId:string,sourceExamId:string,client?:PoolClient) {
  const one=async<T extends import('pg').QueryResultRow>(sql:string,args:unknown[])=>client?(await client.query<T>(sql,args as never[])).rows[0]??null:queryOne<T>(sql,args);
- const relDoc=await one<{id:string}>("select id from documents where owner_id=$1 and id=$2 and kind<>'answer-key' limit 1",[ownerId,input.sourceExamId]);
+ const relDoc=await one<{id:string}>("select id from documents where owner_id=$1 and id=$2 and kind<>'answer-key' limit 1",[ownerId,sourceExamId]);
  if(!relDoc){
   const library=await one<{documents:Array<{id:string;kind?:string}>}>('select documents from document_libraries where owner_id=$1',[ownerId]);
-  if(!library?.documents.some(doc=>doc.id===input.sourceExamId&&doc.kind!=='answer-key'))throw new HttpError(404,'Không tìm thấy đề nguồn thuộc tài khoản.','source_not_found');
+  if(!library?.documents.some(doc=>doc.id===sourceExamId&&doc.kind!=='answer-key'))throw new HttpError(404,'Không tìm thấy đề nguồn thuộc tài khoản.','source_not_found');
  }
- if(input.sourceContentHash&&input.sourceContentHash!==examContentHash(input.content))throw new HttpError(409,'Đáp án không khớp bản đề đang chốt. Hãy rà soát và cập nhật đáp án.','stale_answer_key');
- try {return buildReleaseVariants(input);}catch(error){throw new HttpError(422,(error as Error).message,'invalid_release_structure');}
 }
 export async function getRelease(ownerId:string,id:string):Promise<ReleaseDetail|null> {
  const row=await queryOne<{id:string;title:string;source_exam_id:string;class_id:string|null;class_name:string|null;created_at:Date;warnings:string[]}>('select * from exam_releases where id=$1 and owner_id=$2',[id,ownerId]);if(!row)return null;
@@ -96,7 +103,10 @@ export async function printRelease(ownerId:string,id:string,kind:string,code:str
  const rows=await query<{html:string}>(`select v.${kind==='exam'?'exam_html':kind==='key'?'key_html':'sheet_html'} as html from exam_release_variants v join exam_releases r on r.id=v.release_id where r.id=$1 and r.owner_id=$2 and ($3::text is null or v.code=$3) order by v.code`,[id,ownerId,code]);
  if(!rows.length)throw new HttpError(404,'Không tìm thấy bản in.','release_not_found');
  if(rows.length===1)return rows[0].html;
- return rows.map((row,index)=>index===0?row.html.replace('</body></html>',''):row.html.replace(/^[\s\S]*?<body>/,'<div style="break-before:page"></div>').replace('</body></html>','')).join('')+'</body></html>';
+ return rows.map((row,index)=>{
+  const open = index === 0 ? row.html : row.html.replace(/^[\s\S]*?<body(?:\s[^>]*)?>/i, '<div style="break-before:page"></div>');
+  return open.replace(/<\/body>\s*<\/html>\s*$/i, '');
+ }).join('')+'</body></html>';
 }
 
 export async function assignReleaseClass(

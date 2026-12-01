@@ -1,7 +1,6 @@
 /**
- * Formula-safe token-level LCS diff & ghost-text chunk splitter.
- * Treats `$...$` and `$$...$$` expressions as atomic tokens so LaTeX formulas
- * are never torn apart during visual diffing or `Ctrl + ArrowRight` word-by-word acceptance.
+ * Formula-safe token-level LCS diff.
+ * Treats inline and display LaTeX expressions as atomic tokens.
  */
 
 import { renderMathInHtml } from './math';
@@ -10,40 +9,6 @@ const ATOMIC_TOKEN_RE = /(\$\$[\s\S]+?\$\$|\$[^$\n]+\$|\s+|[^\s$]+)/g;
 
 export function tokenizeMathAware(text: string): string[] {
   return text.match(ATOMIC_TOKEN_RE) ?? [];
-}
-
-/**
- * Splits off the next meaningful word (plus any leading space, or an entire `$...$` formula)
- * for Jenni-style `Ctrl + ArrowRight` progressive ghost-text acceptance.
- */
-export function splitNextGhostChunk(suggestion: string): {
-  chunk: string;
-  remaining: string;
-} {
-  const trimmed = suggestion.trimStart();
-  if (!trimmed) return { chunk: '', remaining: '' };
-
-  // Atomic math formula at start
-  const mathMatch = trimmed.match(/^(\$\$[\s\S]+?\$\$|\$[^$\n]+\$)/);
-  if (mathMatch) {
-    const chunk = mathMatch[1];
-    return {
-      chunk,
-      remaining: trimmed.slice(chunk.length).trimStart(),
-    };
-  }
-
-  // Regular word up to next whitespace or `$`
-  const wordMatch = trimmed.match(/^([^\s$]+)/);
-  if (wordMatch) {
-    const chunk = wordMatch[1];
-    return {
-      chunk,
-      remaining: trimmed.slice(chunk.length).trimStart(),
-    };
-  }
-
-  return { chunk: trimmed, remaining: '' };
 }
 
 function escapeHtml(raw: string): string {

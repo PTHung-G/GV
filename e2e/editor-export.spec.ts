@@ -13,7 +13,7 @@ test('direct editor export captures live content and produces a separate printab
   await editor.press('Control+End');
   await editor.press('Enter');
   await editor.pressSequentially('Ban in noi dung vua sua');
-  await page.getByRole('button', { name: 'Xem trước & tải PDF', exact: true }).click();
+  await page.getByRole('button', { name: 'Tải đề', exact: true }).click();
   const dialog = page.getByRole('dialog');
   const frame = page.frameLocator('iframe[title="Xem trước bản in"]');
   await expect(frame.locator('body')).toContainText('Ban in noi dung vua sua');
@@ -31,7 +31,7 @@ test('direct editor export captures live content and produces a separate printab
 
 test('legacy key is previewed separately from the student exam', async ({ page }) => {
   await page.goto('/doc/mau-de-toan-9-20-cau');
-  await page.getByRole('button', { name: 'Xem trước & tải PDF', exact: true }).click();
+  await page.getByRole('button', { name: 'Tải đề', exact: true }).click();
   const dialog = page.getByRole('dialog');
   await dialog.getByRole('button', { name: /Đáp án & Barem/ }).click();
   const frame = page.frameLocator('iframe[title="Xem trước bản in"]');
