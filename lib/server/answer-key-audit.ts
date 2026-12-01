@@ -163,7 +163,7 @@ export function auditAnswerKey(
   primary: Map<string, AnswerKeyQuestion>,
   independent: Map<string, AnswerKeyQuestion>,
   essayVerdicts = new Map<string, string>(),
-) {
+): AnswerKeyQuestion[] {
   const entries = plan.questions.length
     ? plan.questions.map((slot) => [slotKey(slot), primary.get(slotKey(slot))!] as const)
     : [...primary];
