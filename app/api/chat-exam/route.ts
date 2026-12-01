@@ -28,7 +28,7 @@ import { parseFragment, serialize } from 'parse5';
 import { materializeGeneration, reconcileStructure } from '@/lib/structured-exam';
 import { splitEmbeddedAnswerKey } from '@/lib/exam-answer-split';
 import { compileExamMarkdownToDraft } from '@/lib/exam-markdown';
-import { assertSufficientCredits, markAiUsageFailed, withAiUsageContext } from '@/lib/server/credits';
+import { assertSufficientCredits, finishAiUsage, markAiUsageFailed, withAiUsageContext } from '@/lib/server/credits';
 import { runAgentHarness } from '@/lib/server/agent-harness';
 import { getAgentSkill, getVisualSkillPrompt } from '@/lib/server/agent-skills';
 import { buildLibraryContextNotes } from '@/lib/server/file-library';
@@ -402,6 +402,7 @@ export async function POST(req: NextRequest) {
       }
       const rawPrompt = body.prompt || body.messages?.[body.messages.length - 1]?.content || '';
       void maybeRememberFromPrompt(user.id, rawPrompt).catch(() => {});
+      await finishAiUsage();
       sse.result(result);
     } catch (err) {
       markAiUsageFailed();
@@ -420,6 +421,12 @@ export async function POST(req: NextRequest) {
     } finally {
       if (cancelled) clearInterval(cancelled);
     }
+  }).catch(async error => {
+    const message = error instanceof HttpError ? error.message : 'Chưa thể bắt đầu tác vụ AI. Vui lòng thử lại.';
+    if (body.conversationId && body.turnId) {
+      await patchConversationTurn(user.id, body.conversationId, body.turnId, { status: 'failed', text: message }).catch(() => {});
+    }
+    sse.error(errorBody(error instanceof HttpError ? error.status : 500, message, error instanceof HttpError ? error.code : 'generation_failed', requestId));
   });
 
   return new Response(sse.stream, { headers: sse.headers });

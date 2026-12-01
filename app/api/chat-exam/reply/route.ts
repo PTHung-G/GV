@@ -19,7 +19,7 @@ import { createSseWriter } from '@/lib/server/sse';
 import { errorBody, newRequestId, type ReasoningLevel } from '@/lib/server/chat-exam-types';
 import { compactHtmlForAi } from '@/lib/html-sanitize';
 import { memoryPrompt, readMemory } from '@/lib/server/memory';
-import { assertSufficientCredits, markAiUsageFailed, withAiUsageContext } from '@/lib/server/credits';
+import { assertSufficientCredits, finishAiUsage, markAiUsageFailed, withAiUsageContext } from '@/lib/server/credits';
 import { getAgentSkill } from '@/lib/server/agent-skills';
 import { buildLibraryContextNotes } from '@/lib/server/file-library';
 
@@ -220,6 +220,7 @@ export async function POST(req: NextRequest) {
         });
       }
 
+      await finishAiUsage();
       sse.result({
         success: true,
         mode,
@@ -241,6 +242,12 @@ export async function POST(req: NextRequest) {
     } finally {
       if (cancelled) clearInterval(cancelled);
     }
+  }).catch(async error => {
+    const message = error instanceof HttpError ? error.message : 'Chưa thể bắt đầu tác vụ AI. Vui lòng thử lại.';
+    if (body.conversationId && body.turnId) {
+      await patchConversationTurn(user.id, body.conversationId, body.turnId, { status: 'failed', text: message }).catch(() => {});
+    }
+    sse.error(errorBody(error instanceof HttpError ? error.status : 500, message, error instanceof HttpError ? error.code : 'reply_failed', requestId));
   });
 
   return new Response(sse.stream, { headers: sse.headers });

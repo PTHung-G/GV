@@ -40,7 +40,7 @@ export async function POST(req: NextRequest, context: { params: Promise<{ id: st
 
     return NextResponse.json({
       userId: id,
-      delta: Math.round(delta),
+      delta: result.delta,
       credits: result.credits,
     });
   } catch (err) {

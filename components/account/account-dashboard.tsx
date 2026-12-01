@@ -9,7 +9,6 @@ import {
   FileText,
   History,
   KeyRound,
-  Layers,
   Lock,
   LogOut,
   MessageSquareHeart,
@@ -22,7 +21,7 @@ import {
 import { SiteHeader } from '@/components/site-header';
 import { AVATAR_SWATCHES } from '@/lib/avatar-colors';
 import { basePath } from '@/lib/api-url';
-import { getPlanDailyQuotas } from '@/lib/plan-quotas';
+import { WelcomeCreditsButton } from '@/components/welcome-bonus-dialog';
 import { useAuth, type User } from '@/lib/auth-context';
 import { cn } from '@/lib/utils';
 
@@ -33,12 +32,6 @@ type FeaturePricingItem = {
   minCredits: number;
   maxCredits: number;
   freeOnSuccess?: boolean;
-};
-
-type PlanInfo = {
-  label: string;
-  monthlyQuota: number;
-  priceVnd: number;
 };
 
 type AccountOverview = {
@@ -90,7 +83,6 @@ type AccountOverview = {
     lastSeenAt: string | null;
   }>;
   pricing: FeaturePricingItem[];
-  plans: Record<string, PlanInfo>;
 };
 
 type TabKey = 'wallet' | 'history' | 'feedback' | 'profile' | 'security';
@@ -115,7 +107,7 @@ const LEDGER_KIND_LABEL: Record<string, string> = {
   ai_usage: 'Tiêu thụ AI',
   admin_topup: 'Admin cấp thêm',
   admin_deduct: 'Admin thu hồi',
-  plan_grant: 'Hạn mức gói',
+  plan_grant: 'Credit được cấp',
   refund: 'Hoàn credit',
 };
 
@@ -301,10 +293,6 @@ export function AccountDashboard() {
   }
 
   const featureLabelMap = new Map((data?.pricing ?? []).map((p) => [p.key, p.label]));
-  const quotaRatio =
-    data && data.user.monthlyCreditQuota > 0
-      ? Math.min(100, Math.round((data.user.credits / data.user.monthlyCreditQuota) * 100))
-      : 100;
 
   return (
     <div className="min-h-screen bg-surface-2 text-ink">
@@ -349,9 +337,6 @@ export function AccountDashboard() {
                       <h1 className="truncate text-[21px] font-semibold tracking-tight text-ink">
                         {data?.user.name ?? user.name}
                       </h1>
-                      <span className="rounded-sm bg-accent-soft px-2 py-0.5 text-[11.5px] font-semibold text-accent">
-                        {data?.plans?.[data.user.plan]?.label ?? user.plan.toUpperCase()}
-                      </span>
                       {user.role === 'admin' ? (
                         <span className="inline-flex items-center gap-1 rounded-sm bg-ok-soft px-2 py-0.5 text-[11.5px] font-semibold text-ok">
                           <ShieldCheck className="size-3.5" /> Quản trị viên
@@ -412,15 +397,11 @@ export function AccountDashboard() {
                     {(data?.user.credits ?? user.credits).toLocaleString('vi-VN')}
                     <span className="ml-1 text-[13px] font-medium text-ink-3">cr</span>
                   </p>
-                  <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-surface-3">
-                    <div
-                      className="h-full rounded-full bg-accent transition-all"
-                      style={{ width: `${quotaRatio}%` }}
-                    />
-                  </div>
-                  <p className="mt-1.5 text-[11.5px] text-ink-3">
-                    Hạn mức gói: {(data?.user.monthlyCreditQuota ?? user.monthlyCreditQuota).toLocaleString('vi-VN')} cr/tháng
-                  </p>
+                  {user.plan === 'free' ? (
+                    <p className="mt-3 text-[11.5px] text-ink-3">
+                      {(data?.user.monthlyCreditsRemaining ?? user.monthlyCreditsRemaining ?? 0).toLocaleString('vi-VN')}/500 credit miễn phí tháng này
+                    </p>
+                  ) : null}
                 </div>
 
                 <div className="rounded-md border border-line bg-surface-2 p-4">
@@ -512,13 +493,11 @@ export function AccountDashboard() {
                   <div className="min-w-0 overflow-hidden rounded-lg border border-line bg-surface p-4 sm:p-5">
                     <h2 className="text-[16px] font-semibold text-ink">Bảng tính Credit theo từng tính năng AI</h2>
                     <p className="mt-1 text-[13px] text-ink-3">
-                      Công thức minh bạch: <strong>1 credit ≈ 500 token quy đổi</strong> (Input × 0.25 + Output × 1.0),
-                      khóa trong khung tối thiểu–tối đa của từng tác vụ. Các yêu cầu lỗi kỹ thuật hoặc Gợi ý gõ tiếp
-                      đều <strong>không bị trừ credit (0 cr)</strong>.
+                      Credit được trừ khi tác vụ AI hoàn tất. Tác vụ lỗi kỹ thuật và bước chọn công cụ trong Trợ lý AI không trừ credit.
                     </p>
                     {/* Mobile cards */}
                     <div className="mt-4 space-y-2.5 sm:hidden">
-                      {(data?.pricing ?? []).map((p) => (
+                      {(data?.pricing ?? []).filter(p => p.key !== 'autocomplete' && p.key !== 'other').map((p) => (
                         <div key={p.key} className="rounded-md border border-line bg-surface-2/50 p-3">
                           <div className="flex items-center justify-between gap-2">
                             <span className="font-medium text-[13px] text-ink">{p.label}</span>
@@ -529,7 +508,7 @@ export function AccountDashboard() {
                                 </span>
                               ) : (
                                 <span className="text-ink">
-                                  {p.minCredits} – {p.maxCredits} cr
+                                  {p.minCredits === p.maxCredits ? p.minCredits : `${p.minCredits}–${p.maxCredits}`} credit
                                 </span>
                               )}
                             </span>
@@ -548,7 +527,7 @@ export function AccountDashboard() {
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-line">
-                          {(data?.pricing ?? []).map((p) => (
+                          {(data?.pricing ?? []).filter(p => p.key !== 'autocomplete' && p.key !== 'other').map((p) => (
                             <tr key={p.key} className="hover:bg-surface-2">
                               <td className="py-2.5 pr-3 font-medium text-ink whitespace-nowrap">{p.label}</td>
                               <td className="py-2.5 pr-3 text-ink-3">{p.description}</td>
@@ -559,7 +538,7 @@ export function AccountDashboard() {
                                   </span>
                                 ) : (
                                   <span className="text-ink">
-                                    {p.minCredits} – {p.maxCredits} cr
+                                    {p.minCredits === p.maxCredits ? p.minCredits : `${p.minCredits}–${p.maxCredits}`} credit
                                   </span>
                                 )}
                               </td>
@@ -601,78 +580,18 @@ export function AccountDashboard() {
                     )}
                   </div>
 
-                  <div className="rounded-lg border border-line bg-surface p-5">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <Layers className="size-4 text-accent" />
-                        <h2 className="text-[16px] font-semibold text-ink">Các gói hạn mức Credit</h2>
-                      </div>
-                      <span className="rounded-sm bg-warn-soft px-2 py-0.5 text-[11px] font-semibold text-warn">
-                        Gói nâng cấp: Coming soon
-                      </span>
+                  {user.plan === 'free' ? (
+                    <div className="space-y-2 rounded-lg border border-line bg-surface p-5">
+                      <h2 className="text-[16px] font-semibold text-ink">Credit miễn phí</h2>
+                      <p className="text-sm text-ink-3">500 credit làm mới vào đầu mỗi tháng. Credit chào mừng được giữ trong ví đến khi dùng.</p>
+                      {user.welcomeCreditsAvailable ? (
+                        <>
+                          <p className="text-sm text-ink-2">Nhận thêm 500 credit chào mừng một lần.</p>
+                          <WelcomeCreditsButton onClaimed={() => void loadOverview()} />
+                        </>
+                      ) : null}
                     </div>
-                    <p className="mt-1.5 text-[12px] text-ink-3">
-                      Các gói đăng ký trả phí đang tạm khóa để hoàn thiện. Tài khoản mới hiện được tặng sẵn 500 Credit AI miễn phí.
-                    </p>
-                    <div className="mt-3 space-y-2.5">
-                      {Object.entries(data?.plans ?? {}).map(([key, plan]) => {
-                        const isCurrent = data?.user.plan === key;
-                        const isLocked = key !== 'free';
-                        const q = getPlanDailyQuotas(key);
-                        return (
-                          <div
-                            key={key}
-                            aria-disabled={isLocked || undefined}
-                            className={cn(
-                              'rounded-md border p-3',
-                              isCurrent
-                                ? 'border-accent bg-accent-soft'
-                                : isLocked
-                                  ? 'border-line bg-surface-2 opacity-80'
-                                  : 'border-line bg-surface-2',
-                            )}
-                          >
-                            <div className="flex items-start justify-between gap-2">
-                              <div>
-                                <div className="flex items-center gap-2">
-                                  <span className="text-[14px] font-semibold text-ink">{plan.label}</span>
-                                  {isCurrent ? (
-                                    <span className="rounded-sm bg-accent px-1.5 py-0.5 text-[10.5px] font-semibold text-white">
-                                      Đang dùng
-                                    </span>
-                                  ) : isLocked ? (
-                                    <span className="rounded-sm bg-surface-3 px-1.5 py-0.5 text-[10.5px] font-semibold text-ink-3">
-                                      Coming soon
-                                    </span>
-                                  ) : null}
-                                </div>
-                                <p className="mt-0.5 text-[12px] font-medium text-ink-2">
-                                  {plan.monthlyQuota.toLocaleString('vi-VN')} credit AI / tháng
-                                </p>
-                              </div>
-                              <span className="shrink-0 text-[13px] font-semibold tabular-nums text-ink-3">
-                                {plan.priceVnd === 0 ? '0 đ' : 'Coming soon'}
-                              </span>
-                            </div>
-                            <div className="mt-2 grid grid-cols-2 gap-1.5 border-t border-line/60 pt-2 text-[11px] text-ink-3">
-                              <span>
-                                Kho câu: <strong className="text-ink-2">{q.curatedBankQuery.toLocaleString('vi-VN')}/ngày</strong>
-                              </span>
-                              <span>
-                                Đổi câu: <strong className="text-ink-2">{q.curatedBankSimilar.toLocaleString('vi-VN')}/ngày</strong>
-                              </span>
-                              <span>
-                                Thư viện: <strong className="text-ink-2">{q.libraryUpload.toLocaleString('vi-VN')} tệp/ngày</strong>
-                              </span>
-                              <span>
-                                Tạo ảnh chất lượng: <strong className="text-ink-2">{q.imageGenerate.toLocaleString('vi-VN')}/ngày</strong>
-                              </span>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
+                  ) : null}
                 </div>
               </div>
             ) : null}
@@ -683,7 +602,7 @@ export function AccountDashboard() {
                 <section className="min-w-0 overflow-hidden rounded-lg border border-line bg-surface p-4 sm:p-5">
                   <h2 className="text-[16px] font-semibold text-ink">Sổ cái giao dịch Credit gần đây</h2>
                   <p className="mt-0.5 text-[13px] text-ink-3">
-                    Mọi biến động cộng/trừ credit đều được đối soát nguyên tử kèm số dư ngay sau giao dịch.
+                    Mỗi giao dịch ghi số credit đã cộng hoặc trừ và số dư sau giao dịch.
                   </p>
                   {/* Mobile cards */}
                   <div className="mt-4 space-y-2 sm:hidden">

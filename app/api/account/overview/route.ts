@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createHash } from 'node:crypto';
 import { requireUser, sessionToken } from '@/lib/server/auth';
-import { FEATURE_PRICING, PLAN_CATALOG } from '@/lib/server/credits';
+import { FEATURE_PRICING } from '@/lib/server/credits';
 import { query, queryOne } from '@/lib/server/db';
 import { jsonError, requireDatabase } from '@/lib/server/http';
 
@@ -20,15 +20,11 @@ export async function GET() {
       queryOne<{ count: string }>(`select count(*)::text as count from bank_questions where owner_id = $1`, [user.id]),
       queryOne<{
         calls: string;
-        tokens: string;
         credits_spent: string;
-        cost_usd: string;
       }>(
         `select
            count(*)::text as calls,
-           coalesce(sum(total_tokens), 0)::text as tokens,
-           coalesce(sum(credits_charged), 0)::text as credits_spent,
-           coalesce(sum(estimated_cost_usd), 0)::text as cost_usd
+           coalesce(sum(credits_charged), 0)::text as credits_spent
          from ai_usage_events
          where user_id = $1`,
         [user.id],
@@ -36,13 +32,11 @@ export async function GET() {
       query<{
         feature: string;
         calls: string;
-        tokens: string;
         credits: string;
       }>(
         `select
            feature,
            count(*)::text as calls,
-           coalesce(sum(total_tokens), 0)::text as tokens,
            coalesce(sum(credits_charged), 0)::text as credits
          from ai_usage_events
          where user_id = $1
@@ -139,7 +133,6 @@ export async function GET() {
           lastSeenAt: s.last_seen_at,
         })),
         pricing: Object.values(FEATURE_PRICING),
-        plans: PLAN_CATALOG,
       },
       { headers: { 'Cache-Control': 'no-store' } },
     );

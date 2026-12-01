@@ -38,7 +38,7 @@ export function StartActions({ showCreditOffer = false }: { showCreditOffer?: bo
       {showCreditOffer && !user ? (
         <button
           type="button"
-          onClick={() => openDialog('Tạo tài khoản miễn phí để nhận 500 Credit AI', 'register')}
+          onClick={() => openDialog('Tạo tài khoản để dùng 500 credit miễn phí mỗi tháng và nhận thêm 500 credit chào mừng', 'register')}
           className="rounded-md px-2 py-2 text-[13px] font-medium text-accent hover:underline"
         >
           Đăng ký nhận 500 Credit

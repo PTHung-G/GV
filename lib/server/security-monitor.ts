@@ -322,7 +322,7 @@ export async function enforceDailyQuota(input: {
     });
     throw new HttpError(
       429,
-      `Bạn đã dùng hết hạn mức ${input.limit.toLocaleString('vi-VN')} lượt/ngày cho ${input.label} của gói hiện tại. Hạn mức sẽ tự làm mới lúc 00:00 ngày mai, hoặc bạn có thể nâng cấp gói cao hơn.`,
+      `Bạn đã dùng hết hạn mức ${input.limit.toLocaleString('vi-VN')} lượt/ngày cho ${input.label}. Hạn mức sẽ tự làm mới lúc 00:00 ngày mai.`,
       'daily_quota_exceeded',
     );
   }

@@ -7,7 +7,8 @@
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { hasActiveLiveProvider } from './ai-router';
-import { isDatabaseConfigured, query, queryOne } from './db';
+import { isDatabaseConfigured, query, queryOne, withTransaction } from './db';
+import { activeReservedCredits, lockCreditWallet, refreshMonthlyCredits } from './credit-wallet';
 import { HttpError } from './http';
 
 export type AiFeatureKey =
@@ -16,6 +17,7 @@ export type AiFeatureKey =
   | 'chat-exam-plan'
   | 'chat-exam-reply'
   | 'inline-ai'
+  | 'exam-release-ai'
   | 'figure-gen'
   | 'image-gen'
   | 'answer-key'
@@ -51,10 +53,11 @@ export const FEATURE_PRICING: Record<AiFeatureKey, FeaturePricingRule> = {
   },
   'chat-exam-plan': {
     key: 'chat-exam-plan',
-    label: 'Lập ma trận đề',
-    description: 'Phân tích yêu cầu & lên cấu trúc ma trận câu hỏi',
-    minCredits: 1,
-    maxCredits: 4,
+    label: 'Chọn công cụ Trợ lý AI',
+    description: 'Chọn công cụ phù hợp với yêu cầu',
+    minCredits: 0,
+    maxCredits: 0,
+    freeOnSuccess: true,
   },
   'chat-exam-reply': {
     key: 'chat-exam-reply',
@@ -77,12 +80,19 @@ export const FEATURE_PRICING: Record<AiFeatureKey, FeaturePricingRule> = {
     minCredits: 2,
     maxCredits: 6,
   },
+  'exam-release-ai': {
+    key: 'exam-release-ai',
+    label: 'AI cho bộ mã đề',
+    description: 'Đổi số liệu hoặc giải câu từ kho trước khi duyệt bộ mã đề',
+    minCredits: 1,
+    maxCredits: 8,
+  },
   'image-gen': {
     key: 'image-gen',
     label: 'Tạo ảnh chất lượng AI',
     description: 'Sinh hình minh họa chất lượng cao theo mô tả đề thi qua Image API',
     minCredits: 12,
-    maxCredits: 15,
+    maxCredits: 12,
   },
   'answer-key': {
     key: 'answer-key',
@@ -100,8 +110,8 @@ export const FEATURE_PRICING: Record<AiFeatureKey, FeaturePricingRule> = {
   },
   autocomplete: {
     key: 'autocomplete',
-    label: 'Gợi ý gõ tiếp',
-    description: 'Gợi ý câu tiếp theo ngay trong trình soạn thảo (miễn phí)',
+    label: 'Gợi ý trong Trợ lý AI',
+    description: 'Gợi ý yêu cầu để bắt đầu hoặc tiếp tục trao đổi (miễn phí)',
     minCredits: 0,
     maxCredits: 0,
     freeOnSuccess: true,
@@ -130,9 +140,9 @@ export const FEATURE_PRICING: Record<AiFeatureKey, FeaturePricingRule> = {
 };
 
 export const PLAN_CATALOG = {
-  free: { label: 'Miễn phí', monthlyQuota: 500, priceVnd: 0 },
-  pro: { label: 'Giáo viên Pro', monthlyQuota: 5000, priceVnd: 149000 },
-  school: { label: 'Trường học', monthlyQuota: 25000, priceVnd: 590000 },
+  free: { label: 'Miễn phí', monthlyQuota: 500 },
+  pro: { label: 'Giáo viên Pro', monthlyQuota: 5000 },
+  school: { label: 'Trường học', monthlyQuota: 25000 },
 } as const;
 
 export type UserPlan = keyof typeof PLAN_CATALOG;
@@ -163,6 +173,7 @@ type RecordedCall = {
 type InternalUsageStore = AiUsageContext & {
   _calls: RecordedCall[];
   _failed: boolean;
+  _reservation: string | null;
 };
 
 const usageContextStore = new AsyncLocalStorage<InternalUsageStore>();
@@ -172,9 +183,34 @@ export function markAiUsageFailed(): void {
   if (store) store._failed = true;
 }
 
+async function reserveCredits(ctx: AiUsageContext) {
+  const rule = FEATURE_PRICING[ctx.feature];
+  const userId = ctx.userId;
+  if (!userId || !isDatabaseConfigured() || rule.freeOnSuccess ||
+      !await hasActiveLiveProvider({ requiresImage: ctx.feature === 'image-gen', requiresVision: ctx.feature === 'exam-image' })) return null;
+  const reservation = await withTransaction(async client => {
+    const wallet = await lockCreditWallet(client, userId);
+    if (wallet.status === 'suspended') throw new HttpError(403, 'Tài khoản đang bị tạm khóa.', 'account_suspended');
+    await client.query('delete from credit_reservations where user_id = $1 and expires_at <= now()', [userId]);
+    const available = Math.max(0, wallet.credits - await activeReservedCredits(client, userId));
+    if (available < rule.minCredits) return { id: null, available };
+    const { rows: [hold] } = await client.query<{ id: string }>(
+      'insert into credit_reservations (user_id, amount) values ($1, $2) returning id',
+      [userId, Math.min(available, rule.maxCredits)],
+    );
+    return { id: hold.id, available };
+  });
+  if (!reservation.id) {
+    await logBlockedCredits(userId, ctx.feature, ctx.endpoint, reservation.available);
+    throw insufficientCredits(rule, reservation.available);
+  }
+  return reservation.id;
+}
+
 async function settleContextCredits(store: InternalUsageStore): Promise<void> {
-  if (!isDatabaseConfigured() || !store.userId || store._failed) return;
-  const successes = store._calls.filter((c) => c.status === 'success');
+  const { userId, _reservation: reservation } = store;
+  if (!userId || !reservation || store._failed) return;
+  const successes = store._calls.filter(c => c.status === 'success' && !c.model.toLowerCase().startsWith('offline'));
   if (!successes.length) return;
 
   const last = successes[successes.length - 1];
@@ -187,53 +223,67 @@ async function settleContextCredits(store: InternalUsageStore): Promise<void> {
     latencyMs: successes.reduce((s, c) => s + c.usage.latencyMs, 0),
   };
 
-  const creditsCharged = calculateCreditsForUsage(store.feature, last.model, agg, 'success');
-  if (creditsCharged <= 0) return;
+  const requested = calculateCreditsForUsage(store.feature, last.model, agg, 'success');
+  if (!requested || !last.eventId) return;
 
-  try {
-    const updated = await queryOne<{ credits: number }>(
-      `update users
-          set credits = greatest(0, credits - $2),
-              credits_used_total = credits_used_total + $2,
-              updated_at = now()
-        where id = $1
-        returning credits`,
-      [store.userId, creditsCharged],
+  await withTransaction(async client => {
+    const wallet = await lockCreditWallet(client, userId);
+    const { rows: [hold] } = await client.query<{ amount: number }>(
+      'delete from credit_reservations where id = $1 and user_id = $2 and expires_at > now() returning amount',
+      [reservation, userId],
     );
-    if (!updated) return;
-
-    if (last.eventId) {
-      await query(`update ai_usage_events set credits_charged = $2 where id = $1`, [
-        last.eventId,
-        creditsCharged,
-      ]);
-    }
-
-    const rule = FEATURE_PRICING[store.feature] ?? FEATURE_PRICING.other;
-    await query(
+    if (!hold) return;
+    const charge = Math.min(requested, hold.amount, wallet.credits);
+    if (!charge) return;
+    const balance = wallet.credits - charge;
+    await client.query(
+      `update users set credits = $2, monthly_credits_remaining = greatest(0, monthly_credits_remaining - $3),
+              credits_used_total = credits_used_total + $3, updated_at = now() where id = $1`,
+      [userId, balance, charge],
+    );
+    await client.query('update ai_usage_events set credits_charged = $2 where id = $1', [last.eventId, charge]);
+    await client.query(
       `insert into credit_ledger (user_id, delta, balance_after, kind, feature, note, usage_event_id)
        values ($1, $2, $3, 'ai_usage', $4, $5, $6)`,
-      [
-        store.userId,
-        -creditsCharged,
-        updated.credits,
-        store.feature,
-        rule.label,
-        last.eventId,
-      ],
+      [userId, -charge, balance, store.feature, FEATURE_PRICING[store.feature].label, last.eventId],
     );
-  } catch (err) {
-    console.error('[credits] settleContextCredits failed:', err);
-  }
+  });
 }
 
 export async function withAiUsageContext<T>(ctx: AiUsageContext, fn: () => Promise<T>): Promise<T> {
-  const store: InternalUsageStore = { ...ctx, _calls: [], _failed: false };
+  const store: InternalUsageStore = { ...ctx, _calls: [], _failed: false, _reservation: await reserveCredits(ctx) };
   return usageContextStore.run(store, async () => {
-    const result = await fn();
-    await settleContextCredits(store);
-    return result;
+    try {
+      const result = await fn();
+      await finishAiUsage();
+      return result;
+    } finally {
+      await releaseUsageReservation(store);
+    }
   });
+}
+
+/** Streaming responses settle before publishing the terminal event. */
+export async function finishAiUsage() {
+  const store = usageContextStore.getStore();
+  if (!store?._reservation) return;
+  try {
+    await settleContextCredits(store);
+  } catch (error) {
+    console.error('[credits] settlement failed:', error);
+  } finally {
+    await releaseUsageReservation(store);
+  }
+}
+
+async function releaseUsageReservation(store: InternalUsageStore) {
+  if (!store._reservation) return;
+  try {
+    await query('delete from credit_reservations where id = $1', [store._reservation]);
+    store._reservation = null;
+  } catch (error) {
+    console.error('[credits] release reservation failed:', error);
+  }
 }
 
 export function getAiUsageContext(): AiUsageContext | undefined {
@@ -312,8 +362,16 @@ export function calculateCreditsForUsage(
   return Math.max(rule.minCredits, Math.min(rule.maxCredits, rawCredits));
 }
 
-function isOfflineProvider(): boolean {
-  return process.env.AI_FORCE_OFFLINE === '1' || !process.env.AI_API_KEY;
+function insufficientCredits(rule: FeaturePricingRule, available: number) {
+  return new HttpError(402, `Cần ít nhất ${rule.minCredits} credit cho “${rule.label}”. Hiện có ${available} credit khả dụng.`, 'insufficient_credits');
+}
+
+async function logBlockedCredits(userId: string, feature: AiFeatureKey, endpoint: string, balance: number) {
+  await query(
+    `insert into ai_usage_events (user_id, feature, endpoint, model, status, error_code, meta)
+     values ($1, $2, $3, 'none', 'blocked_credits', 'insufficient_credits', $4)`,
+    [userId, feature, endpoint, JSON.stringify({ requiredCredits: FEATURE_PRICING[feature].minCredits, balance })],
+  ).catch(() => {});
 }
 
 /**
@@ -329,6 +387,7 @@ export async function assertSufficientCredits(
 ): Promise<void> {
   if (!userId || !isDatabaseConfigured()) return;
   const rule = FEATURE_PRICING[feature] ?? FEATURE_PRICING.other;
+  await refreshMonthlyCredits(userId);
 
   const row = await queryOne<{ status: string; credits: number; role: string }>(
     `select status, credits, role from users where id = $1`,
@@ -345,28 +404,13 @@ export async function assertSufficientCredits(
   if (!hasLive || rule.freeOnSuccess || rule.minCredits <= 0) return;
 
   if (row.credits < rule.minCredits) {
-    await query(
-      `insert into ai_usage_events
-         (user_id, feature, endpoint, model, status, error_code, meta)
-       values ($1, $2, $3, $4, 'blocked_credits', 'insufficient_credits', $5)`,
-      [
-        userId,
-        feature,
-        endpoint,
-        process.env.AI_MODEL ?? 'unknown',
-        JSON.stringify({ requiredCredits: rule.minCredits, balance: row.credits }),
-      ],
-    ).catch(() => {});
-    throw new HttpError(
-      402,
-      `Số dư credit không đủ (cần tối thiểu ${rule.minCredits} credit cho "${rule.label}", hiện còn ${row.credits} credit).`,
-      'insufficient_credits',
-    );
+    await logBlockedCredits(userId, feature, endpoint, row.credits);
+    throw insufficientCredits(rule, row.credits);
   }
 }
 
 /**
- * Records an AI call in `ai_usage_events` and atomically settles credits in `users` + `credit_ledger`.
+ * Records provider usage. A completed task settles its reservation separately.
  */
 export async function recordAiUsage(input: {
   userId: string | null;
@@ -380,25 +424,14 @@ export async function recordAiUsage(input: {
   meta?: Record<string, unknown>;
   costRates?: ApiCostRates;
   overrideCostUsd?: number;
-  overrideCredits?: number;
-  forceDirectCharge?: boolean;
-}): Promise<{ eventId: string | null; creditsCharged: number; balanceAfter: number | null }> {
-  if (!isDatabaseConfigured()) {
-    return { eventId: null, creditsCharged: 0, balanceAfter: null };
-  }
+}): Promise<void> {
+  if (!isDatabaseConfigured()) return;
 
   const store = usageContextStore.getStore();
-  const deferredToContext = Boolean(store) && !input.forceDirectCharge;
   const estimatedCostUsd =
     typeof input.overrideCostUsd === 'number'
       ? input.overrideCostUsd
       : estimateApiCostUsd(input.model, input.usage, input.costRates);
-  const creditsCharged = deferredToContext
-    ? 0
-    : typeof input.overrideCredits === 'number' && input.status === 'success'
-      ? input.overrideCredits
-      : calculateCreditsForUsage(input.feature, input.model, input.usage, input.status);
-
   try {
     const eventRow = await queryOne<{ id: string }>(
       `insert into ai_usage_events (
@@ -423,7 +456,7 @@ export async function recordAiUsage(input: {
         Math.max(0, Math.round(input.usage.thinkingTokens)),
         Math.max(0, Math.round(input.usage.totalTokens)),
         estimatedCostUsd,
-        creditsCharged,
+        0,
         Math.max(0, Math.round(input.usage.latencyMs)),
         input.status,
         input.errorCode ?? null,
@@ -432,51 +465,17 @@ export async function recordAiUsage(input: {
     );
 
     const eventId = eventRow?.id ?? null;
-    if (store) {
+    if (store && store.userId === input.userId && store.feature === input.feature) {
       store._calls.push({
         eventId,
         model: input.model,
         usage: input.usage,
         status: input.status,
       });
-      return { eventId, creditsCharged: 0, balanceAfter: null };
     }
-
-    let balanceAfter: number | null = null;
-
-    if (input.userId && creditsCharged > 0) {
-      const updated = await queryOne<{ credits: number }>(
-        `update users
-            set credits = greatest(0, credits - $2),
-                credits_used_total = credits_used_total + $2,
-                updated_at = now()
-          where id = $1
-          returning credits`,
-        [input.userId, creditsCharged],
-      );
-      if (updated) {
-        balanceAfter = updated.credits;
-        const rule = FEATURE_PRICING[input.feature] ?? FEATURE_PRICING.other;
-        await query(
-          `insert into credit_ledger (user_id, delta, balance_after, kind, feature, note, usage_event_id)
-           values ($1, $2, $3, 'ai_usage', $4, $5, $6)`,
-          [
-            input.userId,
-            -creditsCharged,
-            balanceAfter,
-            input.feature,
-            rule.label,
-            eventId,
-          ],
-        );
-      }
-    }
-
-    return { eventId, creditsCharged, balanceAfter };
   } catch (err) {
     // Telemetry must never break an already-completed user request.
     console.error('[credits] recordAiUsage failed:', err);
-    return { eventId: null, creditsCharged: 0, balanceAfter: null };
   }
 }
 
@@ -489,37 +488,34 @@ export async function adjustUserCredits(input: {
   kind: 'admin_topup' | 'admin_deduct' | 'plan_grant' | 'refund';
   note: string;
   actorId: string;
-}): Promise<{ credits: number }> {
+}): Promise<{ credits: number; delta: number }> {
   const delta = Math.round(input.delta);
   if (!Number.isFinite(delta) || delta === 0) {
     throw new HttpError(400, 'Số credit điều chỉnh phải khác 0.', 'invalid_delta');
   }
-  const updated = await queryOne<{ credits: number }>(
-    `update users
-        set credits = greatest(0, credits + $2),
-            updated_at = now()
-      where id = $1
-      returning credits`,
-    [input.userId, delta],
-  );
-  if (!updated) throw new HttpError(404, 'Không tìm thấy người dùng.', 'user_not_found');
-
-  await query(
-    `insert into credit_ledger (user_id, delta, balance_after, kind, feature, note, actor_id)
-     values ($1, $2, $3, $4, 'admin', $5, $6)`,
-    [input.userId, delta, updated.credits, input.kind, input.note.trim() || 'Điều chỉnh bởi quản trị viên', input.actorId],
-  );
-
-  await logAuditEvent({
-    userId: input.userId,
-    actorId: input.actorId,
-    action: 'admin.credit_adjust',
-    targetType: 'user',
-    targetId: input.userId,
-    detail: { delta, kind: input.kind, balanceAfter: updated.credits, note: input.note.trim() },
+  return withTransaction(async client => {
+    const wallet = await lockCreditWallet(client, input.userId);
+    const available = Math.max(0, wallet.credits - await activeReservedCredits(client, input.userId));
+    const actualDelta = Math.max(-available, delta);
+    if (!actualDelta) return { credits: wallet.credits, delta: 0 };
+    const credits = wallet.credits + actualDelta;
+    const note = input.note.trim() || 'Điều chỉnh bởi quản trị viên';
+    await client.query(
+      'update users set credits = $2, monthly_credits_remaining = least(monthly_credits_remaining, $2), updated_at = now() where id = $1',
+      [input.userId, credits],
+    );
+    await client.query(
+      `insert into credit_ledger (user_id, delta, balance_after, kind, feature, note, actor_id)
+       values ($1, $2, $3, $4, 'admin', $5, $6)`,
+      [input.userId, actualDelta, credits, input.kind, note, input.actorId],
+    );
+    await client.query(
+      `insert into audit_logs (user_id, actor_id, action, target_type, target_id, detail)
+       values ($1, $2, 'admin.credit_adjust', 'user', $3::text, $4)`,
+      [input.userId, input.actorId, input.userId, JSON.stringify({ delta: actualDelta, requestedDelta: delta, kind: input.kind, balanceAfter: credits, note })],
+    );
+    return { credits, delta: actualDelta };
   });
-
-  return { credits: updated.credits };
 }
 
 export async function logAuditEvent(input: {

@@ -64,12 +64,6 @@ export function AuthDialog() {
     try {
       if (registering) {
         await register(email.trim(), password, name.trim());
-        try {
-          localStorage.setItem('sdt.just_registered', '1');
-          window.dispatchEvent(new Event('sdt:welcome'));
-        } catch {
-          /* ignore */
-        }
       } else {
         await login(email.trim(), password);
       }

@@ -22,7 +22,7 @@ import { errorBody, newRequestId, type ReasoningLevel } from '@/lib/server/chat-
 import { compactHtmlForAi, sanitizeExamHtml } from '@/lib/html-sanitize';
 import { embedFigures } from '@/lib/geometry/embed';
 import { parsePatchExamMarkdown } from '@/lib/exam-markdown';
-import { assertSufficientCredits, withAiUsageContext } from '@/lib/server/credits';
+import { assertSufficientCredits, finishAiUsage, markAiUsageFailed, withAiUsageContext } from '@/lib/server/credits';
 import { getVisualSkillPrompt } from '@/lib/server/agent-skills';
 import { buildLibraryContextNotes } from '@/lib/server/file-library';
 
@@ -374,6 +374,7 @@ export async function POST(req: NextRequest) {
         });
       }
 
+      await finishAiUsage();
       sse.result({
         success: true,
         action: 'replace',
@@ -385,6 +386,7 @@ export async function POST(req: NextRequest) {
         exam: { title: body.examTitle, content: mergedHtml },
       });
     } catch (err) {
+      markAiUsageFailed();
       if (body.conversationId && body.turnId) {
         await patchConversationTurn(user.id, body.conversationId, body.turnId, {
           status: req.signal.aborted ? 'cancelled' : 'failed',
@@ -401,6 +403,12 @@ export async function POST(req: NextRequest) {
     } finally {
       if (cancelled) clearInterval(cancelled);
     }
+  }).catch(async error => {
+    const message = error instanceof HttpError ? error.message : 'Chưa thể bắt đầu tác vụ AI. Vui lòng thử lại.';
+    if (body.conversationId && body.turnId) {
+      await patchConversationTurn(user.id, body.conversationId, body.turnId, { status: 'failed', text: message }).catch(() => {});
+    }
+    sse.error(errorBody(error instanceof HttpError ? error.status : 500, message, error instanceof HttpError ? error.code : 'patch_failed', requestId));
   });
 
   return new Response(sse.stream, { headers: sse.headers });

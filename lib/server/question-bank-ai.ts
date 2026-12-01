@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { complete, providerKind } from './model';
 import { mutateBank, readBank } from './question-bank-store';
 import { HttpError } from './http';
+import { markAiUsageFailed } from './credits';
 import { BANK_LIMITS, type BankCandidate, type BankNode, type BankState } from '@/lib/question-bank/types';
 import { BankError, validateCandidates, validateTree, questionHtml } from '@/lib/question-bank/validation';
 
@@ -160,6 +161,7 @@ export async function processBank(ownerId:string,kind:'extract'|'organize',sourc
   });
   return committed.envelope;
  }catch(error){
+  markAiUsageFailed();
   const failed=await mutateBank(ownerId,current=>{
    const source=kind==='extract'?current.sources.find(s=>s.id===sourceId):undefined;
    const work=source??current.organization;

@@ -12,7 +12,7 @@ import {
   recordEndpointSuccess,
   resolveModelPipeline,
 } from '@/lib/server/ai-router';
-import { assertSufficientCredits, recordAiUsage } from '@/lib/server/credits';
+import { recordAiUsage, withAiUsageContext } from '@/lib/server/credits';
 import { ImageProviderError, requestProviderImage, type ImageSize } from './image-provider';
 import { HttpError } from '@/lib/server/http';
 import { buildKey, newObjectName, putObject } from '@/lib/server/storage';
@@ -64,23 +64,27 @@ export type GeneratedImageResult = {
   finalPrompt: string;
 };
 
-export async function generateExamImage(input: {
+type GenerateExamImageInput = {
   ownerId: string;
   prompt: string;
   style?: string | null;
   size?: ImageSize;
   signal?: AbortSignal;
-}): Promise<GeneratedImageResult> {
+};
+
+export async function generateExamImage(input: GenerateExamImageInput): Promise<GeneratedImageResult> {
   const rawPrompt = input.prompt.trim();
   if (!rawPrompt) {
     throw new HttpError(400, 'Vui lòng nhập mô tả hình ảnh cần tạo.', 'EMPTY_IMAGE_PROMPT');
   }
 
-  const isRealUser = Boolean(input.ownerId && input.ownerId !== 'system');
-  if (isRealUser) {
-    await assertSufficientCredits(input.ownerId, 'image-gen', '/api/images/generate');
-  }
+  const userId = input.ownerId && input.ownerId !== 'system' ? input.ownerId : null;
+  return withAiUsageContext({ userId, feature: 'image-gen', endpoint: '/api/images/generate' }, () =>
+    generateImage(input, userId),
+  );
+}
 
+async function generateImage(input: GenerateExamImageInput, userId: string | null): Promise<GeneratedImageResult> {
   const candidates = await resolveModelPipeline({ requiresImage: true });
   if (!candidates.length) {
     throw new HttpError(
@@ -90,7 +94,7 @@ export async function generateExamImage(input: {
     );
   }
 
-  const { finalPrompt, styleMode } = buildImagePrompt(rawPrompt, input.style);
+  const { finalPrompt, styleMode } = buildImagePrompt(input.prompt, input.style);
   const size = input.size ?? '1024x1024';
 
   let lastError: Error | null = null;
@@ -125,23 +129,21 @@ export async function generateExamImage(input: {
     const latencyMs = Date.now() - startedAt;
     await recordEndpointSuccess(candidate, latencyMs);
     await recordAiUsage({
-      userId: isRealUser ? input.ownerId : null,
+      userId,
       feature: 'image-gen',
       endpoint: '/api/images/generate',
       model: candidate.modelId,
       usage: {
         promptTokens: 0,
-        completionTokens: 6000,
+        completionTokens: 0,
         cachedTokens: 0,
         thinkingTokens: 0,
-        totalTokens: 6000,
+        totalTokens: 0,
         latencyMs,
       },
       status: 'success',
       overrideCostUsd: 0.009,
-      overrideCredits: 12,
-      forceDirectCharge: true,
-      meta: { styleMode, size },
+      meta: { styleMode, size, costSource: 'fixed_image_estimate' },
     });
 
     return {

@@ -326,7 +326,7 @@ export function FeedbackPromoBanner() {
             <span className="inline-flex items-center gap-1.5 font-medium">
               <Gift className="size-3.5 shrink-0 text-accent" aria-hidden />
               <span>
-                Credit AI còn dưới 300! Làm khảo sát (500) · Đề xuất (150) · Báo lỗi (350) để nhận cộng dồn tới{' '}
+                Credit AI còn dưới 300! Làm khảo sát để nhận lên tới{' '}
                 <strong className="font-semibold text-accent">1.000 Credit AI</strong>!
               </span>
             </span>

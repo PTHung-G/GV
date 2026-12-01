@@ -4,7 +4,7 @@ import { requireUser } from '@/lib/server/auth';
 import { CANVAS_HTML_LIMIT, editExamCanvas } from '@/lib/server/canvas-edit';
 import { errorBody, newRequestId, type ChatExamRequest } from '@/lib/server/chat-exam-types';
 import { assertConversationTurnRunning, claimConversationGeneration, ownedConversationHistory, patchConversationTurn } from '@/lib/server/conversations';
-import { assertSufficientCredits, markAiUsageFailed, withAiUsageContext } from '@/lib/server/credits';
+import { assertSufficientCredits, finishAiUsage, markAiUsageFailed, withAiUsageContext } from '@/lib/server/credits';
 import { buildLibraryContextNotes } from '@/lib/server/file-library';
 import { HttpError, jsonError, readJson } from '@/lib/server/http';
 import { createSseWriter } from '@/lib/server/sse';
@@ -68,6 +68,7 @@ export async function POST(req: NextRequest) {
       await patchConversationTurn(user.id, conversationId, turnId, {
         status: 'completed', tool: 'edit_canvas', text: result.reply, ...(payload ? { payload } : {}), issues,
       });
+      await finishAiUsage();
       sse.result({ success: true, reply: result.reply, payload, issues });
     } catch (error) {
       markAiUsageFailed();
@@ -79,6 +80,13 @@ export async function POST(req: NextRequest) {
     } finally {
       clearInterval(watcher);
     }
+  }).catch(async error => {
+    clearInterval(watcher);
+    const message = error instanceof HttpError ? error.message : 'Chưa thể bắt đầu tác vụ AI. Vui lòng thử lại.';
+    if (body.conversationId && body.turnId) {
+      await patchConversationTurn(user.id, body.conversationId, body.turnId, { status: 'failed', text: message }).catch(() => {});
+    }
+    sse.error(errorBody(error instanceof HttpError ? error.status : 500, message, error instanceof HttpError ? error.code : 'canvas_edit_failed', requestId));
   });
   return new Response(sse.stream, { headers: sse.headers });
 }

@@ -44,7 +44,7 @@ Nếu giáo viên đang muốn làm các thao tác sau trong lúc soạn đề, 
    - Bấm nút **Xuất đề / Phát hành** trên thanh công cụ trên cùng của trình soạn đề để tải file Word/PDF, trộn nhiều mã đề ngẫu nhiên và xuất phiếu tô OMR.
 
 ### 3. Hệ thống Credit AI & Góp ý nhận thưởng
-- Giáo viên mới có **Credit AI** dùng thử; các gói nâng cao (**Miễn phí**, **Giáo viên Pro**, **Tổ bộ môn**) kèm hạn mức sử dụng hàng ngày hiển thị rõ tại [Tài khoản & Credit AI](/account).
+- Tài khoản miễn phí có **500 credit mỗi tháng**. Giáo viên có thể bấm **Nhận 500 credit** một lần trong [Tài khoản & Credit AI](/account). Credit hàng tháng được dùng trước và làm mới đầu tháng.
 - **Nhận thưởng 500 – 1.000 Credit AI**: Giáo viên có thể bấm nút **Làm khảo sát ngắn** trên thanh thông báo ở đầu trang (hoặc nút **Góp ý nhận Credit** ở góc dưới thanh bên trái trong trình soạn đề) để gửi góp ý/báo lỗi; Admin sẽ đọc, phản hồi và cộng Credit thưởng trực tiếp vào tài khoản.
 
 ### Nguyên tắc khi trả lời hướng dẫn:

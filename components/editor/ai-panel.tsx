@@ -138,10 +138,15 @@ type Message = {
   imageKey?: string;
 };
 
-const SUGGESTIONS = [
+const EXAM_SUGGESTIONS = [
   'Đánh giá lại toàn bộ đề đang mở xem có lỗi gì không',
-  'Tạo đề thi cuối kỳ Toán lớp 9 chuẩn 10 điểm (90 phút)',
   'Tạo đáp án và barem chi tiết cho đề này',
+  'Mở công cụ tạo bộ mã đề',
+];
+const START_SUGGESTIONS = [
+  'Tạo đề thi cuối kỳ Toán lớp 9 chuẩn 10 điểm (90 phút)',
+  'Lập ma trận cho một đề kiểm tra giữa kỳ',
+  'Hướng dẫn tôi soạn đề từ một ma trận có sẵn',
 ];
 
 const LEVELS = ['Nhanh', 'Trung bình', 'Kỹ'] as const;
@@ -233,7 +238,6 @@ export function AiPanel({
   const loadSequence = useRef(0);
   const activeRef = useRef<{ id: string; conversation: string } | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
-  const [suggestions, setSuggestions] = useState<string[]>(SUGGESTIONS);
   const [input, setInput] = useState('');
   const [level, setLevel] = useState<(typeof LEVELS)[number]>('Trung bình');
   const [busy, setBusy] = useState(false);
@@ -318,31 +322,7 @@ export function AiPanel({
     }
   }, [messages]);
 
-  const assistantDoneCount = messages.filter((m) => m.role === 'assistant' && m.status === 'completed').length;
-  useEffect(() => {
-    const exam = contentRef.current ?? '';
-    const controller = new AbortController();
-    const questionCount = (exam.match(/Câu\s*\d+/g) ?? []).length;
-    const blockCount = (exam.match(/<(p|h1|h2|h3|div|li|table)\b/gi) ?? []).length;
-    fetch(basePath('/api/suggestions'), {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        examTitle: questionCount > 0 ? examTitle : '',
-        questionCount,
-        blockCount,
-        hasAnswers: /đáp án|hướng dẫn chấm|barem/i.test(exam),
-        refresh: false,
-      }),
-      signal: controller.signal,
-    })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { suggestions?: string[] } | null) => {
-        if (data?.suggestions?.length) setSuggestions(data.suggestions);
-      })
-      .catch(() => {});
-    return () => controller.abort();
-  }, [docId, user?.id, examTitle, assistantDoneCount]);
+  const suggestions = /(?:Câu|Bài)\s*\d+/iu.test(examContent ?? '') ? EXAM_SUGGESTIONS : START_SUGGESTIONS;
 
   async function api(path: string, method = 'GET', body?: unknown, signal?: AbortSignal) {
     const response = await fetch(basePath(path), {

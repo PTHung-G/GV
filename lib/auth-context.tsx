@@ -22,6 +22,8 @@ export type User = {
   credits: number;
   creditsUsedTotal: number;
   monthlyCreditQuota: number;
+  monthlyCreditsRemaining?: number;
+  welcomeCreditsAvailable?: boolean;
   school: string;
   subjectFocus: string;
   phone: string;
@@ -63,6 +65,8 @@ function sameUser(a: User | null, b: User | null): boolean {
     a.status === b.status &&
     a.credits === b.credits &&
     a.creditsUsedTotal === b.creditsUsedTotal &&
+    a.monthlyCreditsRemaining === b.monthlyCreditsRemaining &&
+    a.welcomeCreditsAvailable === b.welcomeCreditsAvailable &&
     a.school === b.school &&
     a.subjectFocus === b.subjectFocus
   );

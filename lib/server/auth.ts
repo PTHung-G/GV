@@ -13,9 +13,10 @@
 import { createHash, randomBytes, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import { cookies, headers } from 'next/headers';
-import { query, queryOne } from './db';
+import { query, queryOne, withTransaction } from './db';
 import { HttpError } from './http';
 import { logAuditEvent, type UserPlan } from './credits';
+import { FREE_MONTHLY_CREDITS, refreshMonthlyCredits } from './credit-wallet';
 
 const scrypt = promisify(scryptCallback) as (
   password: string,
@@ -43,6 +44,8 @@ export type AuthUser = {
   credits: number;
   creditsUsedTotal: number;
   monthlyCreditQuota: number;
+  monthlyCreditsRemaining: number;
+  welcomeCreditsAvailable: boolean;
   school: string;
   subjectFocus: string;
   phone: string;
@@ -63,6 +66,8 @@ export type UserRow = {
   credits: number;
   credits_used_total: number;
   monthly_credit_quota: number;
+  monthly_credits_remaining: number;
+  welcome_bonus_claimed_at: Date | null;
   school: string;
   subject_focus: string;
   phone: string;
@@ -87,6 +92,8 @@ export function toUser(row: UserRow): AuthUser {
     credits: Number(row.credits ?? 0),
     creditsUsedTotal: Number(row.credits_used_total ?? 0),
     monthlyCreditQuota: Number(row.monthly_credit_quota ?? 500),
+    monthlyCreditsRemaining: Number(row.monthly_credits_remaining ?? 0),
+    welcomeCreditsAvailable: row.plan === 'free' && !row.welcome_bonus_claimed_at,
     school: row.school ?? '',
     subjectFocus: row.subject_focus ?? '',
     phone: row.phone ?? '',
@@ -136,7 +143,7 @@ export async function verifyPassword(password: string, stored: string | null): P
 // ------------------------------------------------------------------- users
 
 const USER_SELECT = `id, email, name, password_hash, avatar_color, points,
-  role, plan, status, credits, credits_used_total, monthly_credit_quota,
+  role, plan, status, credits, credits_used_total, monthly_credit_quota, monthly_credits_remaining, welcome_bonus_claimed_at,
   school, subject_focus, phone, created_at, last_login_at`;
 
 function isConfiguredAdminEmail(email: string): boolean {
@@ -176,22 +183,25 @@ export async function createUser(input: {
     `select exists(select 1 from users where role = 'admin') as exists`,
   );
   const role: UserRole = isConfiguredAdminEmail(input.email) || !hasAdmin?.exists ? 'admin' : 'teacher';
-  const starterCredits = role === 'admin' ? 5000 : 500;
+  const starterCredits = role === 'admin' ? 5000 : FREE_MONTHLY_CREDITS;
   const plan: UserPlan = role === 'admin' ? 'pro' : 'free';
 
-  const row = await queryOne<UserRow>(
-    `insert into users (email, name, password_hash, avatar_color, role, plan, credits, monthly_credit_quota, last_login_at)
-     values ($1, $2, $3, $4, $5, $6, $7, $7, now())
-     returning ${USER_SELECT}`,
-    [input.email, name, passwordHash, colorFor(input.email), role, plan, starterCredits],
-  );
-  if (!row) throw new HttpError(500, 'Không tạo được tài khoản.', 'user_create_failed');
-
-  await query(
-    `insert into credit_ledger (user_id, delta, balance_after, kind, feature, note)
-     values ($1, $2, $2, 'welcome', 'system', $3)`,
-    [row.id, starterCredits, `Tặng ${starterCredits.toLocaleString('vi-VN')} credit khởi tạo tài khoản mới`],
-  ).catch(() => {});
+  const row = await withTransaction(async client => {
+    const { rows: [account] } = await client.query<UserRow>(
+      `insert into users (email, name, password_hash, avatar_color, role, plan, credits, monthly_credit_quota,
+                           monthly_credits_remaining, last_login_at)
+       values ($1, $2, $3, $4, $5, $6, $7, $7, $8, now()) returning ${USER_SELECT}`,
+      [input.email, name, passwordHash, colorFor(input.email), role, plan, starterCredits, plan === 'free' ? starterCredits : 0],
+    );
+    await client.query(
+      `insert into credit_ledger (user_id, delta, balance_after, kind, feature, note)
+       values ($1, $2, $2, $3, $4, $5)`,
+      [account.id, starterCredits, plan === 'free' ? 'plan_grant' : 'welcome',
+        plan === 'free' ? 'monthly_free' : 'system',
+        plan === 'free' ? '500 credit miễn phí trong tháng' : 'Credit khởi tạo tài khoản'],
+    );
+    return account;
+  });
 
   await logAuditEvent({
     userId: row.id,
@@ -291,12 +301,17 @@ export async function captureToken(): Promise<string | null> {
 
 // --------------------------------------------------------------- identity
 
+async function findCurrentUser(id: string) {
+  await refreshMonthlyCredits(id);
+  return findUserById(id);
+}
+
 export async function currentUser(): Promise<AuthUser | null> {
   const token = await sessionToken();
   if (!token) return null;
   const session = await findSession(token);
   if (!session || session.kind !== 'user') return null;
-  const row = await findUserById(session.user_id);
+  const row = await findCurrentUser(session.user_id);
   if (!row || row.status === 'suspended') return null;
   return toUser(row);
 }
@@ -308,7 +323,7 @@ export async function requireUser(): Promise<AuthUser> {
   if (!session || session.kind !== 'user') {
     throw new HttpError(401, 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.', 'unauthenticated');
   }
-  const row = await findUserById(session.user_id);
+  const row = await findCurrentUser(session.user_id);
   if (!row) throw new HttpError(401, 'Bạn cần đăng nhập để tiếp tục.', 'unauthenticated');
   if (row.status === 'suspended') {
     throw new HttpError(403, 'Tài khoản của bạn đang bị tạm khóa. Vui lòng liên hệ quản trị viên.', 'account_suspended');

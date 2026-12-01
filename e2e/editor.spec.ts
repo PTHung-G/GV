@@ -269,26 +269,20 @@ test('the answer key opens in its own tab and leaves the exam clean', async ({ p
   await expect(key).not.toContainText('Lượt giải độc lập ghi C.');
 });
 
-test('the AI panel shows suggestions generated for this exam', async ({ page }) => {
-  await page.route('**/api/suggestions', (route) => route.fulfill({ json: { suggestions: [
-    'Bổ sung một câu vận dụng cho đề đang mở',
-    'Soát cách trình bày câu hỏi',
-    'Kiểm tra thời lượng làm bài',
-  ] } }));
+test('the AI panel shows contextual shortcuts without calling a model', async ({ page }) => {
+  const suggestionRequests: string[] = [];
+  page.on('request', request => {
+    if (request.url().endsWith('/api/suggestions')) suggestionRequests.push(request.url());
+  });
   await page.goto('/doc/demo-de-giua-ky-toan-9');
   const list = page.locator('[data-suggestions] button');
   await expect(list).toHaveCount(3);
-  // The panel paints the built-in list first and swaps it once the server
-  // answers; under a loaded model that can take longer than the default wait.
-  await expect(list.first()).not.toHaveText(/gồm 5 câu tự luận/, { timeout: 25_000 });
-
-  const items = await list.allTextContents();
-  // Server-generated: three short, non-empty, single-line prompts.
-  expect(items.length).toBe(3);
-  for (const item of items) {
-    expect(item.trim().length).toBeGreaterThan(5);
-    expect(item.length).toBeLessThanOrEqual(120);
-  }
+  await expect(list).toHaveText([
+    'Đánh giá lại toàn bộ đề đang mở xem có lỗi gì không',
+    'Tạo đáp án và barem chi tiết cho đề này',
+    'Mở công cụ tạo bộ mã đề',
+  ]);
+  expect(suggestionRequests).toEqual([]);
 });
 
 test('printing produces real A4 pages without screen-only chrome', async ({ page }) => {

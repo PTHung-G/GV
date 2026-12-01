@@ -111,7 +111,7 @@ type AdminOverview = {
     maxCredits: number;
     freeOnSuccess?: boolean;
   }>;
-  plans: Record<string, { label: string; monthlyQuota: number; priceVnd: number }>;
+  plans: Record<string, { label: string; monthlyQuota: number }>;
 };
 
 type AdminUserRow = {
@@ -174,7 +174,6 @@ type AdminAuditRow = {
   targetEmail: string;
 };
 
-const USD_TO_VND = 25500;
 
 function fmtCompact(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
@@ -721,11 +720,12 @@ export function AdminDashboard() {
           note: creditNote.trim(),
         }),
       });
-      const payload = (await res.json()) as { credits?: number; error?: string };
+      const payload = (await res.json()) as { credits?: number; delta?: number; error?: string };
       if (!res.ok) throw new Error(payload.error || 'Điều chỉnh credit thất bại.');
+      const actual = payload.delta ?? 0;
       setBanner({
         kind: 'ok',
-        text: `Đã điều chỉnh ${deltaNum > 0 ? `+${deltaNum}` : deltaNum} cr cho ${creditTarget.email}. Số dư mới: ${(payload.credits ?? 0).toLocaleString('vi-VN')} cr.`,
+        text: `Đã điều chỉnh ${actual > 0 ? `+${actual}` : actual} credit cho ${creditTarget.email}. Số dư mới ${(payload.credits ?? 0).toLocaleString('vi-VN')} credit.`,
       });
       const adjustedSelf = creditTarget.id === user?.id;
       setCreditTarget(null);
@@ -1078,14 +1078,14 @@ export function AdminDashboard() {
 
                   <div className="rounded-lg border border-line bg-surface p-4">
                     <div className="flex items-center justify-between text-[12px] text-ink-3">
-                      <span>Chi phí API ({days}d)</span>
+                      <span>Chi phí API ước tính ({days} ngày)</span>
                       <DollarSign className="size-4 text-warn" />
                     </div>
                     <p className="mt-1.5 text-[24px] font-bold tabular-nums text-ink">
                       {fmtUsd(overview.kpi.totalCostUsd)}
                     </p>
                     <p className="mt-1.5 text-[11.5px] text-ink-3">
-                      ≈ {Math.round(overview.kpi.totalCostUsd * USD_TO_VND).toLocaleString('vi-VN')} đ · TB {(overview.kpi.avgLatencyMs / 1000).toFixed(2)}s/lượt
+                      Thời gian trung bình {(overview.kpi.avgLatencyMs / 1000).toFixed(2)} giây/lượt
                     </p>
                   </div>
 

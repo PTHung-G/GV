@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import {
   createSession,
   findUserByEmail,
+  findUserById,
   setSessionCookie,
   toUser,
   touchUserLogin,
@@ -11,6 +12,7 @@ import {
 } from '@/lib/server/auth';
 import { credentials, throttleAuth, validateAuthRequest } from '@/lib/server/auth-input';
 import { logAuditEvent } from '@/lib/server/credits';
+import { refreshMonthlyCredits } from '@/lib/server/credit-wallet';
 import { HttpError, jsonError, readJson, requireDatabase } from '@/lib/server/http';
 import { extractRequestMeta, logUserActivity } from '@/lib/server/security-monitor';
 
@@ -57,7 +59,8 @@ export async function POST(req: Request) {
       statusCode: 200,
       detail: { email: row.email },
     });
-    return NextResponse.json({ success: true, user: toUser(row) }, { headers: { 'Cache-Control': 'no-store' } });
+    const refreshed = await refreshMonthlyCredits(row.id) ? await findUserById(row.id) : row;
+    return NextResponse.json({ success: true, user: toUser(refreshed ?? row) }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
     const statusCode = error instanceof HttpError ? error.status : 500;
     void logUserActivity({
