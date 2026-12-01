@@ -7,6 +7,7 @@
  */
 import { NextRequest } from 'next/server';
 import { parseFragment } from 'parse5';
+import { namedQuestionRequest } from '@/lib/server/exam-question-intent';
 import { requireUser } from '@/lib/server/auth';
 import {
   assertConversationTurnRunning,
@@ -140,6 +141,7 @@ type PatchRequest = {
   conversationId?: string;
   turnId?: string;
   prompt?: string;
+  templatePrompt?: string;
   examTitle?: string;
   currentExam?: { title?: string; content: string };
   libraryFileIds?: string[];
@@ -177,7 +179,7 @@ export async function POST(req: NextRequest) {
         );
       }
       await claimConversationGeneration(user.id, body.conversationId, body.turnId);
-      history = await ownedConversationHistory(user.id, body.conversationId);
+      history = await ownedConversationHistory(user.id, body.conversationId, body.turnId);
     }
   } catch (error) {
     return jsonError(error);
@@ -211,6 +213,11 @@ export async function POST(req: NextRequest) {
       const rawExamHtml = body.currentExam?.content?.trim() ?? '';
       const blocks = splitTopLevelBlocks(rawExamHtml);
       const slices = extractQuestionSlices(blocks);
+      const requested = namedQuestionRequest(body.prompt ?? '');
+
+      if (requested && !slices.some(({ questionLabel }) => Number(/\d+/.exec(questionLabel)?.[0]) === requested.number)) {
+        throw new HttpError(422, `Đề hiện chưa có Câu ${requested.number} để sửa. Nếu muốn tạo câu mới, hãy ghi “Thêm Câu ${requested.number}” cùng nội dung cần soạn.`, 'question_not_found');
+      }
 
       if (!slices.length) {
         throw new Error('no_questions_found');
@@ -222,11 +229,12 @@ export async function POST(req: NextRequest) {
         .map((s) => `[${s.index}] (${s.sectionLabel} · ${s.questionLabel}):\n${compactHtmlForAi(s.html)}`)
         .join('\n\n');
 
-      const libNotes = await buildLibraryContextNotes(user.id, body.libraryFileIds, body.prompt ?? '', 6);
+      const libNotes = await buildLibraryContextNotes(user.id, body.libraryFileIds, body.templatePrompt || body.prompt || '', 6);
       const allContextNotes = [...(body.contextNotes ?? []), ...libNotes];
       const userPrompt = [
         body.examTitle ? `Tên đề: ${body.examTitle}` : '',
         `Yêu cầu của giáo viên: ${body.prompt?.trim() || ''}`,
+        ...(body.templatePrompt ? [`Chi tiết đã xác định cho lượt này: ${body.templatePrompt}`] : []),
         ...(allContextNotes.length ? [`Ghi chú bổ sung:\n${allContextNotes.join('\n')}`] : []),
         `---\nDanh sách các câu hỏi hiện có trong đề (chỉ trả về patches cho những câu cần sửa):\n${indexedSummary.slice(0, 26000)}`,
       ]
@@ -238,7 +246,7 @@ export async function POST(req: NextRequest) {
       const MAX_PATCH_RETRIES = 2;
       const attemptMessages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
         { role: 'system', content: PATCH_SYSTEM },
-        ...(history.at(-1)?.role === 'user' ? history.slice(0, -1).slice(-6) : history.slice(-6)),
+        ...history,
         { role: 'user', content: userPrompt },
       ];
 

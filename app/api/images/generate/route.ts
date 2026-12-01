@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { requireUser } from '@/lib/server/auth';
 import { HttpError, jsonError, readJson, requireDatabase } from '@/lib/server/http';
 import { generateExamImage } from '@/lib/server/image-gen';
+import { MAX_CHAT_IMAGE_PROMPT } from '@/lib/server/chat-exam-types';
 import { assertConversationTurnRunning, claimConversationGeneration, patchConversationTurn } from '@/lib/server/conversations';
 import { enforceRateLimit } from '@/lib/server/rate-limit';
 import {
@@ -36,13 +37,14 @@ export async function POST(req: NextRequest) {
     const user = await requireUser();
     userId = user.id;
     const body = await readJson<GenerateImageBody>(req);
-    if (!body || typeof body.prompt !== 'string' || !body.prompt.trim() || body.prompt.length > 30_000) {
+    if (!body || typeof body.prompt !== 'string' || !body.prompt.trim() || body.prompt.length > 30_000 || body.prompt.includes('\0')) {
       throw new HttpError(400, 'Nhập mô tả ảnh từ 1 đến 30.000 ký tự.', 'INVALID_IMAGE_PROMPT');
     }
     if (body.conversationId !== undefined || body.turnId !== undefined) {
       if (typeof body.conversationId !== 'string' || typeof body.turnId !== 'string') {
         throw new HttpError(400, 'Thiếu thông tin lượt chat tạo ảnh.', 'invalid_turn');
       }
+      if (body.prompt.length > MAX_CHAT_IMAGE_PROMPT) throw new HttpError(400, 'Mô tả ảnh trong chat quá dài.', 'INVALID_IMAGE_PROMPT');
       const { conversationId, turnId } = body;
       await claimConversationGeneration(user.id, conversationId, turnId);
       turn = { ownerId: user.id, conversationId, turnId };
@@ -70,7 +72,7 @@ export async function POST(req: NextRequest) {
     });
     if (turn) {
       await patchConversationTurn(turn.ownerId, turn.conversationId, turn.turnId, {
-        status: 'completed', tool: 'generate_image', text: CHAT_IMAGE_REPLY, imageKey: result.key,
+        status: 'completed', tool: 'generate_image', text: CHAT_IMAGE_REPLY, imageKey: result.key, imagePrompt: body.prompt.trim(),
       });
     }
 

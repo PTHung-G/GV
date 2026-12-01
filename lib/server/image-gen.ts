@@ -21,8 +21,8 @@ const DEFAULT_LINE_ART_STYLE =
   'Clean black-and-white line art ink illustration on a pure white background. Crisp thin black outlines only, zero color fill, no gradients, no heavy shading, minimalist educational textbook / printable A4 exam worksheet style, clear anatomy and composition, no gibberish text.';
 
 const CUSTOM_STYLE_PATTERNS = [
-  /\b(tô màu|có màu|đầy màu|nhiều màu|màu sắc|màu nước|watercolor|colorful|colored|full color)\b/i,
-  /\b(ảnh thật|chụp thực tế|photorealistic|realistic|photo|3d|hoạt hình|cartoon|anime|manga|pastel|sơn dầu|oil painting|pixel art|sketch màu|chì màu)\b/i,
+  /(?:^|[^\p{L}\p{N}_])(?:tô màu|có màu|đầy màu|nhiều màu|màu sắc|màu nước|watercolor|colorful|colored|full color|(?:màu|áo|quần|nền)\s+(?:đỏ|cam|vàng|xanh|lam|tím|hồng|nâu|xám|be|bạc))(?=$|[^\p{L}\p{N}_])/iu,
+  /(?:^|[^\p{L}\p{N}_])(?:ảnh thật|chụp thực tế|photorealistic|realistic|photo|3d|hoạt hình|cartoon|anime|manga|pastel|sơn dầu|oil painting|pixel art|sketch màu|chì màu)(?=$|[^\p{L}\p{N}_])/iu,
   /\bstyle\s*[:=]/i,
   /\bphong cách\b/i,
 ];

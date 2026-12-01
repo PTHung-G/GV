@@ -3,6 +3,9 @@ import { randomUUID } from 'node:crypto';
 import { complete, completeStream } from '../../lib/server/model';
 import { materializeGeneration, reconcileStructure } from '../../lib/structured-exam';
 import { patchConversationTurn, boundedConversationHistory } from '../../lib/server/conversations';
+import { buildImagePrompt } from '../../lib/server/image-gen';
+import { compileExamMarkdownToDraft } from '../../lib/exam-markdown';
+import { prepareNumberedAppend } from '../../lib/server/exam-question-intent';
 
 const schema = 'structured-exam-generation: {"blocks":[{"key":"q1","html":"<p>Câu 1.</p>"}],"questions":[{"key":"question1","label":"Câu 1","bodyKeys":["q1"],"contextKeys":[]}]}';
 
@@ -87,5 +90,45 @@ test.describe('structured generation and history backend', () => {
     ]);
     expect(history[1].content).toContain(html);
     expect(history[1].content).toContain('Nội dung đã sửa.');
+  });
+
+  test('keeps prior chat and resolved image descriptions ahead of large drafts in model context', () => {
+    const history = boundedConversationHistory([
+      { id: 'user', role: 'user', text: 'Giữ nét mực đen và không thêm chữ.' },
+      { id: 'image', role: 'assistant', text: 'Ảnh đã sẵn sàng.', status: 'completed', imagePrompt: 'Hai học sinh trò chuyện ở thư viện.' },
+      { id: 'draft', role: 'assistant', text: 'Bản nháp.', status: 'completed', payload: { html: `<p>${'Ngữ liệu dài. '.repeat(3000)}</p>`, action: 'replace' } },
+    ]);
+    expect(history[0].content).toContain('không thêm chữ');
+    expect(history[1].content).toContain('Hai học sinh trò chuyện ở thư viện');
+    expect(history[2].content.length).toBeLessThan(6100);
+  });
+
+  test('keeps agreed Vietnamese colors and uses line art when no style was requested', () => {
+    const agreed = buildImagePrompt('Hai học sinh mặc áo đỏ và xanh dương, đứng trước nền vàng.');
+    expect(agreed.styleMode).toBe('custom');
+    expect(agreed.finalPrompt).toContain('mặc áo đỏ và xanh dương');
+    expect(agreed.finalPrompt).not.toContain('zero color fill');
+    expect(buildImagePrompt('Hai học sinh trò chuyện.').styleMode).toBe('line_art');
+  });
+
+  test('keeps the requested new question when a model repeats an old one and uses a colon after its label', () => {
+    const draft = compileExamMarkdownToDraft(`**Câu 1.** Complete the old dialogue.
+
+### **Câu 2 (2,0 điểm):** Cho tam giác \\(ABC\\) vuông tại \\(A\\).
+a) Tính độ dài đường cao từ A.
+b) Chứng minh hệ thức liên quan.
+
+:::figure triangle-right
+{"kind":"triangle-right","params":{"ab":3,"ac":4,"altitude":true}}
+:::`);
+    const appended = prepareNumberedAppend(draft, 2);
+    expect(appended.questions.map(({ label }) => label)).toEqual(['Câu 2']);
+    const combined = appended.blocks.map(({ html }) => html).join('\n');
+    expect(combined).toContain('<b>Câu 2 (2,0 điểm).</b>');
+    expect(combined).toContain('tam giác $ABC$ vuông tại $A$');
+    expect(combined).toContain('Tính độ dài đường cao');
+    expect(combined).toContain('data-figure-spec');
+    expect(combined).not.toContain('old dialogue');
+    expect(() => materializeGeneration(appended)).not.toThrow();
   });
 });

@@ -65,7 +65,13 @@ export function compileInlineExamMarkdown(input: string): string {
 
   let s = input;
 
-  // 1. Protect display math $$...$$ and inline math $...$
+  // 1. Keep both common TeX delimiter styles as the editor's $...$ / $$...$$.
+  s = s.replace(/(?<!\\)\\\[([\s\S]+?)(?<!\\)\\\]/g, (_m, inner: string) => {
+    return stash(`$$${escapeHtmlText(inner)}$$`);
+  });
+  s = s.replace(/(?<!\\)\\\(([^\n]+?)(?<!\\)\\\)/g, (_m, inner: string) => {
+    return stash(`$${escapeHtmlText(inner)}$`);
+  });
   s = s.replace(/\$\$([\s\S]+?)\$\$/g, (_m, inner: string) => {
     return stash(`$$${escapeHtmlText(inner)}$$`);
   });
@@ -295,7 +301,7 @@ function compileTableLines(lines: string[]): string {
 }
 
 const QUESTION_START_RE =
-  /^(?:#{1,4}\s*)?(?:\*\*)?((?:Câu|Question|Bài)\s+\d+(?:\s*\([^)]*\))?\.?)(?:\*\*)?(?:\s+(.*))?$/i;
+  /^(?:#{1,4}\s*)?(?:\*\*|__)?((?:Câu|Question|Bài)\s+(?:số\s+)?\d+(?:\s*\([^)]*\))?)(?:\s*[.):：–—-](?:\*\*|__)?\s*(.*)|(?:\*\*|__)?(?:\s+(.*))?)$/iu;
 
 const MC_OPTION_RE = /^(?:-\s*)?(?:\*\*)?([A-F])(?:\*\*)?\.\s+(.+)$/;
 const TF_OPTION_RE = /^(?:-\s*)?(?:\*\*)?([a-d])(?:\*\*)?\)\s+(.+)$/;
@@ -437,7 +443,7 @@ export function compileExamMarkdownToDraft(rawMarkdown: string): ExamDraft {
       const rawLabel = qMatch[1].trim();
       const label = rawLabel.replace(/\.$/, '').replace(/\s*\([^)]*\)$/, '').trim();
       const displayPrefix = rawLabel.endsWith('.') ? rawLabel : `${rawLabel}.`;
-      const rest = (qMatch[2] ?? '').trim();
+      const rest = (qMatch[2] ?? qMatch[3] ?? '').trim();
 
       // Collect continuation lines that belong to the same paragraph (not blank, not option, not fence, not heading, not table, not next question)
       const paraParts: string[] = rest ? [rest] : [];

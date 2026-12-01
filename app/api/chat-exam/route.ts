@@ -25,18 +25,20 @@ import { maybeRememberFromPrompt, memoryPrompt, readMemory } from '@/lib/server/
 import { embedFigures } from '@/lib/geometry/embed';
 import { randomUUID } from 'node:crypto';
 import { parseFragment, serialize } from 'parse5';
-import { materializeGeneration } from '@/lib/structured-exam';
+import { materializeGeneration, reconcileStructure } from '@/lib/structured-exam';
 import { splitEmbeddedAnswerKey } from '@/lib/exam-answer-split';
 import { compileExamMarkdownToDraft } from '@/lib/exam-markdown';
 import { assertSufficientCredits, markAiUsageFailed, withAiUsageContext } from '@/lib/server/credits';
 import { runAgentHarness } from '@/lib/server/agent-harness';
 import { getAgentSkill, getVisualSkillPrompt } from '@/lib/server/agent-skills';
 import { buildLibraryContextNotes } from '@/lib/server/file-library';
+import { reviewGeneratedExam } from '@/lib/server/exam-generation-review';
+import { NumberedAppendFormatError, numberedAppendTarget, prepareNumberedAppend } from '@/lib/server/exam-question-intent';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-const SYSTEM = String.raw`Bạn là trợ lý soạn đề thi cho giáo viên Việt Nam.
+const SYSTEM = String.raw`[structured-exam-generation] Bạn là trợ lý soạn đề thi cho giáo viên Việt Nam.
 
 Hãy xuất đề thi bằng định dạng **Exam Markdown** (KHÔNG xuất JSON, KHÔNG bọc code fence \`\`\`, KHÔNG thêm lời dẫn giải thích ngoài đề).
 
@@ -85,6 +87,14 @@ CÔNG THỨC TOÁN:
 - TUYỆT ĐỐI KHÔNG viết bảng đáp án, lời giải, hướng dẫn chấm hay barem vào đề thi (hệ thống có tab Đáp án & Barem riêng).
 - Chỉ ghi điểm từng phần ở tiêu đề PHẦN và điểm từng câu tự luận ở đầu câu. Tổng điểm toàn đề luôn là 10,0 điểm.`;
 
+const SINGLE_QUESTION_SYSTEM = String.raw`[structured-exam-generation] Bạn soạn đúng một câu mới nối vào đề thi của giáo viên. Đề đang mở và lịch sử là ngữ cảnh để hiểu yêu cầu hiện tại. Giữ nguyên các câu đã có và không chép lại chúng.
+
+Trả Exam Markdown, không bọc code fence. Dòng đầu là **Câu N.** tiếp theo là nội dung câu mới, dùng đúng số N ghi trong yêu cầu. Nếu cần nhiều ý nhỏ, viết a), b), c) dưới cùng câu. Nếu là trắc nghiệm, viết mỗi phương án A. đến D. trên một dòng.
+Không tạo khung đầu trang, tiêu đề phần, dòng HẾT, thời lượng, đáp án hay lời giải. Nếu yêu cầu nói một bài Toán gồm nhiều ý, thể hiện chúng dưới một câu có đánh số duy nhất.
+Dùng $...$ hoặc $$...$$ cho công thức. Với hình Toán, đặc tả dựng hình phải khớp tên điểm và dữ kiện của câu mới.
+
+${getVisualSkillPrompt()}`;
+
 export async function POST(req: NextRequest) {
   let user;
   try { user = await requireUser(); } catch (error) { return jsonError(error); }
@@ -105,7 +115,7 @@ export async function POST(req: NextRequest) {
     if (body.conversationId) {
       if (!body.turnId) return new Response(JSON.stringify({ error: 'Thiếu mã lượt chat.', code: 'invalid_turn' }), { status: 400, headers: { 'content-type': 'application/json' } });
       await claimConversationGeneration(user.id, body.conversationId, body.turnId);
-      history = await ownedConversationHistory(user.id, body.conversationId);
+      history = await ownedConversationHistory(user.id, body.conversationId, body.turnId);
     }
   } catch (error) { return jsonError(error); }
   const sse = createSseWriter();
@@ -135,11 +145,15 @@ export async function POST(req: NextRequest) {
 
       // Standing preferences the teacher asked us to remember, if enabled.
       const remembered = memoryPrompt(await readMemory(user.id));
+      const libNotes = await buildLibraryContextNotes(user.id, body.libraryFileIds, body.templatePrompt || body.prompt || '', 8);
+      const appendNumber = numberedAppendTarget(body.prompt ?? '', body.currentExam?.content ?? '');
+      const action = appendNumber === undefined ? decideAction(body) : 'append';
+      const requestContext = buildPrompt(body, libNotes, action, appendNumber);
       const messages = [
-        { role: 'system' as const, content: SYSTEM },
+        { role: 'system' as const, content: appendNumber === undefined ? SYSTEM : SINGLE_QUESTION_SYSTEM },
         { role: 'system' as const, content: remembered || '(chưa có ghi nhớ nào)' },
-        ...(history.at(-1)?.role === 'user' ? history.slice(0, -1) : history),
-        { role: 'user' as const, content: buildPrompt(body) },
+        ...history,
+        { role: 'user' as const, content: requestContext },
       ];
 
       // Generation is the long part — tens of seconds with nothing to look at.
@@ -150,8 +164,8 @@ export async function POST(req: NextRequest) {
       const attemptMessages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [...messages];
       let html = '';
       let structure: ReturnType<typeof materializeGeneration>['structure'] | undefined;
-      let action: 'replace' | 'append' = decideAction(body);
       const warnings: string[] = [];
+      let reviewIssues: string[] = [];
 
       for (let attempt = 0; attempt <= MAX_REPAIR_ATTEMPTS; attempt += 1) {
         controller.signal.throwIfAborted();
@@ -221,9 +235,27 @@ export async function POST(req: NextRequest) {
           ) {
             throw new Error('invalid_generated_structure: mảng blocks rỗng hoặc vượt giới hạn');
           }
+          if (appendNumber !== undefined) draft = prepareNumberedAppend(draft, appendNumber);
+
+          const reviewed = await reviewGeneratedExam({
+            draft,
+            request: [
+              [remembered, ...history.slice(-6).map(({ role, content }) => `${role === 'user' ? 'Giáo viên' : 'Trợ lý'}: ${content}`)].filter(Boolean).join('\n').slice(-6000),
+              requestContext,
+            ].filter(Boolean).join('\n\n'),
+            reasoning: body.reasoning ?? 'balanced',
+            offline: useOfflineJson,
+            signal: controller.signal,
+            timeoutMs: appendNumber === undefined ? undefined : body.reasoning === 'deep' ? 55_000 : 30_000,
+            onProgress: (message) => sse.progress('reviewing_draft', message),
+          });
+          draft = reviewed.draft;
+          reviewIssues = reviewed.issues;
+          controller.signal.throwIfAborted();
 
           warnings.length = 0;
           let figureCount = 0;
+          const failedFigureInputs: string[] = [];
           // Embed before anchoring: each final block (including SVG) must retain
           // exactly the HTML that materialization validates and assigns an ID to.
           for (const block of draft.blocks) {
@@ -236,13 +268,17 @@ export async function POST(req: NextRequest) {
                 return '<figure class="doc-figure" data-figure-error="">[Hình vẽ vượt giới hạn 4 hình mỗi đề.]</figure>';
               },
             );
+            const figureInput = block.html;
             const embedded = await embedFigures(
-              block.html,
+              figureInput,
               (done, total) => {
                 sse.progress('figures', `Đang dựng hình ${done}/${total} trong khối…`, 2);
               },
               { ownerId: user.id },
             );
+            if (embedded.warnings.length && /data-figure-error/i.test(embedded.html)) {
+              failedFigureInputs.push(...Array.from(figureInput.matchAll(/<figure\b[^>]*data-figure(?:-spec)?\s*=.*?<\/figure>/gis), ([figure]) => figure.slice(0, 1800)));
+            }
             block.html = embedded.html;
             warnings.push(...embedded.warnings);
           }
@@ -251,7 +287,19 @@ export async function POST(req: NextRequest) {
           const splitCheck = splitEmbeddedAnswerKey(materialized.html);
           html = splitCheck.hasEmbeddedKey ? splitCheck.cleanExamHtml : materialized.html;
           structure = materialized.structure;
-          action = decideAction(body);
+          if (splitCheck.hasEmbeddedKey) {
+            const preservedIds = new Set(parseFragment(html).childNodes.flatMap((node) =>
+              'attrs' in node ? node.attrs.filter(({ name }) => name === 'data-sdt-block').map(({ value }) => value) : [],
+            ));
+            const cleaned = reconcileStructure(html, {
+              version: 1,
+              blocks: structure.blocks.filter(({ id }) => preservedIds.has(id)),
+              questions: structure.questions.filter(({ bodyBlockIds }) => bodyBlockIds.every((id) => preservedIds.has(id)))
+                .map((question) => ({ ...question, contextBlockIds: question.contextBlockIds.filter((id) => preservedIds.has(id)) })),
+            });
+            if (!cleaned) throw new Error('invalid_generated_structure: đề sau khi tách đáp án không còn đủ khối câu hỏi');
+            structure = cleaned;
+          }
 
           // Agent Harness Auto-Repair pass: if any figure failed to render, repair via verify_figure
           if (providerKind() !== 'offline' && /data-figure-error/i.test(html)) {
@@ -262,7 +310,7 @@ export async function POST(req: NextRequest) {
                 const figSkill = getAgentSkill('figure_builder')?.instructions ?? '';
                 const repair = await runAgentHarness<{ figures: Array<{ index: number; spec: Record<string, unknown> }> }>({
                   rolePrompt: `Bạn là chuyên gia sửa hình vẽ bị lỗi trong đề thi.\n\n${figSkill}`,
-                  goal: `Đề thi có ${brokenMatches.length} hình bị lỗi (${warnings.join(' | ')}).\nNgữ cảnh đề:\n${compactHtmlForAi(html).slice(0, 6000)}\n\nHãy dựng lại các đặc tả hình bị lỗi, dùng tool verify_figure để kiểm tra render SVG thành công rồi trả action="final".`,
+                  goal: `Đề thi có ${brokenMatches.length} hình bị lỗi (${warnings.join(' | ')}).\nNgữ cảnh đề:\n${compactHtmlForAi(html).slice(0, 6000)}\n\nĐặc tả hình ban đầu trong khối bị lỗi:\n${failedFigureInputs.join('\n').slice(0, 6000)}\n\nHãy dựng lại các đặc tả hình bị lỗi, dùng tool verify_figure để kiểm tra render SVG thành công rồi trả action="final".`,
                   finalSchemaDescription: '{"figures":[{"index":0,"spec":{"kind":"...","...":"..."}}]}',
                   includeBuiltinTools: ['verify_figure', 'generate_image', 'load_skill'],
                   ownerId: user.id,
@@ -278,7 +326,8 @@ export async function POST(req: NextRequest) {
                 for (const item of repair.result.figures) {
                   const target = brokenMatches[item.index]?.[0];
                   if (!target || !item.spec) continue;
-                  const placeholder = `<figure data-figure-spec='${JSON.stringify(item.spec).replace(/'/g, '&#39;')}'></figure>`;
+                  const anchor = target.match(/\bdata-sdt-block="[a-z0-9_-]+"/i)?.[0];
+                  const placeholder = `<figure${anchor ? ` ${anchor}` : ''} data-figure-spec='${JSON.stringify(item.spec).replace(/'/g, '&#39;')}'></figure>`;
                   const fixed = await embedFigures(placeholder, undefined, { ownerId: user.id });
                   if (!/data-figure-error/i.test(fixed.html)) {
                     html = html.replace(target, fixed.html);
@@ -288,6 +337,7 @@ export async function POST(req: NextRequest) {
                   warnings.length = 0;
                 }
               } catch {
+                controller.signal.throwIfAborted();
                 // Keep original warnings if repair pass fails
               }
             }
@@ -301,6 +351,10 @@ export async function POST(req: NextRequest) {
           }
           break; // Success!
         } catch (attemptErr) {
+          if (!controller.signal.aborted && attemptErr instanceof NumberedAppendFormatError && attempt >= MAX_REPAIR_ATTEMPTS) {
+            console.warn('[chat-exam] numbered append format:', attemptErr.message);
+            throw new HttpError(502, `Bản nháp chưa có đúng một Câu ${appendNumber} để chèn. Đề đang mở chưa được thay đổi.`, 'numbered_append_format');
+          }
           if (controller.signal.aborted || attemptErr instanceof HttpError || attempt >= MAX_REPAIR_ATTEMPTS) {
             throw attemptErr;
           }
@@ -313,7 +367,9 @@ export async function POST(req: NextRequest) {
             role: 'user',
             content: buildModelRetryFeedback(
               attemptErr,
-              'Đảm bảo mọi phần tử trong `blocks` là HTML hợp lệ, mỗi câu trong `questions` có `bodyKeys` không rỗng trỏ đúng key trong `blocks`, và mọi hình `<figure data-figure-spec=...>` dùng đúng 1 trong 4 kind cho phép.',
+              appendNumber === undefined
+                ? 'Trả Exam Markdown với mỗi đầu câu dạng **Câu N.** và đặc tả hình đúng hướng dẫn. Nếu dùng JSON tương thích, các bodyKeys phải trỏ đúng tới blocks.'
+                : `Chỉ trả Exam Markdown của 1 câu mới. Dòng đầu đúng dạng **Câu ${appendNumber}.** rồi đến đề bài. Viết a), b), c) nếu cần các ý nhỏ. Không lặp câu cũ và không thêm phần giải.`,
             ),
           });
         }
@@ -321,26 +377,27 @@ export async function POST(req: NextRequest) {
 
       sse.progress('preparing', 'Đang hoàn thiện bản nháp…');
 
+      const issues = [...new Set([...warnings, ...reviewIssues])].slice(0, 24);
+      const reply = issues.length
+        ? 'Bản nháp đã được lưu. Bạn xem các lưu ý rà soát trước khi đưa vào đề nhé.'
+        : action === 'replace' ? 'Đã soạn xong đề. Bạn xem và chỉnh tiếp nhé.' : 'Đã soạn phần bổ sung.';
       // Delta carries the visible text; the client appends it progressively.
-      await sse.delta(action === 'replace' ? 'Đã soạn xong đề. Bạn xem và chỉnh tiếp nhé.' : 'Đã soạn phần bổ sung.');
+      await sse.delta(reply);
 
       const result: ChatExamResult = {
         success: true,
         action,
-        reply: action === 'replace' ? 'Đã soạn xong đề. Bạn xem và chỉnh tiếp nhé.' : 'Đã soạn phần bổ sung.',
+        reply,
         summary: body.prompt?.slice(0, 120) ?? '',
-        warnings,
+        warnings: issues,
+        requiresReview: issues.length > 0,
         ...(action === 'replace'
           ? { exam: { title: body.examTitle, content: html, structure } }
           : { content: html, structure }),
       };
-      const libNotes = await buildLibraryContextNotes(user.id, body.libraryFileIds, body.prompt ?? '', 8);
-      if (libNotes.length) {
-        body.contextNotes = [...(body.contextNotes ?? []), ...libNotes];
-      }
       if (body.conversationId && body.turnId) {
         await patchConversationTurn(user.id, body.conversationId, body.turnId, {
-          status: 'completed', text: result.reply, tool: 'generate_exam', payload: { html, action, structure }, issues: warnings,
+          status: 'completed', text: result.reply, tool: 'generate_exam', payload: { html, action, structure }, issues,
         });
       }
       const rawPrompt = body.prompt || body.messages?.[body.messages.length - 1]?.content || '';
@@ -349,10 +406,6 @@ export async function POST(req: NextRequest) {
     } catch (err) {
       markAiUsageFailed();
       console.error('[chat-exam] generation error:', err);
-      const libNotes = await buildLibraryContextNotes(user.id, body.libraryFileIds, body.prompt ?? '', 8);
-      if (libNotes.length) {
-        body.contextNotes = [...(body.contextNotes ?? []), ...libNotes];
-      }
       if (body.conversationId && body.turnId) {
         await patchConversationTurn(user.id, body.conversationId, body.turnId, {
           status: req.signal.aborted ? 'cancelled' : 'failed',
@@ -517,15 +570,18 @@ function normalizeGeneratedDraft(input: unknown): {
   return { blocks, questions };
 }
 
-function buildPrompt(body: ChatExamRequest) {
+function buildPrompt(body: ChatExamRequest, libraryNotes: string[], action: 'replace' | 'append', appendNumber?: number) {
   const current = body.currentExam?.content;
-  const action = decideAction(body);
   const parts = [body.prompt || body.messages?.[body.messages.length - 1]?.content || ''];
+  if (body.templatePrompt && body.templatePrompt.trim() !== body.prompt?.trim()) parts.push(`Chi tiết đã xác định cho lượt này: ${body.templatePrompt}`);
+  if (appendNumber !== undefined) {
+    parts.push(`Chỉ trả đúng 1 câu mới với đầu câu **Câu ${appendNumber}.**, tiếp số của đề hiện tại. Giữ ngữ liệu và hình của câu mới nếu được yêu cầu. Không lặp các câu có sẵn, không thêm tiêu đề phần hay dòng HẾT.`);
+  }
   if (current && body.contextSource !== 'none') {
     const compacted = compactHtmlForAi(current).slice(0, 32000);
     parts.push(`---\nĐề đang mở (${action === 'append' ? 'CHỈ soạn các câu/phần bổ sung nối tiếp, KHÔNG lặp lại .doc-header hoặc <h1>' : 'giữ cấu trúc, sửa hoặc soạn theo yêu cầu'}):\n${compacted}`);
   }
-  for (const note of body.contextNotes ?? []) parts.push(`---\nGhi chú / Ngữ liệu tham khảo:\n${note}`);
+  for (const note of [...(body.contextNotes ?? []), ...libraryNotes]) parts.push(`---\nGhi chú / Ngữ liệu tham khảo:\n${note}`);
   return parts.filter(Boolean).join('\n\n');
 }
 

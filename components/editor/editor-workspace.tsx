@@ -38,6 +38,7 @@ import { cleanPastedHtml } from '@/lib/editor-paste';
 import { downloadDocx } from '@/lib/docx-export';
 import { importDocxFile } from '@/lib/docx-import';
 import { auditExamHealth } from '@/lib/exam-review';
+import type { AnswerKeyChatContext } from '@/lib/server/chat-exam-types';
 import {
   DEFAULT_DOC_SETTINGS,
   fontStackForChoice,
@@ -72,7 +73,7 @@ import { MathPopover, type MathTarget } from './math-popover';
 import { EmptyDocPromptCard } from './empty-doc-prompt-card';
 import { GhostAutocompleteOverlay } from './ghost-autocomplete';
 import { InlineAiMenu, type InlineAiTarget } from './inline-ai-menu';
-import { BlockGutterHandle, getSwapSimilarTarget, type SwapSimilarTarget } from './block-gutter-handle';
+import { BlockGutterHandle, type SwapSimilarTarget } from './block-gutter-handle';
 import { FigureInspectorOverlay } from './figure-inspector-overlay';
 import { SimilarSwapPopover } from './similar-swap-popover';
 import { QuickBankPopover } from './quick-bank-popover';
@@ -131,7 +132,6 @@ export function EditorWorkspace({ docId }: { docId: string }) {
   const [emptyPromptDismissed, setEmptyPromptDismissed] = useState(false);
   const [externalAiTarget, setExternalAiTarget] = useState<InlineAiTarget | null>(null);
   const [swapTarget, setSwapTarget] = useState<SwapSimilarTarget | null>(null);
-  const [selectedQuestion, setSelectedQuestion] = useState<HTMLElement | null>(null);
   const [swapNotice, setSwapNotice] = useState<{ label: string; html: string } | null>(null);
   const [quickBank, setQuickBank] = useState<{
     open: boolean;
@@ -213,7 +213,6 @@ export function EditorWorkspace({ docId }: { docId: string }) {
 
   useEffect(() => {
     setEmptyPromptDismissed(false);
-    setSelectedQuestion(null);
     setSwapTarget(null);
     setSwapNotice(null);
     setSlashMenu((prev) => ({ ...prev, open: false, blockEl: null }));
@@ -741,7 +740,7 @@ export function EditorWorkspace({ docId }: { docId: string }) {
     [],
   );
 
-  const generateAnswerKey = useCallback(async () => {
+  const generateAnswerKey = useCallback(async (chatContext?: AnswerKeyChatContext) => {
     const examDoc = isAnswerKeyDoc ? sourceExam : doc;
     if (!examDoc) return;
     const rawExamSource =
@@ -761,6 +760,7 @@ export function EditorWorkspace({ docId }: { docId: string }) {
             title: isAnswerKeyDoc ? examDoc.title : title.trim() || examDoc.title,
             content: sourceContent,
           },
+          chatContext,
         }),
       });
       const data = (await res.json()) as {
@@ -973,7 +973,6 @@ export function EditorWorkspace({ docId }: { docId: string }) {
       for (const b of valid) b.remove();
       const saved = commitSurfaceDom(true);
       if (scroll && previousTop !== undefined) scroll.scrollTop = previousTop;
-      setSelectedQuestion(null);
       return saved;
     },
     [capture, commitSurfaceDom, history],
@@ -1104,30 +1103,6 @@ export function EditorWorkspace({ docId }: { docId: string }) {
     },
     [capture, commitSurfaceDom, history],
   );
-
-  const selectQuestionAt = (node: HTMLElement | null) => {
-    const surface = pageRef.current;
-    let block = node;
-    if (!surface || !block || !surface.contains(block)) return;
-    while (block && block !== surface && block.parentElement !== surface) {
-      block = block.parentElement;
-    }
-    if (!block || block === surface || block.hasAttribute('data-page-spacer')) {
-      setSelectedQuestion(null);
-      return;
-    }
-    const unit = resolveQuestionUnit(surface, block);
-    setSelectedQuestion(unit.isQuestion ? unit.lead : null);
-  };
-
-  const openSelectedSwap = () => {
-    const surface = pageRef.current;
-    if (!surface || !selectedQuestion || !surface.contains(selectedQuestion)) return;
-    const target = getSwapSimilarTarget(resolveQuestionUnit(surface, selectedQuestion));
-    if (!target) return;
-    setExternalAiTarget(null);
-    setSwapTarget(target);
-  };
 
   const triggerPromptViaPanel = useCallback((promptText: string) => {
     setAiOpen(true);
@@ -1466,7 +1441,7 @@ export function EditorWorkspace({ docId }: { docId: string }) {
   };
 
   /**
-   * Context-aware "+ Thêm câu": detects the active exam section above the caret,
+   * Alt+Enter detects the active exam section above the caret,
    * inserts the matching unified question template, auto-renumbers, and selects
    * the placeholder text so the teacher can type immediately.
    */
@@ -1653,6 +1628,9 @@ export function EditorWorkspace({ docId }: { docId: string }) {
       pages: Math.max(spacerCount + 1, (html.match(/page-break/g) ?? []).length + 1),
     };
   })();
+
+  const showEmptyPrompt = !isAnswerKeyDoc && !emptyPromptDismissed &&
+    !html.replace(/<[^>]+>/g, '').trim() && !/<(img|figure|table|svg)\b/i.test(html);
 
   return (
     <>
@@ -2163,9 +2141,6 @@ export function EditorWorkspace({ docId }: { docId: string }) {
               setEditingFigure(null);
               setFigureOpen(true);
             }}
-            onAddQuestion={isAnswerKeyDoc ? undefined : handleSmartAddQuestion}
-            onSwapQuestion={isAnswerKeyDoc ? undefined : openSelectedSwap}
-            canSwapQuestion={Boolean(selectedQuestion?.isConnected)}
             onOpenQuickBank={() => {
               const toolbarRect = document.querySelector('[role="toolbar"]')?.getBoundingClientRect();
               setQuickBank({
@@ -2231,31 +2206,6 @@ export function EditorWorkspace({ docId }: { docId: string }) {
               canvasMode === 'focus' ? 'bg-surface' : 'bg-surface-2',
             )}
           >
-            {!isAnswerKeyDoc &&
-            !emptyPromptDismissed &&
-            !html.replace(/<[^>]+>/g, '').trim() &&
-            !/<(img|figure|table|svg)\b/i.test(html) ? (
-              <EmptyDocPromptCard
-                onOpenAi={!aiOpen ? () => {
-                  setAiOpen(true);
-                  setComposerFocusRequest((value) => value + 1);
-                } : undefined}
-                onOpenBank={() => setBankPickerOpen(true)}
-                onOpenOcr={() => {
-                  setAiOpen(true);
-                  setOcrTrigger((c) => c + 1);
-                }}
-                onImportDocxFile={handleImportDocx}
-                onApplyTemplate={(tpl) => {
-                  applyTemplate(tpl);
-                  setEmptyPromptDismissed(true);
-                }}
-                onDismiss={() => {
-                  setEmptyPromptDismissed(true);
-                  requestAnimationFrame(() => pageRef.current?.focus());
-                }}
-              />
-            ) : null}
             <div
               className={cn(
                 'print-plain flex justify-center px-3',
@@ -2289,6 +2239,29 @@ export function EditorWorkspace({ docId }: { docId: string }) {
                     <b className="font-semibold text-ink-2">{spacerCount + 1} trang</b>
                   </span>
                 </div>
+              ) : null}
+              <div className="relative">
+              {showEmptyPrompt ? (
+                <EmptyDocPromptCard
+                  onOpenAi={!aiOpen ? () => {
+                    setAiOpen(true);
+                    setComposerFocusRequest((value) => value + 1);
+                  } : undefined}
+                  onOpenBank={() => setBankPickerOpen(true)}
+                  onOpenOcr={() => {
+                    setAiOpen(true);
+                    setOcrTrigger((c) => c + 1);
+                  }}
+                  onImportDocxFile={handleImportDocx}
+                  onApplyTemplate={(tpl) => {
+                    applyTemplate(tpl);
+                    setEmptyPromptDismissed(true);
+                  }}
+                  onDismiss={() => {
+                    setEmptyPromptDismissed(true);
+                    requestAnimationFrame(() => pageRef.current?.focus({ preventScroll: true }));
+                  }}
+                />
               ) : null}
               <div
                 ref={sheetRef}
@@ -2389,7 +2362,8 @@ export function EditorWorkspace({ docId }: { docId: string }) {
                   role="textbox"
                   aria-multiline="true"
                   aria-label="Nội dung đề"
-                  data-placeholder="Bắt đầu soạn đề (hoặc gõ / để chèn nhanh câu hỏi, công thức)…"
+                  data-placeholder={showEmptyPrompt ? undefined : 'Bắt đầu soạn đề (hoặc gõ / để chèn nhanh câu hỏi, công thức)…'}
+                  onFocus={showEmptyPrompt ? () => setEmptyPromptDismissed(true) : undefined}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && (e.target as HTMLElement | null)?.closest?.('figcaption')) {
                       e.preventDefault();
@@ -2469,13 +2443,8 @@ export function EditorWorkspace({ docId }: { docId: string }) {
                     const cleaned = cleanPastedHtml(htmlClip, textClip);
                     if (cleaned) insertSnippet(cleaned);
                   }}
-                  onKeyUp={() => {
-                    const anchor = window.getSelection()?.anchorNode;
-                    selectQuestionAt(anchor instanceof HTMLElement ? anchor : anchor?.parentElement ?? null);
-                  }}
                   onClick={(e) => {
                     const target = e.target as HTMLElement | null;
-                    selectQuestionAt(target);
                     const mathEl = target?.closest?.('span.doc-math') as HTMLElement | null;
                     if (mathEl && pageRef.current?.contains(mathEl)) {
                       setSelectedFigureEl(null);
@@ -2562,6 +2531,7 @@ export function EditorWorkspace({ docId }: { docId: string }) {
                     Trang {spacerCount + 1} / {spacerCount + 1}
                   </div>
                 ) : null}
+              </div>
               </div>
               </div>
             </div>
@@ -2678,10 +2648,11 @@ export function EditorWorkspace({ docId }: { docId: string }) {
             docId={doc.id}
             examTitle={title}
             examContent={html}
+            readCanvas={() => ({ content: capture(), structure: artifactRef.current })}
             aiInstructions={docSettings.aiInstructions}
             onClose={() => setAiOpen(false)}
             onApply={(insert, incomingStructure) => applyGenerated(insert, incomingStructure, false)}
-            onAutoGenerateAnswerKey={() => void generateAnswerKey()}
+            onAutoGenerateAnswerKey={(chatContext) => void generateAnswerKey(chatContext)}
             onOpenRelease={() => openExport("release")}
             onInsertSingleUnit={(unitHtml) => insertSnippet(unitHtml)}
             onOpenFigure={() => {

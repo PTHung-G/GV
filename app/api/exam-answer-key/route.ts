@@ -11,7 +11,9 @@ import { NextRequest, NextResponse } from 'next/server';
 import { parseFragment, type DefaultTreeAdapterMap } from 'parse5';
 import { completeWithRetry, providerKind } from '@/lib/server/model';
 import { assertSufficientCredits, withAiUsageContext } from '@/lib/server/credits';
-import { errorBody, newRequestId } from '@/lib/server/chat-exam-types';
+import { errorBody, newRequestId, type AnswerKeyChatContext } from '@/lib/server/chat-exam-types';
+import { ownedConversationHistory } from '@/lib/server/conversations';
+import { buildLibraryContextNotes } from '@/lib/server/file-library';
 import { requireUser } from '@/lib/server/auth';
 import { HttpError, jsonError } from '@/lib/server/http';
 import { examContentHash } from '@/lib/exam-revision';
@@ -142,7 +144,7 @@ export async function POST(req: NextRequest) {
     return jsonError(error);
   }
 
-  let body: { exam?: { title?: string; content?: string } };
+  let body: { exam?: { title?: string; content?: string }; chatContext?: AnswerKeyChatContext };
   try {
     body = await req.json();
   } catch {
@@ -165,36 +167,49 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(errorBody(413, 'Đề vượt quá 45.000 ký tự. Chưa gửi phần nào cho AI; hãy rút gọn hoặc nhập barem thủ công.', 'exam_too_long', requestId), { status: 413 });
   }
 
-  if (providerKind() === 'offline') {
-    const offlineQuestions = buildOfflineDraftKey(content);
-    if (!offlineQuestions.length) {
-      return NextResponse.json(errorBody(422, 'Không nhận diện được câu hỏi nào trong đề.', 'no_questions', requestId), { status: 422 });
-    }
-    return NextResponse.json({
-      version: ANSWER_KEY_VERSION,
-      sourceContentHash: examContentHash(content),
-      warnings: ['Chế độ offline: hệ thống tạo khung đáp án mẫu từ đề, thầy cô kiểm tra và chỉnh lại đáp án đúng trước khi chốt.'],
-      codes: [{ code: '', questions: offlineQuestions }],
-      model: 'offline-deterministic',
-    });
-  }
-
   try {
+    const chat = body.chatContext;
+    if (chat !== undefined && (!chat || typeof chat.conversationId !== 'string' || typeof chat.turnId !== 'string' ||
+      typeof chat.prompt !== 'string' || !chat.prompt.trim() || chat.prompt.length > 24000)) {
+      throw new HttpError(400, 'Ngữ cảnh lượt chat chưa hợp lệ.', 'invalid_turn');
+    }
+    const history = chat ? await ownedConversationHistory(user.id, chat.conversationId, chat.turnId) : [];
+    if (providerKind() === 'offline') {
+      const offlineQuestions = buildOfflineDraftKey(content);
+      if (!offlineQuestions.length) {
+        return NextResponse.json(errorBody(422, 'Không nhận diện được câu hỏi nào trong đề.', 'no_questions', requestId), { status: 422 });
+      }
+      return NextResponse.json({
+        version: ANSWER_KEY_VERSION,
+        sourceContentHash: examContentHash(content),
+        warnings: ['Chế độ offline: hệ thống tạo khung đáp án mẫu từ đề, thầy cô kiểm tra và chỉnh lại đáp án đúng trước khi chốt.'],
+        codes: [{ code: '', questions: offlineQuestions }],
+        model: 'offline-deterministic',
+      });
+    }
+
     const expectedCount = countTopLevelQuestions(content);
+    const notes = Array.isArray(chat?.contextNotes)
+      ? chat.contextNotes.filter((note) => typeof note === 'string' && note.trim()).slice(0, 8).map((note) => note.slice(0, 4000))
+      : [];
+    const libraryNotes = chat ? await buildLibraryContextNotes(user.id, chat.libraryFileIds, chat.prompt, 6) : [];
+    const userPrompt = [
+      `Đề: ${typeof body.exam?.title === 'string' ? body.exam.title.slice(0, 500) : '(không tên)'}\n\n${compacted}`,
+      ...(chat ? [`Yêu cầu của giáo viên trong lượt chat này: ${chat.prompt}`] : []),
+      ...[...notes, ...libraryNotes].map((note) => `Ngữ liệu và ghi chú tham khảo:\n${note}`),
+    ].join('\n\n');
     const { result: questions, model } = await withAiUsageContext(
       { userId: user.id, feature: 'answer-key', endpoint: '/api/exam-answer-key', meta: { expectedCount } },
       () =>
         completeWithRetry(
       {
         maxTokens: 6000,
-        reasoning: 'fast',
+        reasoning: chat?.reasoning === 'balanced' || chat?.reasoning === 'deep' ? chat.reasoning : 'fast',
         json: true,
         messages: [
-          { role: 'system', content: `${SYSTEM}\n\n${getAgentSkill('answer_key_extractor')?.instructions ?? ''}` },
-          {
-            role: 'user',
-            content: `Đề: ${typeof body.exam?.title === 'string' ? body.exam.title.slice(0, 500) : '(không tên)'}\n\n${compacted}`,
-          },
+          { role: 'system', content: `${SYSTEM}\n\n${getAgentSkill('answer_key_extractor')?.instructions ?? ''}${chat ? '\nÁp dụng các yêu cầu về cách giải và thang điểm đã chốt trong hội thoại cho đúng các câu của đề đang mở.' : ''}` },
+          ...history,
+          { role: 'user', content: userPrompt },
         ],
       },
       (text) => {

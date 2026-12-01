@@ -55,6 +55,12 @@ export type RunHarnessOptions<TFinal> = {
   maxTokens?: number;
   signal?: AbortSignal;
   validateFinal?: (data: unknown) => TFinal;
+  /** A well-formed final can still require another tool action. Keep the
+   * observation in the same transcript and charge it against the step budget. */
+  checkCompletion?: (result: TFinal) => string | undefined;
+  /** Reserve a final assessment after tool work only when there is an
+   * inspectable result. This step cannot run further tools. */
+  hasResultToAssess?: () => boolean;
   onStep?: (event: HarnessStepEvent) => void | Promise<void>;
 };
 
@@ -242,7 +248,7 @@ type HarnessEnvelope = {
 export async function runAgentHarness<TFinal = Record<string, unknown>>(
   opts: RunHarnessOptions<TFinal>,
 ): Promise<{ result: TFinal; model: string; stepsUsed: number }> {
-  const maxSteps = Math.max(2, Math.min(8, opts.maxSteps ?? 5));
+  const maxSteps = Math.max(2, Math.min(opts.checkCompletion ? 16 : 8, opts.maxSteps ?? 5));
   const toolMap = new Map<string, HarnessToolDef>();
   for (const builtinName of opts.includeBuiltinTools ?? ['load_skill']) {
     const def = BUILTIN_TOOLS[builtinName];
@@ -277,7 +283,7 @@ ${skillsSummary}
 
 NGUYÊN TẮC:
 - Nếu cần quy chuẩn chi tiết hoặc gặp lỗi khi kiểm chứng, hãy gọi tool kiểm tra/nạp skill để tự sửa rồi mới xuất "final".
-- Tối đa ${maxSteps} bước; ở bước cuối cùng bắt buộc trả "action":"final".`;
+- Tối đa ${maxSteps} bước. ${opts.checkCompletion ? 'Dùng các bước còn lại để chỉnh và kiểm tra khi công cụ báo lỗi.' : 'Ở bước cuối cùng bắt buộc trả "action":"final".'}`;
 
   const transcript: Array<{ role: 'user' | 'assistant'; content: string }> = [
     { role: 'user', content: opts.goal },
@@ -285,13 +291,22 @@ NGUYÊN TẮC:
 
   let lastModel = 'unknown';
 
-  for (let step = 1; step <= maxSteps; step += 1) {
+  for (let step = 1; step <= maxSteps + (opts.hasResultToAssess ? 1 : 0); step += 1) {
     opts.signal?.throwIfAborted();
+    const assessment = step > maxSteps;
+    if (assessment && !opts.hasResultToAssess?.()) break;
     const isLast = step === maxSteps;
-    if (isLast) {
+    if (assessment) {
       transcript.push({
         role: 'user',
-        content: 'Đây là bước cuối cùng. Hãy tổng hợp mọi kết quả đã quan sát và trả về ngay {"action":"final","result":...}.',
+        content: 'Đã hết lượt dùng công cụ. Đối chiếu yêu cầu ban đầu với các thay đổi đã được công cụ xác nhận. Trả action="final" và tóm tắt phần thực sự đã làm. Nếu còn việc dở dang, nêu cụ thể và trả outcome="partial".',
+      });
+    } else if (isLast) {
+      transcript.push({
+        role: 'user',
+        content: opts.checkCompletion
+          ? 'Đây là bước cuối. Nếu bản nháp đáp ứng yêu cầu, hãy tổng hợp kết quả thực tế bằng action="final". Nếu còn thao tác thiết yếu, hãy thực hiện ngay.'
+          : 'Đây là bước cuối cùng. Hãy tổng hợp mọi kết quả đã quan sát và trả về ngay {"action":"final","result":...}.',
       });
     }
 
@@ -322,6 +337,7 @@ NGUYÊN TẮC:
           const validated = opts.validateFinal ? opts.validateFinal(payload) : (payload as TFinal);
           return { action: 'final', result: validated, thought: parsed.thought ?? '' };
         }
+        if (assessment) throw new Error('Đã hết lượt dùng công cụ. Cần trả action="final" theo kết quả quan sát được.');
         return parsed;
       },
       { maxRetries: 1 },
@@ -332,6 +348,12 @@ NGUYÊN TẮC:
     const thought = typeof envelope.thought === 'string' ? envelope.thought : '';
 
     if (action === 'final') {
+      const feedback = opts.checkCompletion?.(envelope.result as TFinal);
+      if (feedback) {
+        transcript.push({ role: 'assistant', content: JSON.stringify(envelope) });
+        transcript.push({ role: 'user', content: feedback });
+        continue;
+      }
       await opts.onStep?.({ step, maxSteps, thought, action: 'final', observationSummary: 'Hoàn tất' });
       return { result: envelope.result as TFinal, model: lastModel, stepsUsed: step };
     }
@@ -366,7 +388,7 @@ NGUYÊN TẮC:
     transcript.push({ role: 'assistant', content: JSON.stringify({ thought, action, args: envelope.args ?? {} }) });
     transcript.push({
       role: 'user',
-      content: `OBSERVATION từ ${action}:\n${obsJson.slice(0, 5000)}`,
+      content: `OBSERVATION từ ${action}:\n${obsJson.slice(0, 5000)}${opts.hasResultToAssess ? `\nCòn ${maxSteps - step} bước công cụ. Gộp các sửa đổi đã xác định vào một nhóm và kết thúc khi đạt yêu cầu.` : ''}`,
     });
   }
 

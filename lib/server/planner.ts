@@ -12,7 +12,8 @@
 import { HttpError } from './http';
 import { compactHtmlForAi } from '@/lib/html-sanitize';
 import { buildModelRetryFeedback, complete, safeParseModelJson } from './model';
-import { AGENT_TOOLS } from './chat-exam-types';
+import { AGENT_TOOLS, MAX_CHAT_IMAGE_PROMPT } from './chat-exam-types';
+import { numberedAppendTarget } from './exam-question-intent';
 import type {
   AgentTool,
   ChatExamAction,
@@ -33,6 +34,7 @@ Chỉ trả về JSON một dòng, không giải thích, đúng schema:
   "tool": ${AGENT_TOOLS.map((tool) => `"${tool}"`).join(' | ')},
   "action": "replace" | "append",
   "template_prompt": string,
+  "image_prompt": string,
   "operations": string[],
   "reply": string,
   "summary": string,
@@ -59,6 +61,7 @@ CÁCH CHỌN CÔNG CỤ (QUAN TRỌNG NHẤT):
 5. tool = "patch_questions" (task_kind = "generate", operations = ["chat"]):
    - ƯU TIÊN DÙNG khi đề đang mở ĐÃ CÓ nội dung và giáo viên chỉ muốn sửa, hoàn thiện, bổ sung nội dung dở dang, đổi số liệu, hoặc tăng/giảm độ khó cho 1 đến 4 câu hỏi cụ thể (ví dụ: "câu 7 và 8 đang bị dở dang, bổ sung giúp tôi", "sửa câu 4 khó hơn", "đổi số liệu câu 2").
    - Chỉ đụng đúng các câu được nêu, KHÔNG viết lại cả đề thi.
+   - Chỉ dùng để sửa câu đã xuất hiện trong đề. "Tạo cho tôi câu 2" khi đề mới có Câu 1 là yêu cầu bổ sung câu mới, dùng generate_exam với action = "append".
    - template_prompt: ghi rõ câu nào cần sửa/bổ sung và sửa như thế nào.
    - steps: 2–3 bước ngắn cụ thể, ví dụ ["Định vị Câu 7 và Câu 8 trong đề", "Bổ sung hoàn chỉnh nội dung & phương án chuẩn format", "Ghép lại vào đề giữ nguyên các câu khác"].
 6. tool = "generate_exam" (task_kind = "generate", operations = ["chat"]):
@@ -69,11 +72,23 @@ CÁCH CHỌN CÔNG CỤ (QUAN TRỌNG NHẤT):
 7. tool = "generate_image" (task_kind = "ui_action", template_prompt = "", operations = []):
    - Khi người dùng muốn tạo RIÊNG một ảnh minh họa trong trình soạn, chẳng hạn "tạo 2 bạn học sinh đang đối thoại", "vẽ tranh minh họa cho câu 3" hoặc "tạo một ảnh khác" ngay sau khi vừa tạo ảnh.
    - Nếu người dùng muốn viết lời thoại, dùng chat. Nếu họ muốn soạn toàn bộ đề có hình, dùng generate_exam. Nếu họ hỏi cách tạo ảnh, dùng chat.
-   - Với decision = "proceed", steps = ["Tạo ảnh minh họa", "Hiện ảnh để xem trước"].
+   - Với "tạo ảnh đi", "vẽ như vừa thống nhất" hoặc "làm ảnh khác", đọc cả các lượt trước và mô tả ảnh đã tạo. Ưu tiên mô tả đã chốt gần nhất, áp dụng thay đổi mới nhất và giữ những chi tiết chưa được đổi. Dùng câu đang chọn, đề đang mở hoặc tài liệu khi yêu cầu có tham chiếu rõ tới chúng.
+   - Với decision = "proceed", image_prompt phải là mô tả ảnh độc lập, ghi cụ thể chủ thể, hành động, bố cục, phong cách, màu và chữ xuất hiện nếu đã thống nhất. Công cụ tạo ảnh chỉ đọc image_prompt, nên không dùng các cụm như "ảnh đó", "như trên" hoặc chỉ lặp lại "tạo ảnh đi". steps = ["Tạo ảnh minh họa", "Hiện ảnh để xem trước"].
+   - Nếu từ lời nhắn, các lượt trước và tài liệu đang chọn vẫn chưa rõ phải vẽ gì, trả decision = "clarify", image_prompt = "" và đặt một câu hỏi ngắn trong reply. Không tự đặt chủ thể để tạo ảnh. Các tool khác luôn để image_prompt = "".
 
 Quy tắc khác:
-- Chỉ dùng "clarify" khi yêu cầu soạn đề quá mơ hồ (ví dụ "làm đề đi" khi đề trống hoàn toàn). Mỗi clarification phải có ít nhất 2 lựa chọn.
+- Với yêu cầu soạn đề quá mơ hồ (ví dụ "làm đề đi" khi đề trống hoàn toàn), dùng "clarify" và cung cấp ít nhất 2 lựa chọn cho mỗi câu hỏi.
 - Chỉ dùng "reject" khi yêu cầu hoàn toàn độc hại hoặc không liên quan chút nào tới giáo dục/học tập/trò chuyện lịch sự.`;
+
+const IMAGE_COMMAND = /^(?:(?:hãy|nhờ bạn)\s+)?(?:tạo|vẽ|làm)\s+(?:(?:giúp|cho)\s+(?:tôi|mình)\s+)?(?:(?:một|1)\s+)?(?:ảnh|hình|tranh)(?=\s|$)(?:\s+(.*))?$/iu;
+const BARE_IMAGE_DESCRIPTION = /^(?:(?:minh họa|đi|nhé|nha|giúp (?:tôi|mình)|cho (?:tôi|mình)|được không)(?:\s+|$))*$/iu;
+const IMAGE_REFERENCE = /(?:^(?:minh họa\s+)?(?:này|đó|kia|khác)|(?:^|\s)(?:như trên|vừa nói|vừa chốt|vừa bàn|đã thống nhất|theo mô tả|(?:cho|minh họa) (?:câu|đề|bài|phần|đoạn)))(?:\s|[.!?,]|$)/iu;
+const IMAGE_STEPS = ['Tạo ảnh minh họa', 'Hiện ảnh để xem trước'];
+
+function imageDescription(message: string) {
+  const match = IMAGE_COMMAND.exec(message.trim().replace(/[.?!]+$/, ''));
+  return match ? (match[1] ?? '').trim() : undefined;
+}
 
 export async function plan(
   body: ChatExamPlanRequest,
@@ -91,15 +106,37 @@ export async function plan(
   const isEditorPage =
     !body.pagePath || body.pagePath.startsWith('/doc/') || Boolean(body.exam?.content?.trim());
 
-  // Unambiguous standalone image commands can work with just an image model.
-  const directImage = /^(?:(?:hãy|nhờ bạn)\s+)?(?:tạo|vẽ)\s+(?:(?:giúp|cho)\s+(?:tôi|mình)\s+)?(?:(?:một|1)\s+)?(?:ảnh|tranh)\s+\S/iu;
+  const appendNumber = isEditorPage ? numberedAppendTarget(message, body.exam?.content ?? '') : undefined;
+  const canEditCanvas = isEditorPage && body.canvasEditing === true;
+  if (appendNumber !== undefined) {
+    return {
+      plan: normalize({
+        decision: 'proceed', tool: canEditCanvas ? 'edit_canvas' : 'generate_exam', action: canEditCanvas ? 'replace' : 'append', operations: ['chat'],
+        template_prompt: message,
+        steps: ['Đọc đề đang mở', `Bổ sung Câu ${appendNumber}`, 'Kiểm tra câu vừa soạn'],
+      }),
+      model: 'local-question-routing',
+    };
+  }
+
+  // Resolve references with the planner. A standalone description can use just an image model.
+  const description = imageDescription(message);
   const isHowTo = /(?:như thế nào|bằng cách nào|ra sao)\s*[.?!]*$/iu.test(message);
   const dialogueScene = /^tạo\s+(?:2|hai)\s+(?:bạn|em)\s+học sinh\s+đang\s+(?:đối thoại|trò chuyện)[.!]?$/iu;
-  if (isEditorPage && !isHowTo && (directImage.test(message) || dialogueScene.test(message))) {
-    return {
-      plan: normalize({ decision: 'proceed', tool: 'generate_image', steps: ['Tạo ảnh minh họa', 'Hiện ảnh để xem trước'] }),
-      model: 'local-image-routing',
-    };
+  if (isEditorPage && !isHowTo && !body.plannerHistory?.length && !notesBlock && !body.selection?.trim()) {
+    if (description !== undefined && BARE_IMAGE_DESCRIPTION.test(description)) {
+      return {
+        plan: normalize({ decision: 'clarify', tool: 'generate_image', reply: 'Bạn muốn tạo ảnh về nội dung gì?' }),
+        model: 'local-image-routing',
+      };
+    }
+    if (message.length <= MAX_CHAT_IMAGE_PROMPT && !message.includes('\0') &&
+      (dialogueScene.test(message) || (description && !IMAGE_REFERENCE.test(description)))) {
+      return {
+        plan: normalize({ decision: 'proceed', tool: 'generate_image', image_prompt: message, steps: IMAGE_STEPS }),
+        model: 'local-image-routing',
+      };
+    }
   }
 
   const context = [
@@ -112,7 +149,7 @@ export async function plan(
     .join('\n\n');
 
   const attemptMessages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
-    { role: 'system', content: SYSTEM },
+    { role: 'system', content: canEditCanvas ? `${SYSTEM}\n\nCANVAS: Với mọi yêu cầu thay đổi đề đang mở, ưu tiên tool = "edit_canvas", task_kind = "generate", action = "replace", operations = ["chat"]. Tool đọc và chỉnh được mọi khối văn bản, tiêu đề, bảng, hình và câu hỏi. Dùng cho chèn tại vị trí cụ thể, xóa, sửa, sắp xếp lại, định dạng, hoặc viết lại theo yêu cầu. template_prompt phải nêu rõ mục tiêu. Với đề trống và yêu cầu soạn trọn đề, vẫn dùng generate_exam.` : SYSTEM },
     ...(body.plannerHistory ?? []),
     { role: 'user', content: context ? `${message}\n\n---\n${context}` : message },
   ];
@@ -132,13 +169,20 @@ export async function plan(
       rawText = text;
       const raw = safeParseModelJson<Record<string, unknown>>(rawText);
       const parsed = normalize(raw);
-      validate(parsed);
+      if (canEditCanvas && parsed.decision === 'proceed' && body.exam?.content?.trim() &&
+          (parsed.tool === 'patch_questions' || parsed.tool === 'generate_exam')) {
+        parsed.tool = 'edit_canvas';
+        parsed.action = 'replace';
+      }
+      if (!canEditCanvas && parsed.tool === 'edit_canvas') parsed.tool = 'generate_exam';
+      validate(parsed, message);
       // Safety guard: outside the exam editor (/doc/*), never allow editor-only mutating tools.
       if (!isEditorPage && parsed.tool !== 'chat') {
         parsed.decision = 'proceed';
         parsed.taskKind = 'direct_reply';
         parsed.tool = 'chat';
         parsed.templatePrompt = '';
+        delete parsed.imagePrompt;
         parsed.operations = [];
         parsed.steps = [];
       }
@@ -217,7 +261,7 @@ function normalize(raw: Record<string, unknown>): ChatExamPlan {
         : 'chat';
 
   const normalizedTaskKind: TaskKind =
-    tool === 'generate_exam' || tool === 'patch_questions'
+    tool === 'generate_exam' || tool === 'patch_questions' || tool === 'edit_canvas'
       ? 'generate'
       : tool === 'generate_answer_key' || tool === 'open_release' || tool === 'generate_image'
         ? 'ui_action'
@@ -228,6 +272,7 @@ function normalize(raw: Record<string, unknown>): ChatExamPlan {
     rawAction === 'append' || rawAction === 'replace' ? rawAction : undefined;
 
   const uiLike = normalizedTaskKind === 'ui_action' || normalizedTaskKind === 'direct_reply';
+  const imagePrompt = tool === 'generate_image' && decision === 'proceed' ? str(raw.image_prompt).trim() : '';
 
   return {
     decision,
@@ -235,8 +280,9 @@ function normalize(raw: Record<string, unknown>): ChatExamPlan {
     tool,
     ...(action ? { action } : {}),
     templatePrompt: uiLike ? '' : str(raw.template_prompt),
+    ...(imagePrompt ? { imagePrompt } : {}),
     operations: uiLike ? [] : strArray(raw.operations),
-    reply: str(raw.reply),
+    reply: str(raw.reply).trim(),
     summary: str(raw.summary),
     steps: strArray(raw.steps).map((step) => step.trim().slice(0, 60)).filter(Boolean).slice(0, 4),
     notes: strArray(raw.notes),
@@ -245,8 +291,9 @@ function normalize(raw: Record<string, unknown>): ChatExamPlan {
   };
 }
 
-function validate(plan: ChatExamPlan) {
+function validate(plan: ChatExamPlan, message: string) {
   if (plan.decision === 'clarify') {
+    if (plan.tool === 'generate_image' && (plan.reply.trim() || plan.clarifications.length)) return;
     const bad =
       plan.clarifications.length === 0 || plan.clarifications.some((c) => c.options.length < 2);
     if (bad) {
@@ -259,6 +306,15 @@ function validate(plan: ChatExamPlan) {
   }
 
   if (plan.decision === 'reject') return;
+
+  if (plan.tool === 'generate_image' && plan.decision === 'proceed') {
+    const prompt = plan.imagePrompt ?? '';
+    const description = imageDescription(prompt) ?? imageDescription(`tạo ${prompt}`);
+    if (!prompt || prompt.length > MAX_CHAT_IMAGE_PROMPT || prompt.includes('\0') ||
+      (description !== undefined && (BARE_IMAGE_DESCRIPTION.test(description) || (prompt === message && IMAGE_REFERENCE.test(description))))) {
+      throw new PlanError('Bước lập kế hoạch chưa trả về mô tả ảnh độc lập. Hãy điền image_prompt hoặc hỏi lại khi thiếu thông tin.', 'plan_invalid_image_prompt');
+    }
+  }
 
   const uiLike = plan.taskKind === 'ui_action' || plan.taskKind === 'direct_reply';
   if (uiLike) {

@@ -101,8 +101,10 @@ test.describe('Curated 15k Question Bank & 0ms Swap Similar', () => {
     const beforeUid = await firstQ.getAttribute('data-bank-uid');
     expect(beforeUid).toBeTruthy();
 
-    await firstQ.click();
-    await page.getByRole('button', { name: 'Đổi câu', exact: true }).click();
+    const toolbar = page.getByRole('toolbar', { name: 'Công cụ soạn thảo' });
+    await expect(toolbar.getByRole('button', { name: /Đổi câu|Thêm câu/ })).toHaveCount(0);
+    await firstQ.hover();
+    await page.getByRole('button', { name: 'Đổi câu tương tự tức thì' }).click();
 
     const popover = page.locator('[data-similar-swap-popover]');
     await expect(popover).toBeVisible();

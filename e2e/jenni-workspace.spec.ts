@@ -63,6 +63,15 @@ test.describe('Jenni-grade workspace & in-place AI', () => {
     await expect(promptCard.getByRole('textbox')).toHaveCount(0);
     const composer = page.getByRole('textbox', { name: 'Nhập yêu cầu cho trợ lý AI' });
     await expect(composer).toBeVisible();
+    const sheet = page.locator('.doc-sheet');
+    const surface = page.getByRole('textbox', { name: 'Nội dung đề' });
+    const sheetTop = await sheet.evaluate((el) => el.getBoundingClientRect().top);
+    expect(await promptCard.evaluate((el) => el.getBoundingClientRect().top)).toBeGreaterThan(sheetTop);
+    await expect(surface).toBeEmpty();
+    await promptCard.getByRole('button', { name: 'Tự soạn trên trang trắng' }).click();
+    await expect(promptCard).toBeHidden();
+    await expect(surface).toBeFocused();
+    expect(await sheet.evaluate((el) => el.getBoundingClientRect().top)).toBe(sheetTop);
 
     await page.setViewportSize({ width: 390, height: 844 });
     await page.reload();

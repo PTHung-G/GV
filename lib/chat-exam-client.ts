@@ -7,6 +7,7 @@
  */
 import { basePath } from '@/lib/api-url';
 import type { AgentTool, ChatExamErrorBody, ChatExamResult } from './server/chat-exam-types';
+import type { StructuredExam } from '@/lib/structured-exam';
 
 export type StreamHandlers = {
   onProgress?: (p: { stage: string; message: string; step?: number; preview?: string[] }) => void;
@@ -155,6 +156,7 @@ export function planExam(
   tool?: AgentTool;
   action?: 'replace' | 'append';
   templatePrompt: string;
+  imagePrompt?: string;
   reply: string;
   steps: string[];
   clarifications: unknown[];
@@ -176,6 +178,12 @@ export function patchExamQuestions(
   signal?: AbortSignal,
 ): Promise<ChatExamResult & { patchedCount?: number; patchedOnlyHtml?: string }> {
   return postJsonStream('/api/chat-exam/patch', body, handlers, signal);
+}
+
+export function editCanvas(
+  body: Record<string, unknown>, handlers: StreamHandlers, signal?: AbortSignal,
+): Promise<{ success: true; reply: string; payload?: { html: string; action: 'replace'; structure?: StructuredExam; canvasBase: string }; issues: string[] }> {
+  return postJsonStream('/api/chat-exam/canvas', body, handlers, signal);
 }
 
 export function generateExam(

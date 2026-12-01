@@ -44,6 +44,7 @@ Chọn đúng 1 trong 2 phương thức theo bản chất hình ảnh:
    - Hình học phẳng 2D chuẩn xác (tuyệt đối không tự đoán tọa độ SVG):
      * \`triangle-right\` (ab, ac, altitude), \`triangle-sides\` (a, b, c), \`circle-tangents\` (r, d), \`semicircle-tangents\` (r, angle 25..155, showIJ), \`parabola\` (a, b, c).
    - Toán 2D/3D phức tạp & đồ thị hàm số: \`{"kind":"script","code":"...","caption":"Hình 1"}\` (sandbox \`@mathigon/euclid\`: \`pt, seg, dashed, circle, rightAngle, label, project3D, axes, plot, Point, Line, Circle, Triangle, intersections\`).
+     * Cú pháp của renderer: \`pt('A', 0, 0, 'below left')\`, \`seg('A', 'B')\`, \`dashed('A', 'H')\`, \`circle('A', 2)\`, \`label('A', 'below left')\`, \`rightAngle('A', 'B', 'C')\` (đối số đầu là đỉnh góc vuông). Đăng ký mọi điểm trước khi vẽ; không dùng \`pt(x,y)\` hoặc truyền đối tượng kiểu nét vào các hàm này.
    - Hóa học: \`{"kind":"chemistry","smiles":"...","caption":"Hình 1"}\`.
    - Biểu đồ thống kê / Địa lý: \`{"kind":"chart","vegaLite":{...},"caption":"Biểu đồ 1"}\`.
    - Sơ đồ quy trình / phân nhánh: \`{"kind":"mermaid","code":"graph TD\\nA[\\"Nhãn\\"] --> B[\\"Nhãn\\"]","caption":"Sơ đồ 1"}\`.

@@ -35,8 +35,7 @@ export async function POST(req: NextRequest) {
           void assertConversationTurnRunning(user.id, body.conversationId!, body.turnId!).catch(() => controller.abort());
         }, 2000);
       }
-      const history = await ownedConversationHistory(user.id, body.conversationId);
-      body.plannerHistory = history.at(-1)?.role === 'user' ? history.slice(0, -1) : history;
+      body.plannerHistory = await ownedConversationHistory(user.id, body.conversationId, body.turnId);
     } else body.plannerHistory = [];
     if (Array.isArray(body.libraryFileIds) && body.libraryFileIds.length > 0) {
       const libNotes = await buildLibraryContextNotes(user.id, body.libraryFileIds, body.message ?? '', 6);
@@ -56,7 +55,7 @@ export async function POST(req: NextRequest) {
     );
     controller.signal.throwIfAborted();
     if (body.conversationId && body.turnId && (result.decision === 'reject' || (result.decision === 'clarify' && !result.templatePrompt))) {
-      await patchConversationTurn(user.id, body.conversationId, body.turnId, { status: 'completed', text: result.reply || result.clarifications.map(q => q.question).join('\n') });
+      await patchConversationTurn(user.id, body.conversationId, body.turnId, { status: 'completed', tool: result.tool, text: result.reply || result.clarifications.map(q => q.question).join('\n') });
     }
     return NextResponse.json({
       success: true,
@@ -65,6 +64,7 @@ export async function POST(req: NextRequest) {
       tool: result.tool,
       ...(result.action ? { action: result.action } : {}),
       templatePrompt: result.templatePrompt,
+      ...(result.imagePrompt ? { imagePrompt: result.imagePrompt } : {}),
       operations: result.operations,
       reply: result.reply,
       summary: result.summary,

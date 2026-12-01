@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { signInWithDocuments } from './document-fixture';
+import { examContentHash } from '../lib/exam-revision';
 
 test('AI progress shows actual status separately from the proposed plan', async ({ page }) => {
   const prefix = process.env.NEXT_BASE_PATH ?? '';
@@ -13,7 +14,7 @@ test('AI progress shows actual status separately from the proposed plan', async 
   const now = new Date().toISOString();
   const library = await page.request.put(`${prefix}/api/documents`, { data: {
     ownerId: user.id, revision: 0, documents: [{ id: 'demo-de-giua-ky-toan-9',
-      title: 'Đề kiểm tra AI', content: '<p>Câu 1. Đề đang mở.</p>', subject: 'Toán', grade: 9,
+      title: 'Đề kiểm tra AI', content: '', subject: 'Toán', grade: 9,
       createdAt: now, updatedAt: now }],
   } });
   expect(library.ok()).toBeTruthy();
@@ -31,8 +32,10 @@ test('AI progress shows actual status separately from the proposed plan', async 
   });
   await page.route('**/api/chat-exam', async (route) => {
     const turn = route.request().postDataJSON();
+    const issues = ['Câu 1 cần xác nhận dữ kiện.'];
     const saved = await page.request.patch(`${prefix}/api/conversations/${turn.conversationId}/turns/${turn.turnId}`, { data: {
       status: 'completed', text: 'Đã soạn xong.', payload: { action: 'replace', html: '<p>Bản nháp được lưu</p>' },
+      issues,
     } });
     expect(saved.ok()).toBeTruthy();
     await route.fulfill({
@@ -40,6 +43,7 @@ test('AI progress shows actual status separately from the proposed plan', async 
     body: 'event: progress\ndata: {"stage":"generating","message":"Đang soạn… đã viết 3 câu"}\n\n' +
       'event: result\ndata: ' + JSON.stringify({ success: true, action: 'replace',
         reply: 'Đã soạn xong.', exam: { content: '<h1>ĐỀ TOÁN</h1><p>Câu 1. Giải phương trình.</p>' },
+        warnings: issues, requiresReview: true,
       }) + '\n\n',
     });
   });
@@ -63,6 +67,8 @@ test('AI progress shows actual status separately from the proposed plan', async 
     releaseVerify();
     await expect(progress).toHaveCount(0);
     await expect(ai.getByRole('button', { name: 'Thay vào đề' })).toBeVisible();
+    await expect(ai.getByText('Lưu ý: Câu 1 cần xác nhận dữ kiện.')).toBeVisible();
+    await expect(page.locator('#doc-surface')).toBeEmpty();
   } finally {
     releasePlan();
     releaseVerify();
@@ -100,4 +106,63 @@ test('a standalone image prompt shows a persistent preview and inserts only on c
   await ai.getByRole('button', { name: 'Chèn vào đề', exact: true }).click();
   await expect(firstImage).toHaveCount(1);
   await expect(ai.getByRole('button', { name: 'Đã chèn vào đề' })).toBeDisabled();
+});
+
+test('an image request without a description asks for one before generating', async ({ page }) => {
+  await signInWithDocuments(page);
+  let imageRequests = 0;
+  await page.route('**/api/images/generate', async (route) => {
+    imageRequests += 1;
+    await route.abort();
+  });
+  await page.goto('/doc/demo-de-giua-ky-toan-9');
+  const ai = page.getByRole('complementary', { name: 'Trợ lý AI' });
+  await ai.getByRole('textbox', { name: 'Nhập yêu cầu cho trợ lý AI' }).fill('tạo ảnh đi');
+  await ai.getByRole('button', { name: 'Gửi', exact: true }).click();
+  await expect(ai.getByText('Bạn muốn tạo ảnh về nội dung gì?')).toBeVisible();
+  expect(imageRequests).toBe(0);
+  await page.reload();
+  await expect(ai.getByText('Bạn muốn tạo ảnh về nội dung gì?')).toBeVisible();
+});
+
+test('canvas previews persist, protect newer edits and can be applied and undone', async ({ page }) => {
+  await signInWithDocuments(page);
+  await page.route('**/api/chat-exam/plan', route => {
+    const request = route.request().postDataJSON();
+    expect(request.canvasEditing).toBe(true);
+    return route.fulfill({ json: { decision: 'proceed', tool: 'edit_canvas', clarifications: [], steps: [] } });
+  });
+  await page.route('**/api/chat-exam/canvas', async route => {
+    const { conversationId, turnId, currentExam } = route.request().postDataJSON();
+    const reply = 'Đã chuẩn bị bản nháp xóa nội dung.';
+    const payload = { html: '', action: 'replace', canvasBase: examContentHash(currentExam.content) };
+    const saved = await page.request.patch(`/api/conversations/${conversationId}/turns/${turnId}`, {
+      data: { status: 'completed', tool: 'edit_canvas', text: reply, payload },
+    });
+    expect(saved.ok(), await saved.text()).toBe(true);
+    await route.fulfill({ contentType: 'text/event-stream', body: `event: result\ndata: ${JSON.stringify({ success: true, reply, payload, issues: [] })}\n\n` });
+  });
+  await page.goto('/doc/demo-de-giua-ky-toan-9');
+  const ai = page.getByRole('complementary', { name: 'Trợ lý AI' });
+  const canvas = page.locator('#doc-surface');
+  await ai.getByRole('textbox', { name: 'Nhập yêu cầu cho trợ lý AI' }).fill('Xóa toàn bộ nội dung trong đề');
+  await ai.getByRole('button', { name: 'Gửi', exact: true }).click();
+  await expect(ai.getByRole('button', { name: 'Xóa nội dung đề', exact: true })).toBeVisible();
+  await expect(canvas).not.toBeEmpty();
+  await page.reload();
+  const draft = ai.locator('[data-ai-draft-card]').last();
+  await expect(draft.getByText('Canvas sẽ trống khi áp dụng.')).toBeVisible();
+  await canvas.evaluate(element => {
+    element.insertAdjacentHTML('beforeend', '<p>Ghi chú được thêm sau khi AI soạn.</p>');
+    element.dispatchEvent(new InputEvent('input', { inputType: 'insertText', bubbles: true }));
+  });
+  await draft.getByRole('button', { name: 'Xóa nội dung đề', exact: true }).click();
+  await expect(ai.getByRole('alert')).toContainText('Canvas đã thay đổi');
+  await expect(canvas).toContainText('Ghi chú được thêm sau khi AI soạn.');
+  await draft.getByRole('button', { name: 'Tạo lại', exact: true }).click();
+  await expect(ai.locator('[data-ai-draft-card]')).toHaveCount(2);
+  await draft.getByRole('button', { name: 'Xóa nội dung đề', exact: true }).click();
+  await expect(canvas).toBeEmpty();
+  await page.getByRole('button', { name: 'Hoàn tác (Ctrl+Z)', exact: true }).click();
+  await expect(canvas).toContainText('Ghi chú được thêm sau khi AI soạn.');
 });

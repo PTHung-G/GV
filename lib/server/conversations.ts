@@ -5,14 +5,15 @@ import { HttpError } from './http';
 import { compactHtmlForAi } from '@/lib/html-sanitize';
 import { GENERATED_IMAGE_KEY } from '@/lib/generated-image';
 import { validateStructure, reconcileStructure, type StructuredExam } from '@/lib/structured-exam';
-import { AGENT_TOOLS, type AgentTool } from './chat-exam-types';
+import { AGENT_TOOLS, MAX_CHAT_IMAGE_PROMPT, type AgentTool } from './chat-exam-types';
 
 export type ConversationStatus = 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted';
 export type ConversationMessage = {
   id: string; role: 'user' | 'assistant'; text: string;
   tool?: string;
-  failed?: boolean; payload?: { html: string; action: 'replace' | 'append'; structure?: StructuredExam };
+  failed?: boolean; payload?: { html: string; action: 'replace' | 'append'; structure?: StructuredExam; canvasBase?: string };
   imageKey?: string;
+  imagePrompt?: string;
   issues?: string[]; applied?: boolean; status?: ConversationStatus;
   startedAt?: number;
   generationClaimed?: boolean;
@@ -61,22 +62,35 @@ export function boundedConversationHistory(messages: ConversationMessage[]): Arr
   const userIndexes = messages.flatMap((m, index) => m.role === 'user' ? [index] : []);
   const first = userIndexes.length ? userIndexes[Math.max(0, userIndexes.length - 12)] : messages.length;
   const eligible = messages.slice(first).filter((m) => m.role === 'user' || (m.status === 'completed' && !m.failed));
-  const history: Array<{ role: 'user' | 'assistant'; content: string }> = [];
+  const history: Array<{ role: 'user' | 'assistant'; content: string; draft?: string }> = [];
   let remaining = MAX_TEXT;
   for (const m of eligible.slice(-24).reverse()) {
-    const compactedHtml = m.payload?.html ? compactHtmlForAi(m.payload.html) : '';
-    const raw = m.role === 'assistant' && compactedHtml ? `${m.text}\nBản nháp đã tạo:\n${compactedHtml}` : m.text;
-    if (!raw || remaining <= 0) continue;
+    if (remaining <= 0) break;
+    const raw = m.imagePrompt && m.role === 'assistant' ? `${m.text}\nMô tả ảnh đã tạo:\n${m.imagePrompt}` : m.text;
+    const draft = m.role === 'assistant' ? m.payload?.html : undefined;
+    if (!raw && !draft) continue;
     const content = raw.slice(0, remaining);
-    history.unshift({ role: m.role, content });
+    history.push({ role: m.role, content, draft });
     remaining -= content.length;
   }
-  return history;
+  // Keep conversational text before using the remaining context for generated HTML.
+  return history.map(({ role, content, draft }) => {
+    const excerpt = draft && remaining > 0 ? `\nBản nháp đã tạo:\n${compactHtmlForAi(draft)}`.slice(0, Math.min(remaining, 6000)) : '';
+    remaining -= excerpt.length;
+    return { role, content: content + excerpt };
+  }).reverse().filter(({ content }) => content.trim());
 }
 
 /** Owner supplied from requireUser(), never trusted from the request body. */
-export async function ownedConversationHistory(userId: string, id: string) {
-  return withTransaction(async (client) => boundedConversationHistory((await ownedRow(client, userId, id)).messages));
+export async function ownedConversationHistory(userId: string, id: string, beforeTurn?: string) {
+  return withTransaction(async (client) => {
+    const { messages } = await ownedRow(client, userId, id);
+    if (beforeTurn === undefined) return boundedConversationHistory(messages);
+    const userMessageId = `${turnKey(beforeTurn)}-user`;
+    const index = messages.findIndex((m) => m.role === 'user' && m.id === userMessageId);
+    if (index < 0) throw new HttpError(404, 'Không tìm thấy lượt chat.', 'turn_not_found');
+    return boundedConversationHistory(messages.slice(0, index));
+  });
 }
 
 export async function getConversation(userId: string, doc: string, selectedId?: string, fresh = false) {
@@ -136,20 +150,23 @@ export async function startConversationTurn(userId: string, id: string, input: u
   });
 }
 
-type TurnPatch = Partial<Pick<ConversationMessage, 'text' | 'tool' | 'payload' | 'imageKey' | 'issues' | 'failed' | 'applied' | 'status'>>;
+type TurnPatch = Partial<Pick<ConversationMessage, 'text' | 'tool' | 'payload' | 'imageKey' | 'imagePrompt' | 'issues' | 'failed' | 'applied' | 'status'>>;
 function validatePatch(input: unknown): TurnPatch {
   if (!input || typeof input !== 'object' || Array.isArray(input)) invalid();
   const b = input as Record<string, unknown>;
-  if (!Object.keys(b).length || Object.keys(b).some((k) => !['text','tool','payload','imageKey','issues','failed','applied','status'].includes(k))) invalid();
+  if (!Object.keys(b).length || Object.keys(b).some((k) => !['text','tool','payload','imageKey','imagePrompt','issues','failed','applied','status'].includes(k))) invalid();
   if (b.text !== undefined && (typeof b.text !== 'string' || b.text.length > MAX_TEXT || b.text.includes('\0'))) invalid('Phản hồi quá dài hoặc không hợp lệ.');
   if (b.tool !== undefined && !AGENT_TOOLS.includes(b.tool as AgentTool)) invalid('Công cụ không hợp lệ.');
   if (b.imageKey !== undefined && (typeof b.imageKey !== 'string' || !GENERATED_IMAGE_KEY.test(b.imageKey))) invalid('Ảnh xem trước không hợp lệ.');
+  if (b.imagePrompt !== undefined && (b.tool !== 'generate_image' || b.status !== 'completed' || !b.imageKey ||
+    typeof b.imagePrompt !== 'string' || !b.imagePrompt.trim() || b.imagePrompt.length > MAX_CHAT_IMAGE_PROMPT || b.imagePrompt.includes('\0'))) invalid('Mô tả ảnh không hợp lệ.');
   for (const k of ['failed','applied']) if (b[k] !== undefined && typeof b[k] !== 'boolean') invalid();
   if (b.status !== undefined && !['running','completed','failed','cancelled','interrupted'].includes(b.status as string)) invalid();
   if (b.issues !== undefined && (!Array.isArray(b.issues) || b.issues.length > 50 || b.issues.some((v) => typeof v !== 'string' || v.length > 1000 || v.includes('\0')))) invalid();
   if (b.payload !== undefined) {
     const p = b.payload as Record<string, unknown>;
-    if (!p || typeof p !== 'object' || Array.isArray(p) || typeof p.html !== 'string' || p.html.length > MAX_HTML || p.html.includes('\0') || !['append','replace'].includes(p.action as string) || Object.keys(p).some((k) => !['html','action','structure'].includes(k))) invalid('Bản nháp vượt giới hạn hoặc không hợp lệ.');
+    if (!p || typeof p !== 'object' || Array.isArray(p) || typeof p.html !== 'string' || p.html.length > MAX_HTML || p.html.includes('\0') || !['append','replace'].includes(p.action as string) || Object.keys(p).some((k) => !['html','action','structure','canvasBase'].includes(k))) invalid('Bản nháp vượt giới hạn hoặc không hợp lệ.');
+    if (p.canvasBase !== undefined && (p.action !== 'replace' || typeof p.canvasBase !== 'string' || !/^v1-\d+-[a-f0-9]{1,8}$/.test(p.canvasBase))) invalid('Phiên bản canvas không hợp lệ.');
     if (Object.hasOwn(p, 'structure')) {
       try {
         const structure = validateStructure(p.structure);

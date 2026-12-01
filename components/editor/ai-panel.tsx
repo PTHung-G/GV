@@ -31,8 +31,9 @@ import { renderMathInHtml } from '@/lib/math';
 import { formatAssistantMessageHtml } from '@/lib/chat-markdown';
 import { sanitizeExamHtml } from '@/lib/html-sanitize';
 import { reconcileStructure, type StructuredExam } from '@/lib/structured-exam';
-import { generateExam, patchExamQuestions, planExam, streamChatReply, verifyExam } from '@/lib/chat-exam-client';
-import type { AgentTool } from '@/lib/server/chat-exam-types';
+import { editCanvas, generateExam, patchExamQuestions, planExam, streamChatReply, verifyExam } from '@/lib/chat-exam-client';
+import { examContentHash } from '@/lib/exam-revision';
+import type { AgentTool, AnswerKeyChatContext } from '@/lib/server/chat-exam-types';
 import { loadCustomPrompts, subscribeCustomPrompts } from '@/lib/custom-prompts';
 import { SLASH_PROMPTS, type SlashPromptItem } from './floating-ask-bar';
 import { Dropdown } from '@/components/ui/dropdown';
@@ -110,6 +111,7 @@ const TOOL_META: Record<AgentTool, { label: string; activeLabel: string; icon: t
   chat: { label: 'Trò chuyện', activeLabel: 'Đang trả lời…', icon: MessageSquareText },
   review_exam: { label: 'Đánh giá & Soát lỗi', activeLabel: 'Đang thẩm định đề thi…', icon: ClipboardCheck },
   patch_questions: { label: 'Sửa câu chọn lọc', activeLabel: 'Đang sửa đúng câu được chọn…', icon: Wrench },
+  edit_canvas: { label: 'Chỉnh sửa canvas', activeLabel: 'Đang chỉnh sửa canvas…', icon: FileEdit },
   generate_exam: { label: 'Soạn / Sửa đề thi', activeLabel: 'Đang soạn đề thi…', icon: FileEdit },
   generate_answer_key: { label: 'Tạo Đáp án & Barem', activeLabel: 'Đang tạo đáp án & barem…', icon: KeyRound },
   open_release: { label: 'Xuất đề & Mã đề', activeLabel: 'Đang mở trung tâm xuất đề…', icon: FileOutput },
@@ -132,7 +134,7 @@ type Message = {
   failed?: boolean;
   applied?: boolean;
   issues?: string[];
-  payload?: { html: string; previewHtml?: string; action: 'replace' | 'append'; structure?: StructuredExam };
+  payload?: { html: string; previewHtml?: string; action: 'replace' | 'append'; structure?: StructuredExam; canvasBase?: string };
   imageKey?: string;
 };
 
@@ -150,6 +152,7 @@ export function AiPanel({
   docId,
   examTitle,
   examContent,
+  readCanvas,
   aiInstructions,
   onClose,
   onApply,
@@ -175,10 +178,11 @@ export function AiPanel({
   docId: string;
   examTitle?: string;
   examContent?: string;
+  readCanvas?: () => { content: string; structure?: StructuredExam };
   aiInstructions?: string;
   onClose: () => void;
   onApply: (html: string, structure?: StructuredExam) => void;
-  onAutoGenerateAnswerKey?: () => void;
+  onAutoGenerateAnswerKey?: (context: AnswerKeyChatContext) => void;
   onOpenRelease?: () => void;
   onInsertSingleUnit?: (html: string) => void;
   onOpenFigure: () => void;
@@ -552,6 +556,7 @@ export function AiPanel({
     }
     setInput('');
     setAttachmentError('');
+    setLoadError('');
     setBusy(true);
     const owner = identity;
     const controller = new AbortController();
@@ -578,9 +583,9 @@ export function AiPanel({
     };
 
     try {
-      const saved = await api(`/api/conversations/${session}/turns`, 'POST', { turnId: botId, prompt });
+      const canvas = readCanvas?.() ?? { content: examContent ?? '' };
+      await api(`/api/conversations/${session}/turns`, 'POST', { turnId: botId, prompt });
       started = true;
-      const history = saved.history ?? [];
 
       const ocrSnapshot = attachedOcr;
       const snippetSnapshot = selectedSnippet?.trim() ?? '';
@@ -590,18 +595,21 @@ export function AiPanel({
         ...(ocrSnapshot ? [`Nội dung đọc từ ${ocrSnapshot.count} ảnh đính kèm:\n${ocrSnapshot.content}`] : []),
         ...bankNotes.map((n) => `Câu/ngữ liệu từ kho (${n.label}):\n${n.content}`),
       ];
+      const turnContext = {
+        conversationId: session,
+        turnId: botId,
+        ...(selectedLibraryIds.length ? { libraryFileIds: selectedLibraryIds } : {}),
+        ...(contextNotes.length ? { contextNotes } : {}),
+        reasoning: REASONING[level],
+      };
 
       // Step 1 — Agent Router decides the right tool for this message.
       const planned = await planExam(
         {
+          ...turnContext,
           message: prompt,
-          conversationId: session,
-          turnId: botId,
-          plannerHistory: history,
-          exam: examContent ? { title: examTitle, content: examContent } : undefined,
-          ...(selectedLibraryIds.length ? { libraryFileIds: selectedLibraryIds } : {}),
-          ...(contextNotes.length ? { contextNotes } : {}),
-          reasoning: REASONING[level],
+          canvasEditing: Boolean(readCanvas),
+          exam: { title: examTitle, ...canvas },
         },
         controller.signal,
       );
@@ -650,10 +658,10 @@ export function AiPanel({
       setAttachedOcr(null);
       if (snippetSnapshot) onClearSelectedSnippet?.();
 
-      if (selectedTool === 'generate_image' && planned.decision === 'proceed') {
+      if (selectedTool === 'generate_image' && planned.decision === 'proceed' && planned.imagePrompt?.trim()) {
         patch((m) => ({ ...m, stage: 'figures', status: 'Đang tạo ảnh minh họa…' }));
         const image = await api('/api/images/generate', 'POST', {
-          prompt: snippetSnapshot ? `${prompt}\n\nNgữ cảnh câu hỏi: ${snippetSnapshot.slice(0, 2000)}` : prompt,
+          prompt: planned.imagePrompt,
           conversationId: session,
           turnId: botId,
         }, controller.signal) as { key: string; reply: string };
@@ -683,15 +691,11 @@ export function AiPanel({
 
         const replyResult = await streamChatReply(
           {
-            conversationId: session,
-            turnId: botId,
+            ...turnContext,
             mode: selectedTool,
             prompt,
             examTitle,
             currentExam: examContent ? { title: examTitle, content: examContent } : undefined,
-            ...(selectedLibraryIds.length ? { libraryFileIds: selectedLibraryIds } : {}),
-            ...(contextNotes.length ? { contextNotes } : {}),
-            reasoning: REASONING[level],
           },
           {
             onProgress: (p) =>
@@ -734,7 +738,7 @@ export function AiPanel({
           }));
           return;
         }
-        onAutoGenerateAnswerKey?.();
+        onAutoGenerateAnswerKey?.({ ...turnContext, prompt });
         patch((m) => ({
           ...m,
           text: 'Đã kích hoạt công cụ **Tạo Đáp án & Barem** sang tab riêng cho thầy cô. Đề thi học sinh được giữ nguyên sạch sẽ; thầy cô theo dõi và chỉnh thang điểm ngay ở tab **Đáp án & Barem** phía trên nhé.',
@@ -758,19 +762,30 @@ export function AiPanel({
         return;
       }
 
+      if (selectedTool === 'edit_canvas') {
+        patch(m => ({ ...m, stage: 'editing_canvas', status: 'Đang đọc canvas…' }));
+        const result = await editCanvas({
+          ...turnContext, prompt, templatePrompt: planned.templatePrompt,
+          currentExam: { title: examTitle, ...canvas },
+        }, {
+          onProgress: p => patch(m => ({ ...m, stage: p.stage, status: p.message })),
+        }, controller.signal);
+        serverCommitted = true;
+        controller.signal.throwIfAborted();
+        patch(m => ({ ...m, text: result.reply, streaming: false, stage: undefined, status: undefined, payload: result.payload, issues: result.issues }));
+        return;
+      }
+
       // Tool branch C2: Surgical Patch of specific question(s) without rewriting the whole exam
       if (selectedTool === 'patch_questions' && examContent?.trim()) {
         patch((m) => ({ ...m, stage: 'patching', status: 'Đang định vị câu hỏi cần sửa…', preview: [] }));
         const patched = await patchExamQuestions(
           {
-            conversationId: session,
-            turnId: botId,
-            prompt: planned.templatePrompt || prompt,
+            ...turnContext,
+            prompt,
+            templatePrompt: planned.templatePrompt,
             examTitle,
             currentExam: { title: examTitle, content: examContent },
-            ...(selectedLibraryIds.length ? { libraryFileIds: selectedLibraryIds } : {}),
-            ...(contextNotes.length ? { contextNotes } : {}),
-            reasoning: REASONING[level],
           },
           {
             onProgress: (p) =>
@@ -812,19 +827,15 @@ export function AiPanel({
       patch((m) => ({ ...m, stage: 'generating', status: 'Đang soạn nội dung đề…', preview: [] }));
       const result = await generateExam(
         {
-          messages: history,
-          conversationId: session,
-          turnId: botId,
+          ...turnContext,
           currentExam: examContent ? { title: examTitle, content: examContent } : undefined,
           examTitle,
           contextSource: examContent ? 'current_exam' : 'none',
           ...(planned.action ? { action: planned.action } : {}),
-          ...(selectedLibraryIds.length ? { libraryFileIds: selectedLibraryIds } : {}),
-          ...(contextNotes.length ? { contextNotes } : {}),
-          prompt: planned.templatePrompt || prompt,
+          prompt,
+          templatePrompt: planned.templatePrompt,
           planned: true,
           planSteps,
-          reasoning: REASONING[level],
         },
         {
           onProgress: (p) =>
@@ -847,10 +858,12 @@ export function AiPanel({
 
       // Advisory verification before offering to apply
       patch((m) => ({ ...m, stage: 'verify', status: 'Đang kiểm tra cấu trúc đề…' }));
-      let issues: string[] = [];
+      const issues: string[] = [...(result.warnings ?? [])];
       try {
         const check = await verifyExam(html, result.action);
-        issues = (check.issues ?? []).map((i) => i.message);
+        for (const issue of check.issues ?? []) {
+          if (!issues.includes(issue.message)) issues.push(issue.message);
+        }
       } catch {
         /* verification is advisory */
       }
@@ -859,17 +872,20 @@ export function AiPanel({
       const wantsAnswerKey = /(?:đáp\s*án|lời\s*giải|hướng\s*dẫn\s*chấm|barem|biểu\s*điểm)/iu.test(prompt);
       const docWasEmpty =
         !examContent?.trim() && !contentRef.current?.trim() && identityRef.current === owner && selectedRef.current === session;
-      if (docWasEmpty && html.trim()) {
+      const autoApplied = docWasEmpty && Boolean(html.trim()) && !result.requiresReview;
+      if (autoApplied) {
         if (result.action === 'replace') onReplace(html, structure);
         else onApply(html, structure);
         if (wantsAnswerKey) {
-          setTimeout(() => onAutoGenerateAnswerKey?.(), 150);
+          setTimeout(() => {
+            if (identityRef.current === owner && selectedRef.current === session) onAutoGenerateAnswerKey?.({ ...turnContext, prompt });
+          }, 150);
         }
       }
 
       patch((m) => ({
         ...m,
-        text: docWasEmpty
+        text: autoApplied
           ? wantsAnswerKey
             ? 'Đã soạn đề sạch vào tab **Đề thi** và đang tự động tạo **Đáp án & Barem** ở tab riêng cho thầy cô.'
             : 'Đã soạn xong và điền vào đề. Thầy cô xem và chỉnh tiếp nhé.'
@@ -879,7 +895,7 @@ export function AiPanel({
         status: undefined,
         preview: undefined,
         payload: { html, action: result.action, ...(structure ? { structure } : {}) },
-        applied: docWasEmpty,
+        applied: autoApplied,
         issues,
       }));
     } catch (err) {
@@ -1309,8 +1325,10 @@ export function AiPanel({
                   {!m.streaming &&
                     m.payload &&
                     (() => {
+                      const isCanvasDraft = Boolean(m.payload.canvasBase);
+                      const clearsCanvas = isCanvasDraft && !m.payload.html.trim();
                       const previewSourceHtml = m.payload.previewHtml || m.payload.html;
-                      const rawDraftUnits = extractDraftUnits(previewSourceHtml);
+                      const rawDraftUnits = isCanvasDraft ? [] : extractDraftUnits(previewSourceHtml);
                       const { units: draftUnits, diffOnly } = m.payload.previewHtml
                         ? { units: rawDraftUnits, diffOnly: true }
                         : filterChangedDraftUnits(rawDraftUnits, examContent);
@@ -1324,7 +1342,7 @@ export function AiPanel({
                         <div className="mt-2.5 rounded-lg border border-line bg-surface-2 p-2.5" data-ai-draft-card="">
                           <div className="mb-2 flex items-center justify-between gap-2">
                             <span className="text-[11px] font-semibold tracking-wide text-ink-3 uppercase">
-                              {diffOnly ? 'Xem trước phần thêm / sửa' : 'Xem trước nội dung AI vừa tạo'}
+                              {isCanvasDraft ? 'Xem trước canvas sau khi chỉnh' : diffOnly ? 'Xem trước phần thêm / sửa' : 'Xem trước nội dung AI vừa tạo'}
                               {draftUnits.length > 0 ? ` (${draftUnits.length} câu)` : ''}
                             </span>
                             <button
@@ -1366,6 +1384,8 @@ export function AiPanel({
                                   </li>
                                 ))}
                               </ul>
+                            ) : clearsCanvas ? (
+                              <p className="mb-2 text-[12px] text-ink-3">Canvas sẽ trống khi áp dụng.</p>
                             ) : renderedFullPreview ? (
                               <div
                                 className="mb-2.5 max-h-64 overflow-y-auto rounded-md border border-line bg-surface p-2.5 text-[12px] leading-relaxed text-ink [&_figure]:my-2 [&_figure_svg]:mx-auto [&_figure_svg]:max-h-36 [&_figure_svg]:w-auto [&_p]:mb-1"
@@ -1380,6 +1400,10 @@ export function AiPanel({
                               onClick={() => {
                                 if (m.applied || identityRef.current !== identity || selectedRef.current !== conversationId)
                                   return;
+                                if (m.payload!.canvasBase && examContentHash(readCanvas?.().content ?? contentRef.current ?? '') !== m.payload!.canvasBase) {
+                                  setLoadError('Canvas đã thay đổi kể từ lúc AI bắt đầu. Bấm Tạo lại để cập nhật bản nháp trước khi áp dụng.');
+                                  return;
+                                }
                                 if (m.payload!.action === 'replace')
                                   onReplace(
                                     m.payload!.html,
@@ -1406,6 +1430,8 @@ export function AiPanel({
                             >
                               {m.applied
                                 ? '✓ Đã áp dụng'
+                                : clearsCanvas ? 'Xóa nội dung đề'
+                                  : isCanvasDraft ? 'Áp dụng chỉnh sửa'
                                 : m.payload.action === 'replace'
                                   ? 'Thay vào đề'
                                   : 'Chèn vào đề'}

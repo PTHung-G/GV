@@ -24,9 +24,10 @@ export type TaskKind = 'generate' | 'ui_action' | 'direct_reply';
 
 /** Dynamic tool selected by the agent router for this turn. */
 export const AGENT_TOOLS = [
-  'chat', 'review_exam', 'patch_questions', 'generate_exam', 'generate_answer_key', 'open_release', 'generate_image',
+  'chat', 'review_exam', 'patch_questions', 'generate_exam', 'generate_answer_key', 'open_release', 'generate_image', 'edit_canvas',
 ] as const;
 export type AgentTool = (typeof AGENT_TOOLS)[number];
+export const MAX_CHAT_IMAGE_PROMPT = 4000;
 
 export type Clarification = {
   kind: 'confirm' | 'choice';
@@ -44,6 +45,7 @@ export type ChatExamPlan = {
   action?: ChatExamAction;
   /** Prompt handed to the generator when decision === 'proceed'. */
   templatePrompt: string;
+  imagePrompt?: string;
   /** Operations to run against the editor after generation. */
   operations: string[];
   /** Required when operations includes 'chat'. */
@@ -68,6 +70,7 @@ export type ChatExamResult = {
   reply: string;
   summary: string;
   warnings: string[];
+  requiresReview?: boolean;
 };
 
 export type ChatExamErrorBody = {
@@ -80,6 +83,14 @@ export type ChatExamErrorBody = {
 
 /** Reasoning effort the composer exposes (Nhanh / Trung bình / Kỹ). */
 export type ReasoningLevel = 'fast' | 'balanced' | 'deep';
+export type AnswerKeyChatContext = {
+  conversationId: string;
+  turnId: string;
+  prompt: string;
+  contextNotes?: string[];
+  libraryFileIds?: string[];
+  reasoning?: ReasoningLevel;
+};
 
 export type ChatExamRequest = {
   conversationId?: string;
@@ -91,6 +102,7 @@ export type ChatExamRequest = {
   intent?: string;
   action?: ChatExamAction;
   prompt?: string;
+  templatePrompt?: string;
   reasoning?: ReasoningLevel;
   planned?: boolean;
   /** Steps the assistant announced, echoed so the UI can tick them off. */
@@ -102,6 +114,7 @@ export type ChatExamRequest = {
 };
 
 export type ChatExamPlanRequest = {
+  canvasEditing?: boolean;
   conversationId?: string;
   turnId?: string;
   message: string;

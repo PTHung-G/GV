@@ -21,13 +21,12 @@ export function EmptyDocPromptCard({
   onApplyTemplate: (html: string) => void;
   onDismiss: () => void;
 }) {
-  const [prompt, setPrompt] = useState('');
   const [importingDocx, setImportingDocx] = useState(false);
   const [importError, setImportError] = useState('');
   const docxInputRef = useRef<HTMLInputElement>(null);
   return (
-    <div data-empty-doc-prompt="" className="no-print mx-auto w-full max-w-xl px-3 pt-4">
-      <div className="rounded-lg border border-line bg-surface p-4 shadow-[var(--shadow-sm)]">
+    <div className="no-print pointer-events-none absolute inset-x-0 top-0 z-10 mx-auto w-full max-w-lg px-3 pt-4 sm:pt-10">
+      <div data-empty-doc-prompt="" className="pointer-events-auto rounded-lg border border-line bg-surface p-4 shadow-[var(--shadow-sm)]">
         <h2 className="text-sm font-semibold text-ink">Bắt đầu đề mới</h2>
         <div className="mt-2.5 flex flex-wrap gap-2">
           {onOpenAi ? (

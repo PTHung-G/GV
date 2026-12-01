@@ -98,7 +98,7 @@ export async function POST(req: NextRequest) {
         );
       }
       await claimConversationGeneration(user.id, body.conversationId, body.turnId);
-      history = await ownedConversationHistory(user.id, body.conversationId);
+      history = await ownedConversationHistory(user.id, body.conversationId, body.turnId);
     }
   } catch (error) {
     return jsonError(error);
@@ -176,7 +176,7 @@ export async function POST(req: NextRequest) {
           content: systemContent,
         },
         ...(remembered ? [{ role: 'system' as const, content: remembered }] : []),
-        ...(history.at(-1)?.role === 'user' ? history.slice(0, -1) : history),
+        ...history,
         { role: 'user' as const, content: userParts.filter(Boolean).join('\n\n') },
       ];
 
