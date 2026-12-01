@@ -31,8 +31,9 @@ import { compileExamMarkdownToDraft } from '@/lib/exam-markdown';
 import { assertSufficientCredits, finishAiUsage, markAiUsageFailed, withAiUsageContext } from '@/lib/server/credits';
 import { runAgentHarness } from '@/lib/server/agent-harness';
 import { getAgentSkill, getVisualSkillPrompt } from '@/lib/server/agent-skills';
-import { buildLibraryContextNotes } from '@/lib/server/file-library';
+import { buildLibraryContextNotes, getUserLibraryFileDetail } from '@/lib/server/file-library';
 import { reviewGeneratedExam } from '@/lib/server/exam-generation-review';
+import { mentionsExamScoreSpecification } from '@/lib/server/exam-scoring';
 import { NumberedAppendFormatError, numberedAppendTarget, prepareNumberedAppend } from '@/lib/server/exam-question-intent';
 import { hasEditableCanvasContent } from '@/lib/canvas-content';
 import { examContentHash } from '@/lib/exam-revision';
@@ -88,7 +89,7 @@ CÔNG THỨC TOÁN:
 
 ĐỀ THI HỌC SINH PHẢI SẠCH 100%:
 - TUYỆT ĐỐI KHÔNG viết bảng đáp án, lời giải, hướng dẫn chấm hay barem vào đề thi (hệ thống có tab Đáp án & Barem riêng).
-- Chỉ ghi điểm từng phần ở tiêu đề PHẦN và điểm từng câu tự luận ở đầu câu. Tổng điểm toàn đề luôn là 10,0 điểm.`;
+- Ghi điểm từng phần ở tiêu đề PHẦN và điểm từng câu tự luận ở đầu câu. Nếu bản đặc tả ghi rõ điểm của câu, dùng đúng mức đó và đối chiếu tổng từng phần trước khi trả đề. Thang điểm mặc định là 10,0 nếu giáo viên hoặc bản đặc tả không yêu cầu mức khác.`;
 
 const SINGLE_QUESTION_SYSTEM = String.raw`[structured-exam-generation] Bạn soạn đúng một câu mới nối vào đề thi của giáo viên. Đề đang mở và lịch sử là ngữ cảnh để hiểu yêu cầu hiện tại. Giữ nguyên các câu đã có và không chép lại chúng.
 
@@ -180,6 +181,23 @@ export async function POST(req: NextRequest) {
       const libNotes = await buildLibraryContextNotes(user.id, body.libraryFileIds, body.templatePrompt || body.prompt || '', 8);
       const appendNumber = numberedAppendTarget(body.prompt ?? '', body.currentExam?.content ?? '');
       const action = appendNumber === undefined ? decideAction(body) : 'append';
+      const scoreRequest = body.prompt || body.messages?.at(-1)?.content || '';
+      const scoringNotes = Array.isArray(body.contextNotes)
+        ? body.contextNotes.filter((note): note is string => typeof note === 'string').slice(0, 12)
+        : [];
+      const scoringRequested = action === 'replace' &&
+        [scoreRequest, ...scoringNotes, ...libNotes].some(mentionsExamScoreSpecification);
+      const scoreFiles = scoringRequested && Array.isArray(body.libraryFileIds)
+        ? [...new Set(body.libraryFileIds)].filter(id => typeof id === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(id)).slice(0, 6)
+        : [];
+      // Read selected sources in document order. Relevance-ranked chunks can separate a score row from its section title.
+      const scoringSources = await Promise.all(scoreFiles.map(id => getUserLibraryFileDetail(user.id, id)));
+      const scoreReview = {
+        fullExam: action === 'replace',
+        requested: scoringRequested,
+        request: scoreRequest,
+        sources: [scoreRequest, ...(scoringRequested ? scoringNotes : []), ...scoringSources.flatMap(file => file ? [file.fullText] : [])],
+      };
       const requestContext = buildPrompt(body, libNotes, action, appendNumber);
       const messages = [
         { role: 'system' as const, content: appendNumber === undefined ? SYSTEM : SINGLE_QUESTION_SYSTEM },
@@ -271,6 +289,7 @@ export async function POST(req: NextRequest) {
 
           const reviewed = await reviewGeneratedExam({
             draft,
+            scoring: scoreReview,
             request: [
               [remembered, ...history.slice(-6).map(({ role, content }) => `${role === 'user' ? 'Giáo viên' : 'Trợ lý'}: ${content}`)].filter(Boolean).join('\n').slice(-6000),
               requestContext,

@@ -4,6 +4,27 @@ import { randomUUID } from 'node:crypto';
 import { signInWithDocuments } from './document-fixture';
 import { examContentHash } from '../lib/exam-revision';
 
+test('the generation endpoint checks points against the selected specification before returning the draft', async ({ page }) => {
+  test.skip(process.env.AI_FORCE_OFFLINE !== '1', 'Run with the deterministic local generator.');
+  await signInWithDocuments(page);
+  const source = await page.request.post('/api/libraries', { data: {
+    title: 'Bản đặc tả chấm điểm', content: 'Tổng điểm: 10\nPhần I. Câu hỏi\nCâu 1: 4 điểm\nCâu 2: 6 điểm',
+  } });
+  expect(source.ok(), await source.text()).toBe(true);
+  const { file } = await source.json();
+  const generated = await page.request.post('/api/chat-exam', { data: {
+    prompt: 'Soạn 2 câu theo ma trận đã chọn.', action: 'replace', reasoning: 'fast', libraryFileIds: [file.id],
+  } });
+  expect(generated.ok(), await generated.text()).toBe(true);
+  const text = await generated.text();
+  const resultFrame = text.match(/event: result\ndata: ([^\n]+)/u);
+  expect(resultFrame, text).not.toBeNull();
+  const result = JSON.parse(resultFrame![1]);
+  expect(result.exam.content).toContain('<b>Câu 1.</b> (4 điểm)');
+  expect(result.exam.content).toContain('<b>Câu 2.</b> (6 điểm)');
+  expect(result.requiresReview).toBe(false);
+});
+
 test('AI progress shows actual status separately from the proposed plan', async ({ page }) => {
   const prefix = process.env.NEXT_BASE_PATH ?? '';
   const login = await page.request.post(`${prefix}/api/auth/register`, { data: {
