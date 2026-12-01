@@ -27,6 +27,7 @@ function validKeyQuestion(value: unknown): boolean {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const item = value as Record<string, unknown>;
   if (
+    (item.reviewNotes !== undefined && (!Array.isArray(item.reviewNotes) || item.reviewNotes.length > 16 || item.reviewNotes.some(note => typeof note !== 'string' || note.length > 2400))) ||
     typeof item.label !== 'string' ||
     typeof item.answer !== 'string' ||
     (item.type !== undefined &&

@@ -17,7 +17,7 @@ test('wizard binds AI result to selected source and requires explicit total/revi
     await pending;
     await route.fulfill({ json: { codes: [{ questions: [{ label: 'Câu 1', answer: 'B', points: '1' }] }] } });
   });
-  await page.getByRole('button', { name: /AI|Tạo đáp án/ }).last().click();
+  await page.getByRole('button', { name: 'Tạo bằng AI', exact: true }).click();
   await started;
   await page.getByRole('button', { name: /Quay lại/ }).click();
   await page.getByPlaceholder('Kiểm tra giữa kỳ I môn Toán 9').fill('Đề B');

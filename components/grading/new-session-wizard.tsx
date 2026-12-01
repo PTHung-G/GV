@@ -47,9 +47,11 @@ import {
 } from '@/lib/roster';
 import { cn } from '@/lib/utils';
 
+import { AnswerKeyReview } from '@/components/editor/answer-key-review';
+
 type EditableStep = { key: string; text: string; points: string };
 
-type EditableQuestion =
+type EditableQuestion = { reviewNotes?: string[] } & (
   | {
       no: number;
       type: 'mc';
@@ -87,7 +89,7 @@ type EditableQuestion =
       answer?: string;
       sectionNo?: number;
       displayNo?: number;
-    };
+    });
 
 function parsePoints(value: string): number | null {
   const cleaned = value.replace(/\s/g, '').replace(',', '.');
@@ -115,6 +117,7 @@ function toEditable(questions: AnswerKeyQuestion[]): EditableQuestion[] {
     const answer = String(question.answer ?? '').trim();
     const points = (question.points ?? '').replace('.', ',');
     const meta = {
+      reviewNotes: question.reviewNotes,
       label: question.label,
       ...(question.sectionNo ? { sectionNo: question.sectionNo } : {}),
       ...(question.displayNo ? { displayNo: question.displayNo } : {}),
@@ -486,7 +489,7 @@ export function NewSessionWizard() {
       } else {
         setQuestions(toEditable(generated));
         setKeyWarning(
-          'Bản nháp AI dùng riêng cho đợt này, không sửa barem nguồn. Kiểm tra đủ câu và tự nhập điểm đề chưa quy định.',
+          'Barem này dùng riêng cho đợt chấm. Hãy kiểm tra các câu có dấu Cần duyệt trước khi xác nhận.',
         );
       }
     } catch (err) {
@@ -530,7 +533,7 @@ export function NewSessionWizard() {
     setQuestions((current) =>
       current.map((q, i) => {
         if (i !== index) return q;
-        const base = { no: q.no, points: q.points, label: q.label, sectionNo: q.sectionNo, displayNo: q.displayNo };
+        const base = { reviewNotes: q.reviewNotes, no: q.no, points: q.points, label: q.label, sectionNo: q.sectionNo, displayNo: q.displayNo };
         if (nextType === 'mc') return { ...base, type: 'mc', answer: 'A' };
         if (nextType === 'tf') {
           return {
@@ -1014,6 +1017,7 @@ export function NewSessionWizard() {
                 <div className="mt-4 space-y-2">
                   {questions.map((question, index) => (
                     <div key={`${question.no}-${index}`} className="rounded-lg border border-line bg-surface p-3">
+                      <AnswerKeyReview notes={question.reviewNotes} onReviewed={() => updateQuestion(index, { reviewNotes: undefined })} />
                       {/* IMPORTANT: Preserve exact DOM sibling order: points Input is last <input> in this header div */}
                       <div className="flex items-center gap-2">
                         <span className="text-[12px] text-ink-4">Câu</span>

@@ -362,6 +362,7 @@ export type AnswerKeyQuestion = {
   label: string;
   answer: string;
   points?: string;
+  reviewNotes?: string[];
   steps?: AnswerKeyStep[];
   statements?: TfStatements;
   scoringRule?: 'moet-2025' | 'equal';

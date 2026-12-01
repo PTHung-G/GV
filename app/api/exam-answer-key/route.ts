@@ -8,8 +8,10 @@
  * `codes` always has at least one entry so callers can read `codes[0]`.
  */
 import { NextRequest, NextResponse } from 'next/server';
-import { parseFragment, type DefaultTreeAdapterMap } from 'parse5';
-import { completeWithRetry, providerKind } from '@/lib/server/model';
+import { splitEmbeddedAnswerKey } from '@/lib/exam-answer-split';
+import { auditAnswerKey, indexAnswers, readScorePlan, slotKey, sourceLines } from '@/lib/server/answer-key-audit';
+import { solveAndCompareKey } from '@/lib/server/answer-key-solvers';
+import { providerKind } from '@/lib/server/model';
 import { assertSufficientCredits, withAiUsageContext } from '@/lib/server/credits';
 import { errorBody, newRequestId, type AnswerKeyChatContext } from '@/lib/server/chat-exam-types';
 import { ownedConversationHistory } from '@/lib/server/conversations';
@@ -61,33 +63,8 @@ function stripTags(html: string): string {
     .trim();
 }
 
-type AstNode = DefaultTreeAdapterMap['node'];
-
-function astNodeText(node: AstNode): string {
-  if (node.nodeName === '#text') return (node as DefaultTreeAdapterMap['textNode']).value;
-  if ('childNodes' in node && Array.isArray(node.childNodes)) {
-    return node.childNodes.map(astNodeText).join('');
-  }
-  return '';
-}
-
-/** Counts real top-level question blocks (`Câu N.` / `Bài N.`), ignoring inline mentions in instructions. */
-function countTopLevelQuestions(content: string): number {
-  const ast = parseFragment(content);
-  let count = 0;
-  for (const node of ast.childNodes) {
-    if (!('tagName' in node)) continue;
-    if (!/^(p|h[1-6]|div)$/.test(node.tagName)) continue;
-    const plain = astNodeText(node).replace(/\s+/g, ' ').trim();
-    if (/^(?:Câu|Bài)\s+\d+(?:\s*\([^)]*\))?\s*[.:)]/iu.test(plain)) {
-      count += 1;
-    }
-  }
-  return count;
-}
-
 function buildOfflineDraftKey(content: string): Question[] {
-  const blocks = content.match(/<(?:p|h[1-6]|div)\b[^>]*>[\s\S]*?<\/(?:p|h[1-6]|div)>/gi) ?? [];
+  const blocks = sourceLines(content);
   let sectionNo = 0;
   let currentType: 'mc' | 'tf' | 'short' | 'essay' | null = null;
   const out: Question[] = [];
@@ -95,7 +72,7 @@ function buildOfflineDraftKey(content: string): Question[] {
   for (let i = 0; i < blocks.length; i += 1) {
     const plain = stripTags(blocks[i]);
     if (!plain) continue;
-    if (/^(?:PHẦN|Phần|SECTION)\s+/u.test(plain)) {
+    if (/^(?:phần|section)\s+(?:[ivxlcdm]+|\d+|[a-z])(?=[\s.:)–-]|$)/iu.test(plain)) {
       sectionNo += 1;
       if (/đúng\s*\/?\s*sai|trắc nghiệm đúng sai/iu.test(plain)) currentType = 'tf';
       else if (/trả lời ngắn/iu.test(plain)) currentType = 'short';
@@ -103,7 +80,7 @@ function buildOfflineDraftKey(content: string): Question[] {
       else if (/trắc nghiệm/iu.test(plain)) currentType = 'mc';
       continue;
     }
-    const qMatch = /^(?:Câu|Bài)\s+(\d+)(?:\s*\((\d+(?:[.,]\d+)?)\s*điểm\))?\s*[.:)]/iu.exec(plain);
+    const qMatch = /^(?:Câu|Bài|Question)\s*(\d+)(?:\s*\((\d+(?:[.,]\d+)?)\s*(?:điểm|đ)\))?\s*(?:[.:)–-]|$)/iu.exec(plain);
     if (!qMatch) continue;
     const displayNo = Number(qMatch[1]);
     const pts = qMatch[2]?.replace('.', ',');
@@ -162,7 +139,8 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const compacted = compactHtmlForAi(content);
+  const cleanExam = splitEmbeddedAnswerKey(content).cleanExamHtml;
+  const compacted = compactHtmlForAi(cleanExam);
   if (compacted.length > 45000) {
     return NextResponse.json(errorBody(413, 'Đề vượt quá 45.000 ký tự. Chưa gửi phần nào cho AI; hãy rút gọn hoặc nhập barem thủ công.', 'exam_too_long', requestId), { status: 413 });
   }
@@ -174,8 +152,12 @@ export async function POST(req: NextRequest) {
       throw new HttpError(400, 'Ngữ cảnh lượt chat chưa hợp lệ.', 'invalid_turn');
     }
     const history = chat ? await ownedConversationHistory(user.id, chat.conversationId, chat.turnId) : [];
+    const plan = readScorePlan(cleanExam);
+    if (new Set(plan.questions.map(slotKey)).size !== plan.questions.length) {
+      throw new HttpError(422, 'Có nhiều câu cùng số trong một phần. Hãy kiểm tra nhãn câu trước khi tạo barem.', 'ambiguous_question');
+    }
     if (providerKind() === 'offline') {
-      const offlineQuestions = buildOfflineDraftKey(content);
+      const offlineQuestions = buildOfflineDraftKey(cleanExam);
       if (!offlineQuestions.length) {
         return NextResponse.json(errorBody(422, 'Không nhận diện được câu hỏi nào trong đề.', 'no_questions', requestId), { status: 422 });
       }
@@ -183,12 +165,12 @@ export async function POST(req: NextRequest) {
         version: ANSWER_KEY_VERSION,
         sourceContentHash: examContentHash(content),
         warnings: ['Chế độ offline: hệ thống tạo khung đáp án mẫu từ đề, thầy cô kiểm tra và chỉnh lại đáp án đúng trước khi chốt.'],
-        codes: [{ code: '', questions: offlineQuestions }],
+        codes: [{ code: '', questions: auditAnswerKey(plan, indexAnswers(offlineQuestions, plan), new Map()) }],
         model: 'offline-deterministic',
       });
     }
 
-    const expectedCount = countTopLevelQuestions(content);
+    const expectedCount = plan.questions.length;
     const notes = Array.isArray(chat?.contextNotes)
       ? chat.contextNotes.filter((note) => typeof note === 'string' && note.trim()).slice(0, 8).map((note) => note.slice(0, 4000))
       : [];
@@ -198,65 +180,21 @@ export async function POST(req: NextRequest) {
       ...(chat ? [`Yêu cầu của giáo viên trong lượt chat này: ${chat.prompt}`] : []),
       ...[...notes, ...libraryNotes].map((note) => `Ngữ liệu và ghi chú tham khảo:\n${note}`),
     ].join('\n\n');
-    const { result: questions, model } = await withAiUsageContext(
+    const { questions, model } = await withAiUsageContext(
       { userId: user.id, feature: 'answer-key', endpoint: '/api/exam-answer-key', meta: { expectedCount } },
-      () =>
-        completeWithRetry(
-      {
-        maxTokens: 6000,
-        reasoning: chat?.reasoning === 'balanced' || chat?.reasoning === 'deep' ? chat.reasoning : 'fast',
-        json: true,
-        messages: [
-          { role: 'system', content: `${SYSTEM}\n\n${getAgentSkill('answer_key_extractor')?.instructions ?? ''}${chat ? '\nÁp dụng các yêu cầu về cách giải và thang điểm đã chốt trong hội thoại cho đúng các câu của đề đang mở.' : ''}` },
-          ...history,
-          { role: 'user', content: userPrompt },
+      () => solveAndCompareKey({
+        plan, exam: compacted, reasoning: chat?.reasoning === 'fast' || chat?.reasoning === 'deep' ? chat.reasoning : 'balanced', signal: req.signal, parseQuestions,
+        primaryMessages: [
+          { role: 'system', content: SYSTEM + '\n' + (getAgentSkill('answer_key_extractor')?.instructions ?? '') + '\nƯu tiên điểm in sẵn và phân bổ phần điểm còn lại. Áp dụng yêu cầu của giáo viên trong hội thoại.' },
+          ...history, { role: 'user', content: userPrompt },
         ],
-      },
-      (text) => {
-        const parsed = parseQuestions(text);
-        if (!parsed.length) {
-          throw new Error('Mảng questions trống hoặc không đọc được JSON đáp án.');
-        }
-        const keys = parsed.map(
-          (q, idx) => `${q.sectionNo ?? 0}:${q.displayNo ?? (/(\d+)/.exec(q.label)?.[1] ?? idx + 1)}`,
-        );
-        if (new Set(keys).size !== keys.length) {
-          throw new Error('Đáp án bị trùng số câu trong cùng một phần.');
-        }
-        if (expectedCount > 0 && parsed.length < expectedCount) {
-          throw new Error(`Thiếu đáp án: đề có ${expectedCount} câu nhưng mới trả ${parsed.length} câu.`);
-        }
-        return parsed;
-      },
-      {
-        maxRetries: 2,
-        hint: `Phải trả đủ ${expectedCount || 'tất cả'} câu hỏi theo đúng sectionNo và displayNo, không trùng và không bỏ sót câu nào.`,
-      },
-    ),
+      }),
     );
-    // Ensure every question has explicit points so OMR & rubric builders can grade immediately.
-    const ensured = questions.map((q): Question => {
-      if (q.points && (parsePoints(q.points) ?? 0) > 0) {
-        if (q.type === 'essay' && (!q.steps?.length || q.steps.some((s) => !s.points))) {
-          return { ...q, steps: [{ text: q.steps?.[0]?.text || 'Trình bày đúng phương pháp và kết quả', points: q.points }] };
-        }
-        return q;
-      }
-      const fallbackPts = q.type === 'tf' ? '1,0' : q.type === 'essay' ? '1,5' : '0,5';
-      if (q.type === 'essay') {
-        return {
-          ...q,
-          points: fallbackPts,
-          steps: [{ text: q.steps?.[0]?.text || 'Trình bày đúng phương pháp và kết quả', points: fallbackPts }],
-        };
-      }
-      return { ...q, points: fallbackPts };
-    });
     return NextResponse.json({
       version: ANSWER_KEY_VERSION,
       sourceContentHash: examContentHash(content),
-      warnings: ['Bản nháp AI: đối chiếu đủ câu, đáp án và điểm trước khi xác nhận.'],
-      codes: [{ code: '', questions: ensured }],
+      warnings: ['Bản nháp AI. Các câu cần đối chiếu đáp án hoặc thang điểm được đánh dấu ngay trong barem.'],
+      codes: [{ code: '', questions }],
       model,
     });
   } catch (err) {
@@ -296,7 +234,7 @@ function parseQuestions(text: string): Question[] {
           };
           if (typeof q.label !== 'string') return null;
           const label = q.label.trim().replace(/[.:)]+$/, '').trim();
-          if (!/^(?:(?:Câu|Bài)\s*)?\d+$/i.test(label)) return null;
+          if (!/^(?:(?:Câu|Bài|Question)\s*)?\d+$/i.test(label)) return null;
           if (q.steps != null && !Array.isArray(q.steps)) return null;
           if (q.points != null && (parsePoints(q.points) ?? 0) <= 0) return null;
 

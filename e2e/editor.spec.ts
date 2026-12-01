@@ -231,7 +231,7 @@ test('a long paragraph is split at a word break and no text is lost', async ({ p
 
 test('the answer key opens in its own tab and leaves the exam clean', async ({ page }) => {
   await page.route('**/api/exam-answer-key', (route) => route.fulfill({ json: {
-    codes: [{ code: '', questions: [{ label: 'Câu 1', answer: 'B' }, {
+    codes: [{ code: '', questions: [{ label: 'Câu 1', answer: 'B', points: '1', reviewNotes: ['Lượt giải độc lập ghi C.'] }, {
       label: 'Câu 2', answer: '$x=2$', points: '2,0',
       steps: [{ text: 'Giải phương trình được $x=2$', points: '2,0' }],
     }] }],
@@ -258,6 +258,15 @@ test('the answer key opens in its own tab and leaves the exam clean', async ({ p
   await expect(key).toContainText('HƯỚNG DẪN CHẤM VÀ THANG ĐIỂM');
   await expect(key).toContainText('A. HƯỚNG DẪN CHUNG');
   await expect(key).toContainText('B. ĐÁP ÁN VÀ THANG ĐIỂM');
+  await page.reload();
+  await expect(key.locator('tr').filter({ hasText: 'Câu 1' })).toContainText('Lượt giải độc lập ghi C.');
+  await page.getByRole('button', { name: 'Chỉnh đáp án & thang điểm' }).click();
+  await page.getByRole('button', { name: 'Đã duyệt câu này' }).click();
+  await page.getByRole('button', { name: 'Lưu đáp án & barem' }).click();
+  await expect(key).not.toContainText('Lượt giải độc lập ghi C.');
+  await page.reload();
+  await expect(key).toContainText('HƯỚNG DẪN CHẤM');
+  await expect(key).not.toContainText('Lượt giải độc lập ghi C.');
 });
 
 test('the AI panel shows suggestions generated for this exam', async ({ page }) => {

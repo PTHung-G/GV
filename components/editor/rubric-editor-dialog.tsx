@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2, Plus, Sparkles, Trash2 } from 'lucide-react';
+import { AnswerKeyReview } from './answer-key-review';
 import { Dialog } from '@/components/ui/dialog';
 import { basePath } from '@/lib/api-url';
 import { escapeHtml, renderMathInHtml } from '@/lib/math';
@@ -109,6 +110,7 @@ function MathEditableField({
 }
 
 type EditableRow = {
+  reviewNotes?: string[];
   id: string;
   type: 'mc' | 'tf' | 'short' | 'essay';
   label: string;
@@ -336,6 +338,7 @@ function toEditable(questions: AnswerKeyQuestion[]): EditableRow[] {
     return {
       id: crypto.randomUUID(),
       type: inferredType,
+      reviewNotes: q.reviewNotes,
       label: q.label,
       sectionNo: q.sectionNo,
       displayNo: q.displayNo,
@@ -459,6 +462,7 @@ export function RubricEditorDialog({
         return;
       }
       const sectionMeta = {
+        ...(r.reviewNotes?.length ? { reviewNotes: r.reviewNotes } : {}),
         ...(r.sectionNo ? { sectionNo: r.sectionNo } : {}),
         ...(r.displayNo ? { displayNo: r.displayNo } : {}),
       };
@@ -596,6 +600,7 @@ export function RubricEditorDialog({
       <div className="mt-3 max-h-[52dvh] space-y-2 overflow-y-auto pr-1">
         {rows.map((row, idx) => (
           <div key={row.id} className="rounded-md border border-line bg-surface-2 p-2.5 text-[13px]">
+            <AnswerKeyReview notes={row.reviewNotes} onReviewed={() => updateRow(row.id, { reviewNotes: undefined })} />
             <div className="flex flex-wrap items-center gap-2">
               {row.sectionNo ? (
                 <span className="rounded-sm bg-surface-3 px-1.5 py-0.5 text-[11px] font-semibold text-ink-2">

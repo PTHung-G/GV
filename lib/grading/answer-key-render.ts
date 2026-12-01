@@ -35,6 +35,38 @@ export function renderAnswerKeyHtml(questions: AnswerKeyQuestion[], document: Do
     return td;
   };
 
+  const annotate = (cell: HTMLElement, q: AnswerKeyQuestion) => {
+    if (q.sectionNo) {
+      cell.dataset.keySection = String(q.sectionNo);
+      const part = document.createElement('small');
+      part.dataset.keyMeta = '';
+      part.textContent = `Phần ${q.sectionNo}`;
+      cell.appendChild(part);
+    }
+    if (isEssay(q) && q.answer) {
+      const final = document.createElement('p');
+      final.dataset.keyFinal = '';
+      final.textContent = q.answer;
+      cell.appendChild(final);
+    }
+    if (q.reviewNotes?.length) {
+      const review = document.createElement('div');
+      review.dataset.keyMeta = '';
+      review.style.color = '#92400e';
+      const title = document.createElement('b');
+      title.textContent = 'Cần duyệt';
+      review.appendChild(title);
+      for (const note of q.reviewNotes) {
+        const line = document.createElement('p');
+        line.dataset.keyNote = '';
+        line.textContent = note;
+        review.appendChild(line);
+      }
+      cell.appendChild(review);
+    }
+    return cell;
+  };
+
   const section = document.createElement('div');
   section.setAttribute('data-answer-key', '');
   section.setAttribute('data-answer-key-version', '1');
@@ -71,25 +103,37 @@ export function renderAnswerKeyHtml(questions: AnswerKeyQuestion[], document: Do
     table.style.width = '100%';
     const tbody = document.createElement('tbody');
 
-    const rowLabels = document.createElement('tr');
-    rowLabels.appendChild(boldCell('Câu', true));
-    const rowAnswers = document.createElement('tr');
-    rowAnswers.appendChild(boldCell('Đáp án', true));
+    if (choiceQuestions.some((q) => q.reviewNotes?.length)) {
+      table.setAttribute('data-key-choices', '');
+      const header = document.createElement('tr');
+      for (const col of ['Câu', 'Đáp án', 'Điểm']) header.appendChild(boldCell(col));
+      tbody.appendChild(header);
+      for (const q of choiceQuestions) {
+        const row = document.createElement('tr');
+        row.append(annotate(boldCell(q.label), q), boldCell(q.answer, true), textCell(q.points ?? '', true));
+        tbody.appendChild(row);
+      }
+    } else {
+      const rowLabels = document.createElement('tr');
+      rowLabels.appendChild(boldCell('Câu', true));
+      const rowAnswers = document.createElement('tr');
+      rowAnswers.appendChild(boldCell('Đáp án', true));
 
-    for (const q of choiceQuestions) {
-      const n = /(\d+)/.exec(q.label)?.[1] ?? q.label;
-      rowLabels.appendChild(boldCell(n, true));
-      rowAnswers.appendChild(boldCell(q.answer, true));
-    }
+      for (const q of choiceQuestions) {
+        const n = /(\d+)/.exec(q.label)?.[1] ?? q.label;
+        rowLabels.appendChild(annotate(boldCell(n, true), q));
+        rowAnswers.appendChild(boldCell(q.answer, true));
+      }
 
-    tbody.appendChild(rowLabels);
-    tbody.appendChild(rowAnswers);
-    const rowPoints = document.createElement('tr');
-    rowPoints.appendChild(boldCell('Điểm', true));
-    for (const q of choiceQuestions) {
-      rowPoints.appendChild(textCell(q.points ?? '', true));
+      tbody.appendChild(rowLabels);
+      tbody.appendChild(rowAnswers);
+      const rowPoints = document.createElement('tr');
+      rowPoints.appendChild(boldCell('Điểm', true));
+      for (const q of choiceQuestions) {
+        rowPoints.appendChild(textCell(q.points ?? '', true));
+      }
+      tbody.appendChild(rowPoints);
     }
-    tbody.appendChild(rowPoints);
     table.appendChild(tbody);
     section.appendChild(table);
   }
@@ -115,7 +159,7 @@ export function renderAnswerKeyHtml(questions: AnswerKeyQuestion[], document: Do
     for (const q of tfQuestions) {
       const tr = document.createElement('tr');
       const n = /(\d+)/.exec(q.label)?.[1] ?? q.label;
-      tr.appendChild(boldCell(`Câu ${n}`, true));
+      tr.appendChild(annotate(boldCell(`Câu ${n}`, true), q));
       const flags = q.statements
         ? [
             q.statements.a ? 'Đ' : 'S',
@@ -158,7 +202,7 @@ export function renderAnswerKeyHtml(questions: AnswerKeyQuestion[], document: Do
     for (const q of shortQuestions) {
       const tr = document.createElement('tr');
       const n = /(\d+)/.exec(q.label)?.[1] ?? q.label;
-      tr.appendChild(boldCell(`Câu ${n}`, true));
+      tr.appendChild(annotate(boldCell(`Câu ${n}`, true), q));
       tr.appendChild(boldCell(q.answer, true));
       tr.appendChild(textCell(q.points ?? '', true));
       tbody.appendChild(tr);
@@ -208,6 +252,7 @@ export function renderAnswerKeyHtml(questions: AnswerKeyQuestion[], document: Do
             p.appendChild(it);
           }
           cLabel.appendChild(p);
+          annotate(cLabel, q);
         }
         tr.appendChild(cLabel);
 

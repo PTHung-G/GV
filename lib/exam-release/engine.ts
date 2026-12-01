@@ -808,6 +808,10 @@ export function buildReleaseVariants(input: ReleaseInput): ReleaseBuild {
       unit = patch(unit, changes);
       replacements.push({ start: slot.start, end: slot.end, text: unit });
       mapping.push(map);
+      if (original.reviewNotes?.length && (recipe || map.optionOrder || printedNo !== q.no)) {
+        const sourceLabel = original.sectionNo ? `Phần ${original.sectionNo} · ${original.label}` : original.label;
+        next.reviewNotes = original.reviewNotes.map(note => `Đề gốc (${sourceLabel}): ${note}`);
+      }
       answerKey.push(next);
     }
     const nextRubric = normalizeRubric(rubricFromAnswerKey(answerKey));
