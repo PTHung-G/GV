@@ -35,7 +35,13 @@ type AuthState = {
   user: User | null;
   ready: boolean;
   login: (email: string, password: string) => Promise<void>;
-  register: (email: string, password: string, name: string) => Promise<void>;
+  register: (email: string, password: string, name: string, offerFirstExam?: boolean) => Promise<void>;
+  firstExamOfferOpen: boolean;
+  dismissFirstExamOffer: () => void;
+  firstExamDocId: string | null;
+  startFirstExam: (docId: string) => void;
+  firstExamSampleDocId: string | null;
+  consumeFirstExamSample: (docId: string) => void;
   logout: () => Promise<void>;
   refreshUser: () => Promise<void>;
   dialogOpen: boolean;
@@ -98,6 +104,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [dialogReason, setDialogReason] = useState('');
   const [dialogMode, setDialogMode] = useState<'login' | 'register'>('login');
   const [logoutError, setLogoutError] = useState('');
+  const [firstExamOfferFor, setFirstExamOfferFor] = useState<string | null>(null);
+  const [firstExam, setFirstExam] = useState<{ ownerId: string; docId: string; samplePending: boolean } | null>(null);
   const authVersion = useRef(0);
   const notify = () => { try { localStorage.setItem('sdt.auth.changed', crypto.randomUUID()); } catch { /* storage may be disabled */ } };
 
@@ -148,17 +156,30 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const next = await postAuth('/api/auth/login', { email, password });
     if (version !== authVersion.current) return;
     setUser(next);
+    setFirstExamOfferFor(null);
+    setFirstExam(null);
     notify();
     setDialogOpen(false);
   }, []);
 
-  const register = useCallback(async (email: string, password: string, name: string) => {
+  const register = useCallback(async (email: string, password: string, name: string, offerFirstExam = false) => {
     const version = ++authVersion.current;
     const next = await postAuth('/api/auth/register', { email, password, name });
     if (version !== authVersion.current) return;
     setUser(next);
+    setFirstExamOfferFor(offerFirstExam && next.role === 'teacher' ? next.id : null);
+    setFirstExam(null);
     notify();
     setDialogOpen(false);
+  }, []);
+
+  const dismissFirstExamOffer = useCallback(() => setFirstExamOfferFor(null), []);
+  const startFirstExam = useCallback((docId: string) => {
+    if (!user || user.id !== firstExamOfferFor) return;
+    setFirstExam({ ownerId: user.id, docId, samplePending: true });
+  }, [user, firstExamOfferFor]);
+  const consumeFirstExamSample = useCallback((docId: string) => {
+    setFirstExam((current) => current?.docId === docId && current.samplePending ? { ...current, samplePending: false } : current);
   }, []);
 
   const logout = useCallback(async () => {
@@ -166,7 +187,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       const response = await fetch(basePath('/api/auth/logout'), { method: 'POST' });
       if (!response.ok) throw new Error('Chưa đăng xuất được. Vui lòng thử lại.');
-      if (version === authVersion.current) setUser(null);
+      if (version === authVersion.current) {
+        setUser(null);
+        setFirstExamOfferFor(null);
+        setFirstExam(null);
+      }
       setLogoutError('');
       notify();
     } catch {
@@ -188,12 +213,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const activeFirstExam = firstExam?.ownerId === user?.id ? firstExam : null;
+  const firstExamOfferOpen = Boolean(user && user.id === firstExamOfferFor);
   const value = useMemo<AuthState>(
     () => ({
       user,
       ready,
       login,
       register,
+      firstExamOfferOpen,
+      dismissFirstExamOffer,
+      firstExamDocId: activeFirstExam?.docId ?? null,
+      startFirstExam,
+      firstExamSampleDocId: activeFirstExam?.samplePending ? activeFirstExam.docId : null,
+      consumeFirstExamSample,
       logout,
       refreshUser,
       dialogOpen,
@@ -208,7 +241,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       logoutError,
       clearLogoutError: () => setLogoutError(''),
     }),
-    [user, ready, login, register, logout, refreshUser, dialogOpen, dialogReason, dialogMode, logoutError],
+    [user, ready, login, register, firstExamOfferOpen, dismissFirstExamOffer, activeFirstExam, startFirstExam, consumeFirstExamSample, logout, refreshUser, dialogOpen, dialogReason, dialogMode, logoutError],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

@@ -62,12 +62,14 @@ export function AuthDialog() {
     }
     setPending(true);
     try {
+      const redirectToHub = !pathname || pathname === '/' || pathname === '/about' || pathname === '/terms' || pathname === '/privacy';
       if (registering) {
-        await register(email.trim(), password, name.trim());
+        // Keep registration inside a tool on its existing route (e.g. resume copying a community exam).
+        await register(email.trim(), password, name.trim(), redirectToHub || pathname === '/hub');
       } else {
         await login(email.trim(), password);
       }
-      if (!pathname || pathname === '/' || pathname === '/about' || pathname === '/terms' || pathname === '/privacy') {
+      if (redirectToHub) {
         router.push('/hub');
       } else if (!pathname.startsWith('/exams/')) {
         router.refresh();

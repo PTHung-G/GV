@@ -29,6 +29,8 @@ import {
   SplitSquareHorizontal,
 } from 'lucide-react';
 import { useDoc, useDocs } from '@/lib/docs-store';
+import { trackFirstExam } from '@/lib/first-exam-events';
+import { hasEditableCanvasContent } from '@/lib/canvas-content';
 import { useAuth } from '@/lib/auth-context';
 import { sanitize } from '@/lib/editor-model';
 import { splitEmbeddedAnswerKey } from '@/lib/exam-answer-split';
@@ -98,11 +100,13 @@ type SaveState = 'idle' | 'saving' | 'saved';
 const A4_WIDTH = 793.7; // 210mm at 96dpi
 const A4_HEIGHT = 1122.5; // 297mm at 96dpi
 const A4_PAGE_GAP = 24; // visual desk gap separating physical A4 sheets on screen
+const FIRST_EXAM_SAMPLE_PROMPT = 'Soạn đề kiểm tra 15 phút môn Toán lớp 9 về phương trình bậc hai, gồm 5 câu trắc nghiệm và 1 câu tự luận. Đề có thang điểm 10.';
 
 export function EditorWorkspace({ docId }: { docId: string }) {
   const { doc, ready, update } = useDoc(docId);
   const { docs, create, saveStatus } = useDocs();
-  const { user } = useAuth();
+  const { user, firstExamSampleDocId, consumeFirstExamSample } = useAuth();
+  const firstExamSample = firstExamSampleDocId === docId ? FIRST_EXAM_SAMPLE_PROMPT : undefined;
   const router = useRouter();
   const pageRef = useRef<HTMLDivElement>(null);
   const sheetRef = useRef<HTMLDivElement>(null);
@@ -292,6 +296,10 @@ export function EditorWorkspace({ docId }: { docId: string }) {
   const hasAnswerKey = keyDocs.length > 0;
   const sourceExam = docs.find((item) => item.id === parentId);
   const activeKey = doc?.kind === 'answer-key' ? doc : keyDocs[0];
+  const trackExamJourney = ready && Boolean(doc) && doc?.kind !== 'answer-key';
+  useEffect(() => {
+    if (trackExamJourney) trackFirstExam(user, 'editor_opened');
+  }, [trackExamJourney, user]);
   const isAnswerKeyDoc = doc?.kind === 'answer-key';
   const cleanSourceExamContent = useMemo(
     () => (sourceExam ? splitEmbeddedAnswerKey(sourceExam.content).cleanExamHtml : ''),
@@ -654,6 +662,7 @@ export function EditorWorkspace({ docId }: { docId: string }) {
     incoming: string,
     incomingStructure: StructuredExam | undefined,
     replace: boolean,
+    isDraft = false,
   ) => {
     const el = pageRef.current;
     if (!el || !doc || seededFor.current !== identity) return;
@@ -694,6 +703,10 @@ export function EditorWorkspace({ docId }: { docId: string }) {
       structure: artifactRef.current,
       title: title.trim() || doc.title,
     });
+    if (isDraft && !isAnswerKeyDoc && hasEditableCanvasContent(clean)) {
+      trackFirstExam(user, 'draft_ready');
+      trackFirstExam(user, 'draft_applied');
+    }
   };
 
   const replaceMath = useCallback(
@@ -1083,6 +1096,12 @@ export function EditorWorkspace({ docId }: { docId: string }) {
     setEmptyPromptDismissed(true);
     triggerPromptViaPanel(initial);
   }, [ready, doc, triggerPromptViaPanel]);
+
+  useEffect(() => {
+    if (!ready || !doc || !firstExamSample) return;
+    setAiOpen(true);
+    consumeFirstExamSample(doc.id);
+  }, [ready, doc, firstExamSample, consumeFirstExamSample]);
 
   if (!ready) {
     return (
@@ -1599,6 +1618,7 @@ export function EditorWorkspace({ docId }: { docId: string }) {
           {releaseVisited ? (
             <ReleaseDialog
               snapshot={exportSnapshot}
+              onExamDownloaded={() => trackFirstExam(user, 'exam_downloaded')}
               hidden={quickPrint}
               onSaveAnswerKey={saveStructuredKey}
               onClose={closeExport}
@@ -1608,6 +1628,7 @@ export function EditorWorkspace({ docId }: { docId: string }) {
           {quickPrint ? (
             <ExportDialog
               snapshot={exportSnapshot}
+              onExamDownloaded={() => trackFirstExam(user, 'exam_downloaded')}
               onSaveAnswerKey={saveStructuredKey}
               onSwitchToShuffle={() => {
                 setReleaseVisited(true);
@@ -1977,7 +1998,9 @@ export function EditorWorkspace({ docId }: { docId: string }) {
                       onClick={() => {
                         const liveHtml = pageRef.current ? sanitize(unmath(pageRef.current)) : html;
                         triggerQuickBankSync(liveHtml);
-                        void downloadDocx({ title: title.trim() || doc.title, html: liveHtml });
+                        void downloadDocx({ title: title.trim() || doc.title, html: liveHtml }).then(() => {
+                           if (!isAnswerKeyDoc) trackFirstExam(user, 'exam_downloaded');
+                         });
                         close();
                       }}
                       className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-ink-2 hover:bg-surface-3 hover:text-ink"
@@ -2581,12 +2604,13 @@ export function EditorWorkspace({ docId }: { docId: string }) {
           />
           <AiPanel
             docId={doc.id}
+            trackExamJourney={trackExamJourney}
             examTitle={title}
             examContent={html}
             readCanvas={() => ({ content: capture(), structure: artifactRef.current })}
             aiInstructions={docSettings.aiInstructions}
             onClose={() => setAiOpen(false)}
-            onApply={(insert, incomingStructure) => applyGenerated(insert, incomingStructure, false)}
+            onApply={(insert, incomingStructure, isDraft) => applyGenerated(insert, incomingStructure, false, isDraft)}
             onAutoGenerateAnswerKey={(chatContext) => void generateAnswerKey(chatContext)}
             onOpenRelease={() => openExport("release")}
             onInsertSingleUnit={(unitHtml) => insertSnippet(unitHtml)}
@@ -2601,11 +2625,12 @@ export function EditorWorkspace({ docId }: { docId: string }) {
             onChangeSelectedLibraryIds={setSelectedLibraryIds}
             libraryRefreshTick={libraryRefreshTick}
             onLibraryFilesChanged={() => setLibraryRefreshTick((t) => t + 1)}
-            onReplace={(next, incomingStructure) => applyGenerated(next, incomingStructure, true)}
+            onReplace={(next, incomingStructure, isDraft) => applyGenerated(next, incomingStructure, true, isDraft)}
             selectedSnippet={selectedSnippet}
             onClearSelectedSnippet={() => setSelectedSnippet(null)}
             pendingPrompt={pendingPrompt}
             onConsumedPendingPrompt={() => setPendingPrompt(null)}
+            initialSamplePrompt={firstExamSample}
             ocrTrigger={ocrTrigger}
             composerFocusRequest={composerFocusRequest}
           />
@@ -2817,7 +2842,9 @@ export function EditorWorkspace({ docId }: { docId: string }) {
         onOpenExport={openExport}
         onExportDocx={() => {
           const liveHtml = pageRef.current ? sanitize(unmath(pageRef.current)) : html;
-          void downloadDocx({ title: title.trim() || doc.title, html: liveHtml });
+          void downloadDocx({ title: title.trim() || doc.title, html: liveHtml }).then(() => {
+            if (!isAnswerKeyDoc && hasEditableCanvasContent(liveHtml)) trackFirstExam(user, 'exam_downloaded');
+          });
         }}
         onImportDocx={() => docxMenuInputRef.current?.click()}
         onToggleFocusCanvas={() => {

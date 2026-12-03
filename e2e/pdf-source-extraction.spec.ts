@@ -103,10 +103,26 @@ test('a selected PDF yields only the requested preview when the planner picks ed
   await expect(draft).toContainText('Giá trị của 2 + 3 là bao nhiêu?');
   await expect(draft).not.toContainText(/Chỉ có trong phần lý thuyết|Ví dụ ở ngoài phạm vi|Câu của bài khác/);
   await expect(page.locator('#doc-surface')).not.toContainText('Tập hợp N');
+  const milestones = () => query<{ stage: string }>(
+    'select stage from first_exam_events where user_id = $1 order by stage', [user.id],
+  ).then(rows => rows.map(row => row.stage));
+  await expect.poll(milestones).toEqual(['draft_ready', 'editor_opened', 'request_submitted']);
   await page.reload();
   await expect(draft).toContainText('Tập hợp N');
   await draft.getByRole('button', { name: 'Đưa vào đề', exact: true }).click();
   await expect(page.locator('#doc-surface')).toContainText('Tập hợp N');
+  await expect.poll(milestones).toEqual(['draft_applied', 'draft_ready', 'editor_opened', 'request_submitted']);
+  await page.getByRole('button', { name: 'Tải đề', exact: true }).click();
+  const exportDialog = page.getByRole('dialog').filter({ has: page.getByRole('button', { name: 'Tải PDF', exact: true }) });
+  const pdf = exportDialog.getByRole('button', { name: 'Tải PDF', exact: true });
+  await page.route('**/api/editor/export-pdf', route => route.fulfill({ status: 500, json: { error: 'PDF fixture failure' } }), { times: 1 });
+  await pdf.click();
+  await expect(exportDialog).toContainText('PDF fixture failure');
+  expect(await milestones()).not.toContain('exam_downloaded');
+  const downloaded = page.waitForEvent('download');
+  await exportDialog.getByRole('button', { name: /Tải Word/ }).click();
+  await downloaded;
+  await expect.poll(milestones).toEqual(['draft_applied', 'draft_ready', 'editor_opened', 'exam_downloaded', 'request_submitted']);
   expect(canvasCalls).toBe(0);
   await expectNoDebit(user.id, user.credits);
 });

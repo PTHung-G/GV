@@ -43,10 +43,10 @@ export function WelcomeCreditsButton({ onClaimed }: { onClaimed?: () => void }) 
 }
 
 export function WelcomeBonusDialog() {
-  const { user } = useAuth();
+  const { user, firstExamOfferOpen } = useAuth();
   const pathname = usePathname();
   const [dismissedFor, setDismissedFor] = useState<string | null>(null);
-  if (!user?.welcomeCreditsAvailable || pathname !== '/hub' || dismissedFor === user.id) return null;
+  if (!user?.welcomeCreditsAvailable || pathname !== '/hub' || dismissedFor === user.id || firstExamOfferOpen) return null;
 
   return (
     <aside aria-label="Quà chào mừng" className="no-print fixed inset-x-3 bottom-3 z-40 flex items-start gap-3 rounded-lg border border-line bg-surface p-3 text-sm shadow-[var(--shadow-md)] sm:right-4 sm:left-auto sm:max-w-sm">

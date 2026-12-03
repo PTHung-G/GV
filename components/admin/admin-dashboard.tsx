@@ -27,12 +27,13 @@ import {
 import { SiteHeader } from '@/components/site-header';
 import { AiPipelinePanel } from '@/components/admin/ai-pipeline-panel';
 import { AdminAlertsPanel } from '@/components/admin/admin-alerts-panel';
+import { FirstExamReportPanel } from '@/components/admin/first-exam-report-panel';
 import { basePath } from '@/lib/api-url';
 import { PLAN_DAILY_QUOTAS } from '@/lib/plan-quotas';
 import { useAuth } from '@/lib/auth-context';
 import { cn } from '@/lib/utils';
 
-type AdminTab = 'overview' | 'pipeline' | 'users' | 'events' | 'audit' | 'feedback';
+type AdminTab = 'overview' | 'first-exam' | 'pipeline' | 'users' | 'events' | 'audit' | 'feedback';
 type ChartMetric = 'calls' | 'credits' | 'tokens' | 'costUsd' | 'newUsers';
 
 type AdminOverview = {
@@ -356,6 +357,7 @@ export function AdminDashboard() {
   const [banner, setBanner] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [alertSummary, setAlertSummary] = useState<LiveAlertSummary | null>(null);
   const [alertRefreshKey, setAlertRefreshKey] = useState(0);
+  const [firstExamRefreshKey, setFirstExamRefreshKey] = useState(0);
   const [quickProbing, setQuickProbing] = useState(false);
   const [desktopAlertsOn, setDesktopAlertsOn] = useState(false);
   const notifiedIncidentIds = useRef<Set<string>>(new Set());
@@ -388,13 +390,14 @@ export function AdminDashboard() {
 
   const isAdmin = Boolean(user && user.role === 'admin');
 
-  // Deep-link support (?tab=pipeline|users|events|audit|overview) + desktop alert preference
+  // Deep-link support and desktop alert preference
   useEffect(() => {
     try {
       const sp = new URLSearchParams(window.location.search);
       const t = sp.get('tab');
       if (
         t === 'overview' ||
+        t === 'first-exam' ||
         t === 'pipeline' ||
         t === 'users' ||
         t === 'events' ||
@@ -655,7 +658,7 @@ export function AdminDashboard() {
   }, [auditQ, auditAction]);
 
   const refreshActive = useCallback(async () => {
-    if (!isAdmin) return;
+    if (!isAdmin || tab === 'first-exam') return;
     setLoading(true);
     try {
       if (tab === 'overview') await loadOverview();
@@ -864,7 +867,8 @@ export function AdminDashboard() {
                 <button
                   type="button"
                   onClick={() => {
-                    void refreshActive();
+                    if (tab === 'first-exam') setFirstExamRefreshKey((key) => key + 1);
+                    else void refreshActive();
                     void loadAlertSummary();
                     setAlertRefreshKey((k) => k + 1);
                   }}
@@ -970,6 +974,7 @@ export function AdminDashboard() {
               {(
                 [
                   { id: 'overview', label: 'Tổng quan & Tracking', icon: BarChart3 },
+                  { id: 'first-exam', label: 'Đề thi đầu tiên', icon: FileText },
                   { id: 'pipeline', label: 'Model & Fallback', icon: GitBranch },
                   {
                     id: 'users',
@@ -1015,6 +1020,8 @@ export function AdminDashboard() {
                 );
               })}
             </div>
+
+            {tab === 'first-exam' ? <FirstExamReportPanel refreshKey={firstExamRefreshKey} /> : null}
 
             {/* TAB 1: OVERVIEW & TRACKING */}
             {tab === 'overview' && overview ? (

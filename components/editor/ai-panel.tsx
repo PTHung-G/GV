@@ -32,6 +32,7 @@ import { formatAssistantMessageHtml } from '@/lib/chat-markdown';
 import { sanitizeExamHtml } from '@/lib/html-sanitize';
 import { reconcileStructure, type StructuredExam } from '@/lib/structured-exam';
 import { editCanvas, generateExam, patchExamQuestions, planExam, streamChatReply, verifyExam } from '@/lib/chat-exam-client';
+import { trackFirstExam } from '@/lib/first-exam-events';
 import { hasEditableCanvasContent } from '@/lib/canvas-content';
 import { examContentHash } from '@/lib/exam-revision';
 import type { AgentTool, AnswerKeyChatContext } from '@/lib/server/chat-exam-types';
@@ -156,6 +157,7 @@ const REASONING = { Nhanh: 'fast', 'Trung bình': 'balanced', Kỹ: 'deep' } as 
 
 export function AiPanel({
   docId,
+  trackExamJourney = false,
   examTitle,
   examContent,
   readCanvas,
@@ -178,21 +180,23 @@ export function AiPanel({
   onClearSelectedSnippet,
   pendingPrompt,
   onConsumedPendingPrompt,
+  initialSamplePrompt,
   ocrTrigger = 0,
   composerFocusRequest = 0,
 }: {
   docId: string;
+  trackExamJourney?: boolean;
   examTitle?: string;
   examContent?: string;
   readCanvas?: () => { content: string; structure?: StructuredExam };
   aiInstructions?: string;
   onClose: () => void;
-  onApply: (html: string, structure?: StructuredExam) => void;
+  onApply: (html: string, structure?: StructuredExam, isDraft?: boolean) => void;
   onAutoGenerateAnswerKey?: (context: AnswerKeyChatContext) => void;
   onOpenRelease?: () => void;
   onInsertSingleUnit?: (html: string) => void;
   onOpenFigure: () => void;
-  onReplace: (html: string, structure?: StructuredExam) => void;
+  onReplace: (html: string, structure?: StructuredExam, isDraft?: boolean) => void;
   onOpenBank?: () => void;
   bankNotes?: Array<{ id: string; label: string; content: string }>;
   onRemoveBankNote?: (id: string) => void;
@@ -204,6 +208,7 @@ export function AiPanel({
   onClearSelectedSnippet?: () => void;
   pendingPrompt?: { id: string; text: string } | null;
   onConsumedPendingPrompt?: () => void;
+  initialSamplePrompt?: string;
   ocrTrigger?: number;
   composerFocusRequest?: number;
 }) {
@@ -239,7 +244,7 @@ export function AiPanel({
   const loadSequence = useRef(0);
   const activeRef = useRef<{ id: string; conversation: string } | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
-  const [input, setInput] = useState('');
+  const [input, setInput] = useState(initialSamplePrompt ?? '');
   const [level, setLevel] = useState<(typeof LEVELS)[number]>('Trung bình');
   const [busy, setBusy] = useState(false);
   const [ocrBusy, setOcrBusy] = useState(false);
@@ -368,7 +373,8 @@ export function AiPanel({
     activeRef.current = null;
     selectedRef.current = '';
     setMessages([]);
-    setInput('');
+    // Onboarding seeds the editable composer only; it does not enter the send path.
+    setInput(initialSamplePrompt ?? '');
     setConversationId('');
     setBusy(false);
     if (user) void loadConversation();
@@ -568,6 +574,7 @@ export function AiPanel({
       const hasEditableContent = hasEditableCanvasContent(canvas.content);
       await api(`/api/conversations/${session}/turns`, 'POST', { turnId: botId, prompt });
       started = true;
+      if (trackExamJourney) trackFirstExam(user, 'request_submitted');
 
       const ocrSnapshot = attachedOcr;
       const snippetSnapshot = selectedSnippet?.trim() ?? '';
@@ -875,8 +882,8 @@ export function AiPanel({
         !examContent?.trim() && !contentRef.current?.trim() && identityRef.current === owner && selectedRef.current === session;
       const autoApplied = docWasEmpty && Boolean(html.trim()) && !result.requiresReview;
       if (autoApplied) {
-        if (result.action === 'replace') onReplace(html, structure);
-        else onApply(html, structure);
+        if (result.action === 'replace') onReplace(html, structure, true);
+        else onApply(html, structure, true);
         if (wantsAnswerKey) {
           setTimeout(() => {
             if (identityRef.current === owner && selectedRef.current === session) onAutoGenerateAnswerKey?.({ ...turnContext, prompt });
@@ -907,6 +914,8 @@ export function AiPanel({
           : 'Đã có lỗi khi kết nối trợ lý. Hãy thử lại.';
       patch((m) => ({ ...m, text: message, streaming: false, stage: undefined, preview: undefined, failed: true }));
     } finally {
+      if (trackExamJourney && !controller.signal.aborted && !finalMessage?.failed &&
+          hasEditableCanvasContent(finalMessage?.payload?.html ?? '')) trackFirstExam(user, 'draft_ready');
       try {
         if (started && finalMessage && serverCommitted && !controller.signal.aborted) {
           if (finalMessage.applied) await api(`/api/conversations/${session}/turns/${botId}`, 'PATCH', { applied: true });
@@ -1412,11 +1421,13 @@ export function AiPanel({
                                   onReplace(
                                     m.payload!.html,
                                     reconcileStructure(m.payload!.html, m.payload!.structure) ?? undefined,
+                                    true,
                                   );
                                 else
                                   onApply(
                                     m.payload!.html,
                                     reconcileStructure(m.payload!.html, m.payload!.structure) ?? undefined,
+                                    true,
                                   );
                                 setMessages((current) =>
                                   current.map((item) => (item.id === m.id ? { ...item, applied: true } : item)),

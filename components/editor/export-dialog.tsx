@@ -17,11 +17,13 @@ type Artifact = 'exam' | 'key' | 'sheet';
 
 export function ExportDialog({
   snapshot,
+  onExamDownloaded,
   onClose,
   onSwitchToShuffle,
   onSaveAnswerKey,
 }: {
   snapshot: ExportSnapshot;
+  onExamDownloaded?: () => void;
   onClose: () => void;
   onSwitchToShuffle?: () => void;
   onSaveAnswerKey?: (questions: AnswerKeyQuestion[]) => void;
@@ -421,6 +423,7 @@ export function ExportDialog({
                   setDocxBusy(true);
                   setError('');
                   void downloadDocx({ title: targetTitle, html: targetHtml })
+                     .then(() => { if (artifact === 'exam') onExamDownloaded?.(); })
                     .catch(() => setError('Không tạo được tệp Word (.docx). Vui lòng thử lại.'))
                     .finally(() => setDocxBusy(false));
                 }}
@@ -445,6 +448,7 @@ export function ExportDialog({
                 setPdfBusy(true);
                 setError('');
                 void downloadPdf({ title: `${snapshot.title}${suffix}`, html })
+                     .then(() => { if (artifact === 'exam') onExamDownloaded?.(); })
                   .catch((err) =>
                     setError(err instanceof Error ? err.message : 'Không tạo được tệp PDF. Vui lòng thử lại.'),
                   )

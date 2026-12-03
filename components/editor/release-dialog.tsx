@@ -64,12 +64,14 @@ function answerVariantHtml(code: string, content: string) {
 
 export function ReleaseDialog({
   snapshot,
+  onExamDownloaded,
   hidden = false,
   onClose,
   onQuickPrint,
   onSaveAnswerKey,
 }: {
   snapshot: ExportSnapshot;
+  onExamDownloaded?: () => void;
   hidden?: boolean;
   onClose: () => void;
   onQuickPrint: () => void;
@@ -502,6 +504,7 @@ export function ReleaseDialog({
         ? studentVariantHtml(code, examHtml)
         : answerVariantHtml(code, renderAnswerKeyHtml(answerKey, document))).join(PAGE_BREAK);
       await downloadPdf({ title, html: exportPrintHtml(title, content) });
+      if (kind === 'exam') onExamDownloaded?.();
     } catch (error) {
       setError(error instanceof Error ? error.message : 'Không tạo được tệp PDF.');
     } finally {
@@ -516,6 +519,7 @@ export function ReleaseDialog({
     try {
       const content = preview.variants.map(v => studentVariantHtml(v.code, v.examHtml)).join(PAGE_BREAK);
       await downloadDocx({ title: snapshot.title, filename: safeDocxFilename(`${snapshot.title} - Bo ma de`), html: content });
+      onExamDownloaded?.();
     } catch {
       setError('Không tạo được tệp Word của bộ mã.');
     } finally {
@@ -1153,7 +1157,8 @@ export function ReleaseDialog({
                                 filename: safeDocxFilename(
                                   `${snapshot.title} - ${isKey ? 'Dap an ' : ''}Ma de ${variant.code}`,
                                 ),
-                              }).catch(() => setError('Không tạo được tệp Word (.docx).'));
+                              }).then(() => { if (!isKey) onExamDownloaded?.(); })
+                                 .catch(() => setError('Không tạo được tệp Word (.docx).'));
                             }}
                             className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-sm border border-line-strong bg-surface px-2 text-[11.5px] font-medium text-ink hover:bg-surface-2"
                           >
@@ -1322,7 +1327,8 @@ export function ReleaseDialog({
                     void downloadDocx({
                       title: `${published.title}${artifact === 'key' ? ' — Đáp án' : ''}`,
                       html: bodyHtml,
-                    }).catch(() => setError('Không tạo được tệp Word (.docx).'));
+                    }).then(() => { if (artifact === 'exam') onExamDownloaded?.(); })
+                       .catch(() => setError('Không tạo được tệp Word (.docx).'));
                   }}
                   className="inline-flex h-9 items-center gap-1.5 rounded-md border border-line-strong bg-surface px-3.5 text-[13px] font-medium text-ink hover:bg-surface-3 disabled:opacity-40"
                 >
@@ -1340,6 +1346,7 @@ export function ReleaseDialog({
                   setPdfBusy(true);
                   setError('');
                   void downloadPdf({ title: `${published.title}${suffix}`, html: printHtml })
+                     .then(() => { if (artifact === 'exam') onExamDownloaded?.(); })
                     .catch((err) =>
                       setError(err instanceof Error ? err.message : 'Không tạo được tệp PDF.'),
                     )

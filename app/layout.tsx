@@ -5,6 +5,7 @@ import { DocsProvider } from '@/lib/docs-store';
 import { ThemeProvider } from '@/lib/theme-context';
 import { AuthDialog } from '@/components/auth-dialog';
 import { WelcomeBonusDialog } from '@/components/welcome-bonus-dialog';
+import { FirstExamOnboardingDialog } from '@/components/first-exam-onboarding-dialog';
 import { FeedbackPromoBanner } from '@/components/feedback/feedback-promo-banner';
 import { GlobalAiDrawer } from '@/components/global-ai-drawer';
 import { SelectPickerEvents } from '@/components/ui/select-picker-events';
@@ -66,6 +67,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               {children}
               <GlobalAiDrawer />
               <AuthDialog />
+              <FirstExamOnboardingDialog />
               <WelcomeBonusDialog />
             </DocsProvider>
           </AuthProvider>
