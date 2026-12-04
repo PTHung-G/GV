@@ -268,7 +268,11 @@ function colLetter(colIndex: number): string {
 }
 
 /** Builds a clean Excel .xlsx Blob from string rows (first row styled bold). */
-export function buildRosterXlsxBlob(rows: string[][], sheetName = 'DanhSach'): Blob {
+export function buildRosterXlsxBlob(
+  rows: string[][],
+  sheetName = 'DanhSach',
+  colWidths?: number[],
+): Blob {
   const encoder = new TextEncoder();
   const sheetRowsXml = rows
     .map((cells, rowIdx) => {
@@ -282,6 +286,11 @@ export function buildRosterXlsxBlob(rows: string[][], sheetName = 'DanhSach'): B
         .join('');
       return `<row r="${r}">${cellsXml}</row>`;
     })
+    .join('');
+
+  const widths = colWidths?.length ? colWidths : [18, 34];
+  const colsXml = widths
+    .map((w, idx) => `<col min="${idx + 1}" max="${idx + 1}" width="${w}" customWidth="1"/>`)
     .join('');
 
   const files: Array<{ name: string; xml: string }> = [
@@ -307,7 +316,7 @@ export function buildRosterXlsxBlob(rows: string[][], sheetName = 'DanhSach'): B
     },
     {
       name: 'xl/worksheets/sheet1.xml',
-      xml: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cols><col min="1" max="1" width="18" customWidth="1"/><col min="2" max="2" width="34" customWidth="1"/></cols><sheetData>${sheetRowsXml}</sheetData></worksheet>`,
+      xml: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cols>${colsXml}</cols><sheetData>${sheetRowsXml}</sheetData></worksheet>`,
     },
   ];
 
@@ -315,6 +324,26 @@ export function buildRosterXlsxBlob(rows: string[][], sheetName = 'DanhSach'): B
   return new Blob([zipBytes as unknown as BlobPart], {
     type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   });
+}
+
+export function downloadXlsxSheet(opts: {
+  rows: string[][];
+  sheetName: string;
+  filename: string;
+  colWidths?: number[];
+}) {
+  const blob = buildRosterXlsxBlob(opts.rows, opts.sheetName, opts.colWidths);
+  triggerDownload(blob, opts.filename.endsWith('.xlsx') ? opts.filename : `${opts.filename}.xlsx`);
+}
+
+export function classifyScoreRank(score: number | null | undefined, totalPoints = 10): string {
+  if (score === null || score === undefined || !Number.isFinite(score)) return '';
+  const scale = totalPoints > 0 ? totalPoints : 10;
+  const pct = score / scale;
+  if (pct >= 0.8) return 'Giỏi';
+  if (pct >= 0.65) return 'Khá';
+  if (pct >= 0.5) return 'Đạt';
+  return 'Chưa đạt';
 }
 
 function triggerDownload(blob: Blob, filename: string) {

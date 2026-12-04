@@ -10,6 +10,8 @@ import {
   FileSpreadsheet,
   FileText,
   FileUp,
+  Folder,
+  FolderPlus,
   Loader2,
   MoreHorizontal,
   Plus,
@@ -34,6 +36,15 @@ import { ShellHeader } from '@/components/shell/app-shell';
 
 const PINNED_STORAGE_KEY = 'sdt.pinnedDocs.v1';
 
+const FOLDER_SUGGESTIONS = [
+  'Giữa kỳ 1',
+  'Cuối kỳ 1',
+  'Giữa kỳ 2',
+  'Cuối kỳ 2',
+  'Ôn thi vào 10',
+  'Ôn thi THPT',
+];
+
 const STARTER_THPT_2025_HTML =
   '<h1>ĐỀ KIỂM TRA ĐỊNH KÌ – MẪU CHUẨN THPT 2025</h1><p style="text-align:center"><b>Môn: Toán – Lớp 12</b> · Thời gian làm bài: 90 phút</p><h3>PHẦN I. Câu trắc nghiệm nhiều phương án lựa chọn</h3><p class="doc-question"><b>Câu 1.</b> Cho hàm số $y = x^3 - 3x + 2$. Giá trị cực đại của hàm số bằng</p><div class="doc-grid"><div class="doc-grid-cell"><p>A. 4.</p></div><div class="doc-grid-cell"><p>B. 0.</p></div><div class="doc-grid-cell"><p>C. 2.</p></div><div class="doc-grid-cell"><p>D. −1.</p></div></div><h3>PHẦN II. Câu trắc nghiệm đúng sai</h3><p class="doc-question"><b>Câu 1.</b> Cho hàm số $f(x) = \\dfrac{2x - 1}{x + 1}$. Xét tính đúng sai của các mệnh đề sau:</p><p>a) Tập xác định của hàm số là $D = \\mathbb{R} \\setminus \\{-1\\}$.</p><p>b) Đạo hàm $f\'(x) = \\dfrac{3}{(x + 1)^2} > 0$ với mọi $x \\ne -1$.</p><p>c) Đồ thị hàm số có tiệm cận ngang $y = -1$.</p><p>d) Giá trị lớn nhất của hàm số trên đoạn $[0; 2]$ bằng $1$.</p><h3>PHẦN III. Câu trắc nghiệm trả lời ngắn</h3><p class="doc-question"><b>Câu 1.</b> Tính tích phân $I = \\int_{0}^{1} (3x^2 + 2x)\\,dx$.</p><h3>PHẦN IV. Tự luận</h3><p class="doc-question"><b>Câu 1.</b> (2,0 điểm) Giải phương trình $\\log_2(x - 1) + \\log_2(x + 1) = 3$.</p>';
 
@@ -50,56 +61,83 @@ const CUSTOM_SUBJECT_SUGGESTIONS = [
 export function MyExams() {
   const { user, openDialog } = useAuth();
   const router = useRouter();
-  const { docs, ready, create, duplicate, remove } = useDocs();
+  const { docs, ready, create, update, duplicate, remove } = useDocs();
   const [query, setQuery] = useState('');
   const [subjectFilter, setSubjectFilter] = useState<string>('all');
-  const [pinnedIds, setPinnedIds] = useState<string[]>([]);
+  const [folderFilter, setFolderFilter] = useState<string>('all');
+  const [customFolders, setCustomFolders] = useState<string[]>([]);
+  const [newFolderOpen, setNewFolderOpen] = useState(false);
+  const [newFolderName, setNewFolderName] = useState('');
+  const [folderTarget, setFolderTarget] = useState<{ id: string; title: string; folder: string } | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<{ id: string; title: string } | null>(null);
   const [importingDocx, setImportingDocx] = useState(false);
   const [importError, setImportError] = useState('');
   const docxInputRef = useRef<HTMLInputElement>(null);
+  const migratedPinsRef = useRef(false);
 
+  // One-time migration of legacy browser-only localStorage pins into DB-synced `doc.pinned`.
   useEffect(() => {
+    if (!ready || migratedPinsRef.current) return;
+    migratedPinsRef.current = true;
     try {
       const raw = window.localStorage.getItem(PINNED_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) setPinnedIds(parsed.filter((x) => typeof x === 'string'));
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return;
+      const legacyIds = parsed.filter((x): x is string => typeof x === 'string');
+      let migratedAny = false;
+      for (const id of legacyIds) {
+        const match = docs.find((d) => d.id === id);
+        if (match && !match.pinned) {
+          update(id, { pinned: true });
+          migratedAny = true;
+        }
+      }
+      if (migratedAny || legacyIds.length > 0) {
+        window.localStorage.removeItem(PINNED_STORAGE_KEY);
       }
     } catch {
-      /* ignore */
+      /* ignore storage errors */
     }
-  }, []);
+  }, [ready, docs, update]);
 
-  const togglePin = (id: string) => {
-    setPinnedIds((prev) => {
-      const next = prev.includes(id) ? prev.filter((x) => x !== id) : [id, ...prev];
-      try {
-        window.localStorage.setItem(PINNED_STORAGE_KEY, JSON.stringify(next));
-      } catch {
-        /* ignore */
-      }
-      return next;
-    });
+  const togglePin = (doc: ExamDoc) => {
+    update(doc.id, { pinned: !doc.pinned });
   };
 
   const exams = useMemo(() => {
-    const pinnedSet = new Set(pinnedIds);
     return docs
       .filter((doc) => doc.kind !== 'answer-key')
       .slice()
       .sort((a, b) => {
-        const pa = pinnedSet.has(a.id) ? 1 : 0;
-        const pb = pinnedSet.has(b.id) ? 1 : 0;
+        const pa = a.pinned ? 1 : 0;
+        const pb = b.pinned ? 1 : 0;
         if (pa !== pb) return pb - pa;
         return a.updatedAt < b.updatedAt ? 1 : -1;
       });
-  }, [docs, pinnedIds]);
+  }, [docs]);
+
+  const availableFolders = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const f of customFolders) {
+      if (f.trim()) counts.set(f.trim(), 0);
+    }
+    let unfiledCount = 0;
+    for (const d of exams) {
+      const folder = (d.folder ?? '').trim();
+      if (folder) {
+        counts.set(folder, (counts.get(folder) ?? 0) + 1);
+      } else {
+        unfiledCount += 1;
+      }
+    }
+    const sorted = Array.from(counts.entries()).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'vi'));
+    return { entries: sorted, unfiledCount };
+  }, [exams, customFolders]);
 
   const dynamicFilters = useMemo(() => {
-    const pinnedSet = new Set(pinnedIds);
-    const pinnedCount = exams.filter((d) => pinnedSet.has(d.id)).length;
+    const pinnedCount = exams.filter((d) => Boolean(d.pinned)).length;
     const subjectCounts = new Map<string, number>();
     let uncategorizedCount = 0;
 
@@ -126,20 +164,31 @@ export function MyExams() {
       pills.push({ id: 'uncategorized', label: 'Chưa gắn môn', count: uncategorizedCount });
     }
     return pills;
-  }, [exams, pinnedIds]);
+  }, [exams]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const pinnedSet = new Set(pinnedIds);
     return exams.filter((d) => {
       const label = subjectLabel(d.subject);
-      if (q && !`${d.title} ${label}`.toLowerCase().includes(q)) return false;
-      if (subjectFilter === 'pinned') return pinnedSet.has(d.id);
+      const folder = (d.folder ?? '').trim();
+      if (q && !`${d.title} ${label} ${folder}`.toLowerCase().includes(q)) return false;
+      if (folderFilter === 'unfiled' && folder) return false;
+      if (folderFilter.startsWith('folder:') && folder !== folderFilter.slice(7)) return false;
+      if (subjectFilter === 'pinned') return Boolean(d.pinned);
       if (subjectFilter === 'uncategorized') return !label;
       if (subjectFilter.startsWith('subj:')) return label === subjectFilter.slice(5);
       return true;
     });
-  }, [exams, query, subjectFilter, pinnedIds]);
+  }, [exams, query, subjectFilter, folderFilter]);
+
+  const createFolder = () => {
+    const trimmed = newFolderName.trim().slice(0, 120);
+    if (!trimmed) return;
+    setCustomFolders((prev) => (prev.includes(trimmed) ? prev : [...prev, trimmed]));
+    setFolderFilter(`folder:${trimmed}`);
+    setNewFolderName('');
+    setNewFolderOpen(false);
+  };
 
   const selected = exams.find((doc) => doc.id === selectedId) ?? null;
 
@@ -287,6 +336,113 @@ export function MyExams() {
               </label>
             </div>
 
+            {/* Folders / Exam Categories Bar */}
+            <div className="flex flex-wrap items-center gap-1.5" aria-label="Thư mục đề thi">
+              <button
+                type="button"
+                aria-pressed={folderFilter === 'all'}
+                onClick={() => setFolderFilter('all')}
+                className={cn(
+                  'inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-[12px] font-medium transition-colors',
+                  folderFilter === 'all'
+                    ? 'border-accent/40 bg-accent-soft text-accent'
+                    : 'border-line bg-surface text-ink-3 hover:bg-surface-2 hover:text-ink',
+                )}
+              >
+                <Folder className="size-3.5" aria-hidden />
+                <span>Tất cả thư mục</span>
+              </button>
+              {availableFolders.entries.map(([folderName, count]) => {
+                const active = folderFilter === `folder:${folderName}`;
+                return (
+                  <button
+                    key={folderName}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setFolderFilter(active ? 'all' : `folder:${folderName}`)}
+                    className={cn(
+                      'inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-[12px] font-medium transition-colors',
+                      active
+                        ? 'border-accent/40 bg-accent-soft text-accent'
+                        : 'border-line bg-surface text-ink-2 hover:bg-surface-2 hover:text-ink',
+                    )}
+                  >
+                    <Folder className="size-3.5" aria-hidden />
+                    <span>{folderName}</span>
+                    <span className="text-[10.5px] opacity-75 tabular-nums">{count}</span>
+                  </button>
+                );
+              })}
+              {availableFolders.entries.length > 0 && availableFolders.unfiledCount > 0 ? (
+                <button
+                  type="button"
+                  aria-pressed={folderFilter === 'unfiled'}
+                  onClick={() => setFolderFilter(folderFilter === 'unfiled' ? 'all' : 'unfiled')}
+                  className={cn(
+                    'inline-flex h-7 items-center gap-1 rounded-md border px-2.5 text-[12px] font-medium transition-colors',
+                    folderFilter === 'unfiled'
+                      ? 'border-accent/40 bg-accent-soft text-accent'
+                      : 'border-line bg-surface text-ink-3 hover:bg-surface-2 hover:text-ink',
+                  )}
+                >
+                  <span>Chưa phân thư mục</span>
+                  <span className="text-[10.5px] opacity-75 tabular-nums">
+                    {availableFolders.unfiledCount}
+                  </span>
+                </button>
+              ) : null}
+              {newFolderOpen ? (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    createFolder();
+                  }}
+                  className="inline-flex items-center gap-1"
+                >
+                  <input
+                    autoFocus
+                    value={newFolderName}
+                    onChange={(e) => setNewFolderName(e.target.value)}
+                    list="exam-folder-suggestions"
+                    placeholder="VD: Giữa kỳ 1…"
+                    aria-label="Tên thư mục mới"
+                    className="h-7 w-36 rounded-md border border-accent bg-surface px-2 text-[12px] text-ink outline-none"
+                  />
+                  <button
+                    type="submit"
+                    className="h-7 rounded-md bg-accent px-2 text-[11.5px] font-semibold text-white hover:bg-accent-hover"
+                  >
+                    Lưu
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewFolderOpen(false);
+                      setNewFolderName('');
+                    }}
+                    aria-label="Huỷ tạo thư mục"
+                    className="grid size-7 place-items-center rounded-md text-ink-4 hover:bg-surface-2 hover:text-ink"
+                  >
+                    <X className="size-3.5" />
+                  </button>
+                </form>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setNewFolderOpen(true)}
+                  className="inline-flex h-7 items-center gap-1 rounded-md border border-dashed border-line-strong px-2.5 text-[12px] font-medium text-ink-3 transition-colors hover:border-accent/50 hover:bg-surface-2 hover:text-accent"
+                >
+                  <FolderPlus className="size-3.5" aria-hidden />
+                  <span>Thư mục mới</span>
+                </button>
+              )}
+              <datalist id="exam-folder-suggestions">
+                {FOLDER_SUGGESTIONS.map((name) => (
+                  <option key={name} value={name} />
+                ))}
+              </datalist>
+            </div>
+
             {exams.length > 0 && dynamicFilters.length > 1 ? (
               <div className="flex flex-wrap items-center gap-1.5">
                 {dynamicFilters.map((f) => (
@@ -359,7 +515,7 @@ export function MyExams() {
           ) : (
             <ul className="mt-4 space-y-1">
               {filtered.map((doc) => {
-                const isPinned = pinnedIds.includes(doc.id);
+                const isPinned = Boolean(doc.pinned);
                 return (
                   <li key={doc.id}>
                     <div
@@ -391,6 +547,12 @@ export function MyExams() {
                             ) : null}
                           </span>
                           <span className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11.5px] text-ink-3">
+                            {doc.folder ? (
+                              <span className="inline-flex items-center gap-1 rounded-sm bg-accent-soft/70 px-1.5 py-0.5 font-medium text-accent">
+                                <Folder className="size-3" aria-hidden />
+                                {doc.folder}
+                              </span>
+                            ) : null}
                             {subjectLabel(doc.subject) ? (
                               <span className="rounded-sm bg-surface-3 px-1.5 py-0.5 font-medium text-ink-2">
                                 {subjectLabel(doc.subject)}
@@ -425,7 +587,7 @@ export function MyExams() {
                           type="button"
                           aria-label={isPinned ? `Bỏ ghim ${doc.title}` : `Ghim ${doc.title}`}
                           title={isPinned ? 'Bỏ ghim đề này' : 'Ghim đề lên đầu'}
-                          onClick={() => togglePin(doc.id)}
+                          onClick={() => togglePin(doc)}
                           className={cn(
                             'grid size-7 place-items-center rounded-md transition-colors',
                             isPinned
@@ -451,7 +613,7 @@ export function MyExams() {
                         </button>
                         <Dropdown
                           align="end"
-                          className="w-[200px]"
+                          className="w-[210px]"
                           trigger={({ toggle }) => (
                             <button
                               type="button"
@@ -465,6 +627,16 @@ export function MyExams() {
                         >
                           {(close) => (
                             <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setFolderTarget({ id: doc.id, title: doc.title, folder: doc.folder ?? '' });
+                                  close();
+                                }}
+                                className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-[13.5px] hover:bg-surface-3"
+                              >
+                                <Folder className="size-4 text-ink-3" /> Chuyển thư mục…
+                              </button>
                               <button
                                 type="button"
                                 onClick={() => {
@@ -543,6 +715,74 @@ export function MyExams() {
         </div>
       ) : null}
 
+      {folderTarget ? (
+        <Dialog
+          open
+          onClose={() => setFolderTarget(null)}
+          labelledBy="doc-folder-title"
+          className="max-w-sm p-5"
+        >
+          <h2 id="doc-folder-title" className="text-base font-semibold text-ink">
+            Chuyển thư mục đề thi
+          </h2>
+          <p className="mt-1 truncate text-xs text-ink-3">{folderTarget.title}</p>
+          <form
+            className="mt-3 space-y-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const nextFolder = folderTarget.folder.trim().slice(0, 120);
+              update(folderTarget.id, { folder: nextFolder || undefined });
+              if (nextFolder) {
+                setCustomFolders((prev) => (prev.includes(nextFolder) ? prev : [...prev, nextFolder]));
+              }
+              setFolderTarget(null);
+            }}
+          >
+            <label className="block text-xs font-medium text-ink-2">
+              Tên thư mục (để trống nếu muốn bỏ khỏi thư mục)
+              <input
+                autoFocus
+                value={folderTarget.folder}
+                onChange={(e) =>
+                  setFolderTarget((prev) => (prev ? { ...prev, folder: e.target.value } : null))
+                }
+                placeholder="VD: Giữa kỳ 1, Ôn thi vào 10…"
+                className="mt-1.5 h-9 w-full rounded-md border border-line bg-surface px-2.5 text-sm text-ink outline-none focus:border-accent"
+              />
+            </label>
+            <div className="flex flex-wrap gap-1.5">
+              {Array.from(
+                new Set([...availableFolders.entries.map(([name]) => name), ...FOLDER_SUGGESTIONS]),
+              ).map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() =>
+                    setFolderTarget((prev) => (prev ? { ...prev, folder: preset } : null))
+                  }
+                  className={cn(
+                    'rounded-full border px-2.5 py-0.5 text-[11.5px] font-medium transition-colors',
+                    folderTarget.folder.trim() === preset
+                      ? 'border-accent bg-accent-soft text-accent'
+                      : 'border-line bg-surface-2 text-ink-2 hover:bg-surface-3',
+                  )}
+                >
+                  {preset}
+                </button>
+              ))}
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <Button variant="ghost" size="sm" type="button" onClick={() => setFolderTarget(null)}>
+                Huỷ
+              </Button>
+              <Button variant="blue" size="sm" type="submit">
+                Lưu thư mục
+              </Button>
+            </div>
+          </form>
+        </Dialog>
+      ) : null}
+
       {confirmDelete ? (
         <Dialog
           open
@@ -616,6 +856,7 @@ function DocDetails({ doc, onClose }: { doc: ExamDoc | null; onClose: () => void
   }
 
   const rows: Array<[string, string]> = [
+    ['Thư mục', doc.folder?.trim() || 'Chưa phân loại'],
     ['Môn / Học phần', subjectLabel(doc.subject) || 'Chưa gắn môn'],
     ['Khối / Cấp độ', doc.grade ? `Lớp ${doc.grade}` : 'Không phân khối'],
     ['Cập nhật', relativeTime(doc.updatedAt)],
@@ -652,7 +893,21 @@ function DocDetails({ doc, onClose }: { doc: ExamDoc | null; onClose: () => void
         </dl>
 
         <details className="mt-3 border-t border-line pt-2">
-          <summary className="cursor-pointer text-sm">Sửa môn / học phần &amp; khối</summary>
+          <summary className="cursor-pointer text-sm">Sửa thư mục, môn &amp; khối</summary>
+          <label className="mt-2 block text-xs">
+            Thư mục / Đợt thi
+            <input
+              aria-label="Thư mục của đề"
+              list="exam-folder-suggestions"
+              value={doc.folder ?? ''}
+              onChange={(event) => {
+                const raw = event.target.value.slice(0, 120);
+                update(doc.id, { folder: raw.trim() ? raw : undefined });
+              }}
+              placeholder="VD: Giữa kỳ 1, Ôn thi vào 10…"
+              className="mt-1 h-9 w-full rounded-md border border-line bg-surface px-2.5 text-ink outline-none focus:border-accent"
+            />
+          </label>
           <label className="mt-2 block text-xs">
             Môn học / Học phần (chọn hoặc tự nhập)
             <input

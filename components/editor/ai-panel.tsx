@@ -150,6 +150,35 @@ const START_SUGGESTIONS = [
   'Hướng dẫn tôi soạn đề từ một ma trận có sẵn',
 ];
 
+const GENERATION_PIPELINE_STEPS = [
+  'Phân tích yêu cầu & lập cấu trúc',
+  'Soạn nội dung câu hỏi chuẩn A4',
+  'Rà soát thang điểm & chuyên môn',
+  'Dựng hình vẽ & kiểm tra hoàn thiện',
+] as const;
+
+function stageToPipelineIndex(stage?: string): number {
+  switch (stage) {
+    case 'plan':
+      return 0;
+    case 'generating':
+    case 'patching':
+    case 'editing_canvas':
+      return 1;
+    case 'reviewing_draft':
+    case 'verify':
+      return 2;
+    case 'figures':
+      return 3;
+    default:
+      return 1;
+  }
+}
+
+function promptRequestsAnswerKey(text?: string): boolean {
+  return /(?:đáp\s*án|lời\s*giải|hướng\s*dẫn\s*chấm|barem|biểu\s*điểm)/iu.test(text ?? '');
+}
+
 const LEVELS = ['Nhanh', 'Trung bình', 'Kỹ'] as const;
 
 const REASONING = { Nhanh: 'fast', 'Trung bình': 'balanced', Kỹ: 'deep' } as const;
@@ -180,6 +209,7 @@ export function AiPanel({
   onConsumedPendingPrompt,
   ocrTrigger = 0,
   composerFocusRequest = 0,
+  onBusyChange,
 }: {
   docId: string;
   examTitle?: string;
@@ -206,6 +236,7 @@ export function AiPanel({
   onConsumedPendingPrompt?: () => void;
   ocrTrigger?: number;
   composerFocusRequest?: number;
+  onBusyChange?: (busy: boolean) => void;
 }) {
   const { user, openDialog } = useAuth();
   const [expandedDraftId, setExpandedDraftId] = useState<string | null>(null);
@@ -243,7 +274,13 @@ export function AiPanel({
   const [level, setLevel] = useState<(typeof LEVELS)[number]>('Trung bình');
   const [busy, setBusy] = useState(false);
   const [ocrBusy, setOcrBusy] = useState(false);
-  const [attachedOcr, setAttachedOcr] = useState<{ count: number; content: string } | null>(null);
+  const [attachedOcr, setAttachedOcr] = useState<{
+    count: number;
+    content: string;
+    previewUrl?: string;
+    fromClipboard?: boolean;
+  } | null>(null);
+  const [pasteToast, setPasteToast] = useState('');
   const ocrInputRef = useRef<HTMLInputElement>(null);
   const attachmentInputRef = useRef<HTMLInputElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
@@ -299,6 +336,10 @@ export function AiPanel({
   }, [identity]);
 
   const [, setTick] = useState(0);
+  useEffect(() => {
+    onBusyChange?.(busy);
+  }, [busy, onBusyChange]);
+
   useEffect(() => {
     if (!busy) return;
     const id = setInterval(() => setTick((t) => t + 1), 1000);
@@ -421,7 +462,7 @@ export function AiPanel({
     };
   }, [identity, conversationId]);
 
-  const processOcrFiles = async (files: File[]) => {
+  const processOcrFiles = async (files: File[], fromClipboard = false) => {
     const valid = files.filter((f) => f.type.startsWith('image/')).slice(0, 6);
     if (!valid.length) return;
     if (!user) {
@@ -430,16 +471,23 @@ export function AiPanel({
     }
     setOcrBusy(true);
     setLoadError('');
+    if (fromClipboard) {
+      setPasteToast(`Đã dán ${valid.length} ảnh từ clipboard — đang nhận diện đề…`);
+    }
     try {
       const encoded = await Promise.all(
         valid.map(
           (file) =>
-            new Promise<{ data: string; mimeType: string }>((resolve, reject) => {
+            new Promise<{ data: string; mimeType: string; dataUrl: string }>((resolve, reject) => {
               const reader = new FileReader();
               reader.onload = () => {
                 const raw = String(reader.result ?? '');
                 const comma = raw.indexOf(',');
-                resolve({ data: comma >= 0 ? raw.slice(comma + 1) : raw, mimeType: file.type || 'image/png' });
+                resolve({
+                  data: comma >= 0 ? raw.slice(comma + 1) : raw,
+                  mimeType: file.type || 'image/png',
+                  dataUrl: raw,
+                });
               };
               reader.onerror = () => reject(new Error('Không đọc được tệp ảnh.'));
               reader.readAsDataURL(file);
@@ -449,14 +497,26 @@ export function AiPanel({
       const res = await fetch(basePath('/api/exam-image'), {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ images: encoded }),
+        body: JSON.stringify({
+          images: encoded.map(({ data, mimeType }) => ({ data, mimeType })),
+        }),
       });
       const json = (await res.json()) as { exam?: { content?: string }; error?: string };
       if (!res.ok || !json.exam?.content?.trim()) {
         throw new Error(json.error ?? 'Không trích xuất được nội dung từ ảnh.');
       }
-      setAttachedOcr({ count: valid.length, content: json.exam.content });
+      setAttachedOcr({
+        count: valid.length,
+        content: json.exam.content,
+        previewUrl: encoded[0]?.dataUrl,
+        fromClipboard,
+      });
+      if (fromClipboard) {
+        setPasteToast(`Đã đọc xong ${valid.length} ảnh từ clipboard!`);
+        window.setTimeout(() => setPasteToast(''), 3000);
+      }
     } catch (err) {
+      setPasteToast('');
       setLoadError(err instanceof Error ? err.message : 'Không đọc được ảnh đề thi.');
     } finally {
       setOcrBusy(false);
@@ -1157,63 +1217,112 @@ export function AiPanel({
                   </div>
 
                   {/* Live Activity & Streaming Preview Card (embedded inside the active turn) */}
-                  {m.stage && (
-                    <div
-                      className="mb-2 rounded-lg border border-line bg-surface-2/80 p-2.5 text-[12px]"
-                      data-ai-progress=""
-                    >
-                      <p role="status" aria-live="polite" className="flex items-center gap-2 text-ink">
-                        <Loader2 aria-hidden className="size-3.5 shrink-0 animate-spin text-accent" />
-                        <span className="min-w-0 flex-1 truncate font-medium">
-                          {m.status ??
-                            (m.stage === 'plan'
-                              ? 'Đang đọc yêu cầu và lập kế hoạch…'
-                              : m.tool
-                                ? TOOL_META[m.tool].activeLabel
-                                : 'Đang xử lý…')}
-                        </span>
-                        {m.startedAt ? (
-                          <span aria-hidden className="shrink-0 tabular-nums text-[11px] text-ink-4">
-                            {Math.max(0, Math.floor((Date.now() - m.startedAt) / 1000))}s
+                  {m.stage && (() => {
+                    const isGenPipeline =
+                      !m.tool ||
+                      m.tool === 'generate_exam' ||
+                      m.tool === 'patch_questions' ||
+                      m.tool === 'edit_canvas';
+                    const activePipelineIdx = stageToPipelineIndex(m.stage);
+                    const elapsedSec = m.startedAt ? Math.max(0, Math.floor((Date.now() - m.startedAt) / 1000)) : 0;
+                    return (
+                      <div
+                        className="mb-2 rounded-lg border border-line bg-surface-2/80 p-2.5 text-[12px]"
+                        data-ai-progress=""
+                      >
+                        <p role="status" aria-live="polite" className="flex items-center gap-2 text-ink">
+                          <Loader2 aria-hidden className="size-3.5 shrink-0 animate-spin text-accent" />
+                          <span className="min-w-0 flex-1 truncate font-medium">
+                            {m.status ??
+                              (m.stage === 'plan'
+                                ? 'Đang đọc yêu cầu và lập kế hoạch…'
+                                : m.tool
+                                  ? TOOL_META[m.tool].activeLabel
+                                  : 'Đang xử lý…')}
                           </span>
-                        ) : null}
-                      </p>
+                          {m.startedAt ? (
+                            <span aria-hidden className="shrink-0 rounded bg-surface px-1.5 py-0.5 tabular-nums text-[10.5px] font-medium text-ink-3">
+                              {elapsedSec}s
+                            </span>
+                          ) : null}
+                        </p>
 
-                      {/* Live streaming preview of drafted sections/questions */}
-                      {!!m.preview?.length && (
-                        <div className="mt-2 space-y-1 rounded-lg border border-line/80 bg-surface px-2.5 py-2">
-                          <div className="flex items-center gap-1.5 text-[10.5px] font-semibold tracking-wide text-ink-4 uppercase">
-                            <Wrench className="size-3 text-accent" />
-                            <span>Xem trước trực tiếp</span>
-                          </div>
-                          <ul className="space-y-0.5 text-[11.5px] leading-snug text-ink-2">
-                            {m.preview.map((line, i) => (
-                              <li
-                                key={`${m.id}-pv-${i}`}
-                                className={cn(
-                                  'truncate',
-                                  /^PHẦN\s+/i.test(line) ? 'pt-0.5 font-semibold text-ink' : 'pl-2 text-ink-2',
-                                )}
-                              >
-                                {line}
+                        {/* Step-by-step live progress checklist */}
+                        {isGenPipeline ? (
+                          <ol className="mt-2 space-y-1 border-t border-line/60 pt-2 text-[11.5px]">
+                            {GENERATION_PIPELINE_STEPS.map((stepLabel, idx) => {
+                              const done = idx < activePipelineIdx;
+                              const current = idx === activePipelineIdx;
+                              return (
+                                <li
+                                  key={`${m.id}-pipe-${idx}`}
+                                  className={cn(
+                                    'flex items-center gap-2 transition-colors',
+                                    done ? 'text-ok' : current ? 'font-medium text-ink' : 'text-ink-4',
+                                  )}
+                                >
+                                  <span
+                                    aria-hidden
+                                    className={cn(
+                                      'grid size-4 shrink-0 place-items-center rounded-full text-[10px]',
+                                      done
+                                        ? 'bg-ok/15 text-ok'
+                                        : current
+                                          ? 'bg-accent-soft text-accent'
+                                          : 'bg-surface-3 text-ink-4',
+                                    )}
+                                  >
+                                    {done ? (
+                                      <Check className="size-2.5 stroke-[2.75]" />
+                                    ) : current ? (
+                                      <Loader2 className="size-2.5 animate-spin" />
+                                    ) : (
+                                      <span className="size-1.5 rounded-full bg-current" />
+                                    )}
+                                  </span>
+                                  <span className="truncate">{stepLabel}</span>
+                                </li>
+                              );
+                            })}
+                          </ol>
+                        ) : !!m.steps?.length ? (
+                          <ol className="mt-2 space-y-1 border-t border-line/60 pt-2 text-[11.5px] text-ink-3">
+                            {m.steps.map((label, i) => (
+                              <li key={`${m.id}-s${i}`} className="flex items-center gap-2">
+                                <span className="grid size-4 shrink-0 place-items-center rounded-full bg-accent-soft text-[10px] font-semibold text-accent">
+                                  {i + 1}
+                                </span>
+                                <span className="truncate">{label}</span>
                               </li>
                             ))}
-                          </ul>
-                        </div>
-                      )}
-
-                      {!!m.steps?.length && (
-                        <details className="mt-1.5 pl-[22px] text-[11.5px] text-ink-3">
-                          <summary className="cursor-pointer select-none hover:text-ink">Kế hoạch thực hiện</summary>
-                          <ol className="mt-1 list-decimal space-y-0.5 pl-4">
-                            {m.steps.map((label, i) => (
-                              <li key={`${m.id}-s${i}`}>{label}</li>
-                            ))}
                           </ol>
-                        </details>
-                      )}
-                    </div>
-                  )}
+                        ) : null}
+
+                        {/* Live streaming preview of drafted sections/questions */}
+                        {!!m.preview?.length && (
+                          <div className="mt-2 space-y-1 rounded-lg border border-line/80 bg-surface px-2.5 py-2">
+                            <div className="flex items-center gap-1.5 text-[10.5px] font-semibold tracking-wide text-ink-4 uppercase">
+                              <Wrench className="size-3 text-accent" />
+                              <span>Xem trước trực tiếp</span>
+                            </div>
+                            <ul className="space-y-0.5 text-[11.5px] leading-snug text-ink-2">
+                              {m.preview.map((line, i) => (
+                                <li
+                                  key={`${m.id}-pv-${i}`}
+                                  className={cn(
+                                    'truncate',
+                                    /^PHẦN\s+/i.test(line) ? 'pt-0.5 font-semibold text-ink' : 'pl-2 text-ink-2',
+                                  )}
+                                >
+                                  {line}
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   {/* Rich Markdown + KaTeX Message Body */}
                   {(m.text || (m.streaming && (!m.stage || m.stage === 'answering' || m.stage === 'reviewing'))) && (
@@ -1340,6 +1449,43 @@ export function AiPanel({
                         draftUnits.length === 0 && isExpanded
                           ? sanitizeExamHtml(previewSourceHtml, { renderMath: true })
                           : '';
+                      const msgIndex = messages.findIndex((item) => item.id === m.id);
+                      const prevPrompt = messages
+                        .slice(0, msgIndex)
+                        .reverse()
+                        .find((item) => item.role === 'user')?.text;
+                      const requestedKey = promptRequestsAnswerKey(prevPrompt);
+                      const applyDraftToCanvas = () => {
+                        if (m.applied || identityRef.current !== identity || selectedRef.current !== conversationId) {
+                          return true;
+                        }
+                        if (
+                          m.payload!.canvasBase &&
+                          examContentHash(readCanvas?.().content ?? contentRef.current ?? '') !== m.payload!.canvasBase
+                        ) {
+                          setLoadError(
+                            'Canvas đã thay đổi kể từ lúc AI bắt đầu. Bấm Tạo lại để cập nhật bản nháp trước khi áp dụng.',
+                          );
+                          return false;
+                        }
+                        if (m.payload!.action === 'replace')
+                          onReplace(
+                            m.payload!.html,
+                            reconcileStructure(m.payload!.html, m.payload!.structure) ?? undefined,
+                          );
+                        else
+                          onApply(
+                            m.payload!.html,
+                            reconcileStructure(m.payload!.html, m.payload!.structure) ?? undefined,
+                          );
+                        setMessages((current) =>
+                          current.map((item) => (item.id === m.id ? { ...item, applied: true } : item)),
+                        );
+                        void api(`/api/conversations/${conversationId}/turns/${m.id}`, 'PATCH', {
+                          applied: true,
+                        }).catch((error) => setLoadError(error.message));
+                        return true;
+                      };
                       return (
                         <div className="mt-2.5 rounded-lg border border-line bg-surface-2 p-2.5" data-ai-draft-card="">
                           <div className="mb-2 flex items-center justify-between gap-2">
@@ -1398,32 +1544,20 @@ export function AiPanel({
                             ) : null
                           ) : null}
 
+                          {requestedKey && !clearsCanvas && onAutoGenerateAnswerKey ? (
+                            <div className="mb-2 flex items-start gap-2 rounded-md border border-accent/25 bg-accent-soft/50 px-2.5 py-1.5 text-[11.5px] text-ink-2">
+                              <KeyRound className="mt-0.5 size-3.5 shrink-0 text-accent" />
+                              <span>
+                                Đề thi học sinh luôn được giữ sạch (tách riêng đáp án). Bấm nút bên dưới để tạo luôn tab <strong>Đáp án &amp; Barem</strong>.
+                              </span>
+                            </div>
+                          ) : null}
+
                           <div className="flex flex-wrap items-center gap-1.5">
                             <button
                               type="button"
                               onClick={() => {
-                                if (m.applied || identityRef.current !== identity || selectedRef.current !== conversationId)
-                                  return;
-                                if (m.payload!.canvasBase && examContentHash(readCanvas?.().content ?? contentRef.current ?? '') !== m.payload!.canvasBase) {
-                                  setLoadError('Canvas đã thay đổi kể từ lúc AI bắt đầu. Bấm Tạo lại để cập nhật bản nháp trước khi áp dụng.');
-                                  return;
-                                }
-                                if (m.payload!.action === 'replace')
-                                  onReplace(
-                                    m.payload!.html,
-                                    reconcileStructure(m.payload!.html, m.payload!.structure) ?? undefined,
-                                  );
-                                else
-                                  onApply(
-                                    m.payload!.html,
-                                    reconcileStructure(m.payload!.html, m.payload!.structure) ?? undefined,
-                                  );
-                                setMessages((current) =>
-                                  current.map((item) => (item.id === m.id ? { ...item, applied: true } : item)),
-                                );
-                                void api(`/api/conversations/${conversationId}/turns/${m.id}`, 'PATCH', {
-                                  applied: true,
-                                }).catch((error) => setLoadError(error.message));
+                                applyDraftToCanvas();
                               }}
                               className={cn(
                                 'rounded-lg px-2.5 py-1 text-[12px] font-medium transition-colors',
@@ -1441,6 +1575,33 @@ export function AiPanel({
                                   ? 'Thay vào đề'
                                   : 'Chèn vào đề'}
                             </button>
+                            {!clearsCanvas && onAutoGenerateAnswerKey && (requestedKey || m.tool === 'generate_exam') ? (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => {
+                                  const ok = applyDraftToCanvas();
+                                  if (!ok) return;
+                                  window.setTimeout(() => {
+                                    onAutoGenerateAnswerKey({
+                                      conversationId,
+                                      turnId: m.id,
+                                      prompt: prevPrompt || 'Tạo đáp án và barem chi tiết cho đề này',
+                                      reasoning: REASONING[level],
+                                    });
+                                  }, 160);
+                                }}
+                                className={cn(
+                                  'inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[12px] font-medium transition-colors disabled:opacity-50',
+                                  requestedKey
+                                    ? 'border border-accent/40 bg-accent-soft text-accent hover:bg-accent hover:text-white'
+                                    : 'border border-line bg-surface text-ink-2 hover:bg-surface-3 hover:text-ink',
+                                )}
+                              >
+                                <KeyRound className="size-3" />
+                                {requestedKey ? 'Tạo luôn Đáp án & Barem' : 'Tạo Đáp án'}
+                              </button>
+                            ) : null}
                             <button
                               type="button"
                               onClick={() => navigator.clipboard?.writeText(m.payload!.html)}
@@ -1452,11 +1613,6 @@ export function AiPanel({
                               type="button"
                               disabled={busy || loading}
                               onClick={() => {
-                                const index = messages.findIndex((item) => item.id === m.id);
-                                const prevPrompt = messages
-                                  .slice(0, index)
-                                  .reverse()
-                                  .find((item) => item.role === 'user')?.text;
                                 if (prevPrompt) void send(prevPrompt);
                               }}
                               className="ml-auto inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2 py-1 text-[12px] text-ink-2 hover:bg-surface-3 hover:text-ink disabled:opacity-50"
@@ -1594,6 +1750,12 @@ export function AiPanel({
             ))}
           </div>
         )}
+        {pasteToast ? (
+          <p role="status" className="mb-1.5 flex items-center gap-1.5 rounded-md bg-accent-soft/70 px-2.5 py-1 text-[11.5px] font-medium text-accent">
+            <ImageIcon className="size-3.5 shrink-0" />
+            <span>{pasteToast}</span>
+          </p>
+        ) : null}
         {(ocrBusy || attachedOcr) ? (
           <div className="mb-2 flex items-center justify-between gap-2 rounded-lg border border-line bg-surface-2 px-2.5 py-1.5 text-[12px] text-ink-2">
             {ocrBusy ? (
@@ -1602,7 +1764,21 @@ export function AiPanel({
               </span>
             ) : (
               <>
-                <span className="truncate font-medium text-ink">Đã đính kèm nội dung từ {attachedOcr!.count} ảnh</span>
+                <div className="flex min-w-0 items-center gap-2">
+                  {attachedOcr?.previewUrl ? (
+                    /* eslint-disable-next-line @next/next/no-img-element */
+                    <img
+                      src={attachedOcr.previewUrl}
+                      alt="Ảnh vừa đính kèm"
+                      className="size-7 shrink-0 rounded border border-line object-cover"
+                    />
+                  ) : null}
+                  <span className="truncate font-medium text-ink">
+                    {attachedOcr!.fromClipboard
+                      ? `Đã dán ${attachedOcr!.count} ảnh từ clipboard`
+                      : `Đã đính kèm nội dung từ ${attachedOcr!.count} ảnh`}
+                  </span>
+                </div>
                 <div className="flex shrink-0 items-center gap-1.5">
                   <button
                     type="button"
@@ -1688,13 +1864,16 @@ export function AiPanel({
             onChange={(e) => setInput(e.target.value)}
             onPaste={(e) => {
               const items = Array.from(e.clipboardData?.items ?? []);
-              const imgs = items
+              let imgs = items
                 .filter((it) => it.kind === 'file' && it.type.startsWith('image/'))
                 .map((it) => it.getAsFile())
                 .filter((f): f is File => f !== null);
+              if (!imgs.length && e.clipboardData?.files?.length) {
+                imgs = Array.from(e.clipboardData.files).filter((f) => f.type.startsWith('image/'));
+              }
               if (imgs.length) {
                 e.preventDefault();
-                void processOcrFiles(imgs);
+                void processOcrFiles(imgs, true);
               }
             }}
             onKeyDown={(e) => {
@@ -1706,8 +1885,8 @@ export function AiPanel({
             rows={2}
             aria-label="Nhập yêu cầu cho trợ lý AI"
             placeholder={!examContent?.replace(/<[^>]+>/g, '').trim()
-              ? 'Mô tả đề cần soạn hoặc thả ma trận PDF vào đây…'
-              : 'Hỏi AI về đề đang soạn hoặc gõ / để chọn lệnh…'}
+              ? 'Mô tả đề cần soạn, dán ảnh (Ctrl+V) hoặc thả ma trận PDF…'
+              : 'Hỏi AI, dán ảnh đề (Ctrl+V) hoặc gõ / để chọn lệnh…'}
             className="w-full resize-none bg-transparent text-[13px] leading-relaxed text-ink outline-none placeholder:text-ink-4"
           />
           <div className="mt-1.5 flex items-center gap-1">

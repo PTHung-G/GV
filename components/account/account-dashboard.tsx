@@ -19,6 +19,8 @@ import {
   UserRound,
 } from 'lucide-react';
 import { SiteHeader } from '@/components/site-header';
+import { AppFrame } from '@/components/shell/app-frame';
+import { ShellHeader } from '@/components/shell/app-shell';
 import { AVATAR_SWATCHES } from '@/lib/avatar-colors';
 import { basePath } from '@/lib/api-url';
 import { WelcomeCreditsButton } from '@/components/welcome-bonus-dialog';
@@ -294,33 +296,47 @@ export function AccountDashboard() {
 
   const featureLabelMap = new Map((data?.pricing ?? []).map((p) => [p.key, p.label]));
 
-  return (
-    <div className="min-h-screen bg-surface-2 text-ink">
-      <SiteHeader />
+  if (!ready || !user) {
+    return (
+      <div className="min-h-screen bg-surface-2 text-ink">
+        <SiteHeader />
 
-      <main className="mx-auto max-w-6xl px-(--gutter) py-8">
-        {!ready ? (
-          <div className="rounded-lg border border-line bg-surface p-10 text-center text-[14px] text-ink-3">
-            Đang tải thông tin tài khoản...
-          </div>
-        ) : !user ? (
-          <div className="mx-auto max-w-md rounded-lg border border-line bg-surface p-8 text-center">
-            <div className="mx-auto mb-3 grid size-12 place-items-center rounded-full bg-accent-soft text-accent">
-              <UserRound className="size-6" />
+        <main className="mx-auto max-w-6xl px-(--gutter) py-8">
+          {!ready ? (
+            <div className="rounded-lg border border-line bg-surface p-10 text-center text-[14px] text-ink-3">
+              Đang tải thông tin tài khoản...
             </div>
-            <h1 className="text-[20px] font-semibold text-ink">Đăng nhập để xem tài khoản</h1>
-            <p className="mt-2 text-[14px] text-ink-2">
-              Theo dõi số dư credit AI, lịch sử trừ token minh bạch, hồ sơ giảng dạy và bảo mật phiên đăng nhập.
-            </p>
-            <button
-              type="button"
-              onClick={() => openDialog('Đăng nhập để quản lý tài khoản và credit AI')}
-              className="mt-5 inline-flex h-10 items-center justify-center rounded-md bg-accent px-5 text-[14px] font-semibold text-white hover:bg-accent-hover"
-            >
-              Đăng nhập ngay
-            </button>
-          </div>
-        ) : (
+          ) : (
+            <div className="mx-auto max-w-md rounded-lg border border-line bg-surface p-8 text-center">
+              <div className="mx-auto mb-3 grid size-12 place-items-center rounded-full bg-accent-soft text-accent">
+                <UserRound className="size-6" />
+              </div>
+              <h1 className="text-[20px] font-semibold text-ink">Đăng nhập để xem tài khoản</h1>
+              <p className="mt-2 text-[14px] text-ink-2">
+                Theo dõi số dư credit AI, lịch sử trừ token minh bạch, hồ sơ giảng dạy và bảo mật phiên đăng nhập.
+              </p>
+              <button
+                type="button"
+                onClick={() => openDialog('Đăng nhập để quản lý tài khoản và credit AI')}
+                className="mt-5 inline-flex h-10 items-center justify-center rounded-md bg-accent px-5 text-[14px] font-semibold text-white hover:bg-accent-hover"
+              >
+                Đăng nhập ngay
+              </button>
+            </div>
+          )}
+        </main>
+      </div>
+    );
+  }
+
+  return (
+    <AppFrame>
+      <ShellHeader
+        title="Tài khoản & Credit AI"
+        subtitle={`${(data?.user.credits ?? user.credits).toLocaleString('vi-VN')} credit khả dụng`}
+      />
+      <div className="min-h-0 flex-1 overflow-y-auto bg-surface-2 text-ink">
+        <main className="mx-auto max-w-5xl px-3 py-6 sm:px-6 sm:py-8">
           <div className="space-y-6">
             {/* Identity & Credit Hero */}
             <section className="rounded-lg border border-line bg-surface p-5 sm:p-6">
@@ -1067,8 +1083,8 @@ export function AccountDashboard() {
               </div>
             ) : null}
           </div>
-        )}
-      </main>
-    </div>
+        </main>
+      </div>
+    </AppFrame>
   );
 }

@@ -7,11 +7,12 @@
  * confirmation, class summary KPIs, session finalization, and faithful CSV export.
  */
 import { useEffect, useMemo, useState } from 'react';
-import { Check, CheckCheck, Download, Loader2, Lock } from 'lucide-react';
+import { Check, CheckCheck, Copy, Download, FileSpreadsheet, Loader2, Lock } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { toCsv } from '@/lib/grading/scores';
+import { classifyScoreRank, downloadXlsxSheet } from '@/lib/roster';
 import {
   formatMark,
   gradingApi,
@@ -31,6 +32,7 @@ export function ScoresTab({
   onRefresh: () => void;
 }) {
   const [busy, setBusy] = useState('');
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [canForce, setCanForce] = useState(false);
@@ -129,6 +131,82 @@ export function ScoresTab({
     URL.revokeObjectURL(url);
   }
 
+  function exportXlsx() {
+    const includeSections = showMc && showEssay;
+    const header = includeSections
+      ? ['STT', 'SBD', 'Họ và tên', 'Trắc nghiệm', 'Tự luận', 'Tổng điểm', 'Xếp loại', 'Trạng thái', 'Ghi chú']
+      : ['STT', 'SBD', 'Họ và tên', 'Tổng điểm', 'Xếp loại', 'Trạng thái', 'Ghi chú'];
+
+    const rows: string[][] = [
+      header,
+      ...submissions.map((submission, index) => {
+        const name = submission.studentName || submission.label || 'Chưa gán tên';
+        const rank = classifyScoreRank(submission.totalScore, session.totalPoints);
+        const status = STATUS_LABELS[submission.status] ?? submission.status;
+        const note =
+          submission.identityStatus === 'verified'
+            ? ''
+            : submission.identityStatus === 'suggested'
+              ? 'Tên do máy đọc, chưa xác nhận'
+              : 'Chưa gán tên';
+        return includeSections
+          ? [
+              String(index + 1),
+              submission.studentCode ?? '',
+              name,
+              formatMark(submission.mcScore),
+              formatMark(submission.essayScore),
+              formatMark(submission.totalScore),
+              rank,
+              status,
+              note,
+            ]
+          : [
+              String(index + 1),
+              submission.studentCode ?? '',
+              name,
+              formatMark(submission.totalScore),
+              rank,
+              status,
+              note,
+            ];
+      }),
+    ];
+
+    const safeSlug =
+      session.title
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/đ/g, 'd')
+        .replace(/Đ/g, 'D')
+        .replace(/[^a-zA-Z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .toLowerCase() || 'bang-diem';
+
+    downloadXlsxSheet({
+      rows,
+      sheetName: 'BangDiem',
+      filename: `bang-diem-${safeSlug}.xlsx`,
+      colWidths: includeSections ? [6, 14, 28, 14, 14, 14, 12, 16, 26] : [6, 14, 28, 14, 12, 16, 26],
+    });
+  }
+
+  function copyParentReport(submission: SubmissionSummary) {
+    const name = submission.studentName || submission.label || 'Học sinh';
+    const scale = session.totalPoints > 0 ? session.totalPoints : 10;
+    const rank = classifyScoreRank(submission.totalScore, scale);
+    const parts = [
+      `Thông báo kết quả bài kiểm tra: ${session.title}${session.className ? ` (Lớp ${session.className})` : ''}`,
+      `• Học sinh: ${name}${submission.studentCode ? ` (SBD: ${submission.studentCode})` : ''}`,
+      ...(showMc && submission.mcScore !== null ? [`• Điểm Trắc nghiệm: ${formatMark(submission.mcScore)}`] : []),
+      ...(showEssay && submission.essayScore !== null ? [`• Điểm Tự luận: ${formatMark(submission.essayScore)}`] : []),
+      `• Tổng điểm: ${formatMark(submission.totalScore)} / ${formatMark(scale)}${rank ? ` — Xếp loại: ${rank}` : ''}`,
+    ];
+    void navigator.clipboard?.writeText(parts.join('\n'));
+    setCopiedId(submission.id);
+    window.setTimeout(() => setCopiedId((prev) => (prev === submission.id ? null : prev)), 1800);
+  }
+
   async function finalize(force: boolean, reason?: string) {
     if (force && !reason?.trim()) {
       setReasonModal({ mode: 'force', reason: '' });
@@ -208,6 +286,11 @@ export function ScoresTab({
       ) : null}
 
       <div className="flex flex-wrap items-center gap-2">
+        <Button variant="outline" onClick={exportXlsx} disabled={submissions.length === 0}>
+          <FileSpreadsheet className="size-4 text-ok" />
+          Xuất Excel (.xlsx)
+        </Button>
+
         <Button variant="outline" onClick={exportCsv} disabled={submissions.length === 0}>
           <Download className="size-4" />
           Xuất CSV
@@ -363,21 +446,41 @@ export function ScoresTab({
                       </span>
                     </td>
                     <td className="border-b border-surface-3 px-3 py-2 text-right">
-                      {submission.status !== 'confirmed' && submission.totalScore !== null ? (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => void confirmOne(submission.id)}
-                          disabled={busy === submission.id}
-                        >
-                          {busy === submission.id ? (
-                            <Loader2 className="size-3.5 animate-spin" />
-                          ) : (
-                            <Check className="size-3.5" />
-                          )}
-                          Duyệt
-                        </Button>
-                      ) : null}
+                      <div className="inline-flex items-center justify-end gap-1">
+                        {submission.totalScore !== null ? (
+                          <button
+                            type="button"
+                            onClick={() => copyParentReport(submission)}
+                            title="Sao chép phiếu báo điểm gửi phụ huynh / Zalo"
+                            className="inline-flex h-7 items-center gap-1 rounded-md border border-line bg-surface px-2 text-[11.5px] font-medium text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink"
+                          >
+                            {copiedId === submission.id ? (
+                              <>
+                                <Check className="size-3 text-ok" /> Đã chép
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="size-3" /> Báo điểm
+                              </>
+                            )}
+                          </button>
+                        ) : null}
+                        {submission.status !== 'confirmed' && submission.totalScore !== null ? (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => void confirmOne(submission.id)}
+                            disabled={busy === submission.id}
+                          >
+                            {busy === submission.id ? (
+                              <Loader2 className="size-3.5 animate-spin" />
+                            ) : (
+                              <Check className="size-3.5" />
+                            )}
+                            Duyệt
+                          </Button>
+                        ) : null}
+                      </div>
                     </td>
                   </tr>
                 );

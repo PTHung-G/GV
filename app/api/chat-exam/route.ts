@@ -81,7 +81,7 @@ d) ...
 *Thí sinh không được sử dụng tài liệu. Cán bộ coi thi không giải thích gì thêm.*
 
 ${getVisualSkillPrompt()}
-(Tối đa 4 hình mỗi đề thi.)
+(Tối đa 10 hình vẽ học thuật SVG/TikZ/sơ đồ/đồ thị mỗi đề thi; riêng ảnh minh họa tạo bằng AI kind="ai_image" tối đa 4 ảnh mỗi đề.)
 
 CÔNG THỨC TOÁN:
 - Bắt buộc viết bằng LaTeX trong \`$...$\` (inline) hoặc \`$$...$$\` (display). Viết thẳng \`\\frac\`, \`\\sqrt\`, \`\\begin{cases}...\\end{cases}\` (KHÔNG double-escape \`\\\\\`).
@@ -297,7 +297,7 @@ export async function POST(req: NextRequest) {
             reasoning: body.reasoning ?? 'balanced',
             offline: useOfflineJson,
             signal: controller.signal,
-            timeoutMs: appendNumber === undefined ? undefined : body.reasoning === 'deep' ? 55_000 : 30_000,
+            timeoutMs: body.reasoning === 'deep' ? 60_000 : appendNumber === undefined ? 35_000 : 25_000,
             onProgress: (message) => sse.progress('reviewing_draft', message),
           });
           draft = reviewed.draft;
@@ -305,18 +305,38 @@ export async function POST(req: NextRequest) {
           controller.signal.throwIfAborted();
 
           warnings.length = 0;
-          let figureCount = 0;
+          const MAX_ACADEMIC_FIGURES = 10;
+          const MAX_AI_IMAGE_FIGURES = 4;
+          let academicFigureCount = 0;
+          let aiImageCount = 0;
           const failedFigureInputs: string[] = [];
           // Embed before anchoring: each final block (including SVG) must retain
           // exactly the HTML that materialization validates and assigns an ID to.
           for (const block of draft.blocks) {
             block.html = block.html.replace(
-              /<figure\b[^>]*?data-figure(?:-spec)?\s*=\s*(?:"[^"]*"|'[^']*')[^>]*>[\s\S]*?<\/figure>/gi,
-              (placeholder) => {
-                figureCount += 1;
-                if (figureCount <= 4) return placeholder;
-                warnings.push('Đề vượt giới hạn 4 hình; hình bổ sung không được dựng.');
-                return '<figure class="doc-figure" data-figure-error="">[Hình vẽ vượt giới hạn 4 hình mỗi đề.]</figure>';
+              /<figure\b[^>]*?data-figure(?:-spec)?\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>[\s\S]*?<\/figure>/gi,
+              (placeholder, dblAttr?: string, sglAttr?: string) => {
+                const rawAttr = (dblAttr ?? sglAttr ?? '')
+                  .replace(/&quot;/g, '"')
+                  .replace(/&#39;/g, "'")
+                  .replace(/&amp;/g, '&');
+                let isAiImage = false;
+                try {
+                  const parsedSpec = JSON.parse(rawAttr) as { kind?: string };
+                  isAiImage = parsedSpec?.kind === 'ai_image';
+                } catch {
+                  isAiImage = /"kind"\s*:\s*"ai_image"/i.test(rawAttr);
+                }
+                if (isAiImage) {
+                  aiImageCount += 1;
+                  if (aiImageCount <= MAX_AI_IMAGE_FIGURES) return placeholder;
+                  warnings.push(`Đề vượt giới hạn ${MAX_AI_IMAGE_FIGURES} ảnh minh họa AI; ảnh bổ sung không được dựng.`);
+                  return `<figure class="doc-figure" data-figure-error="">[Ảnh minh họa vượt giới hạn ${MAX_AI_IMAGE_FIGURES} ảnh AI mỗi đề.]</figure>`;
+                }
+                academicFigureCount += 1;
+                if (academicFigureCount <= MAX_ACADEMIC_FIGURES) return placeholder;
+                warnings.push(`Đề vượt giới hạn ${MAX_ACADEMIC_FIGURES} hình vẽ học thuật; hình bổ sung không được dựng.`);
+                return `<figure class="doc-figure" data-figure-error="">[Hình vẽ vượt giới hạn ${MAX_ACADEMIC_FIGURES} hình học thuật mỗi đề.]</figure>`;
               },
             );
             const figureInput = block.html;

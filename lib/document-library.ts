@@ -70,6 +70,8 @@ export function validateDocuments(value: unknown, options: { strictStructure?: b
       || (doc.parentId !== undefined && typeof doc.parentId !== 'string')
       || (doc.sourceContentHash !== undefined && typeof doc.sourceContentHash !== 'string')
       || (doc.contentStatus !== undefined && !['complete', 'preview'].includes(doc.contentStatus))
+      || (doc.folder !== undefined && (typeof doc.folder !== 'string' || doc.folder.length > 120))
+      || (doc.pinned !== undefined && typeof doc.pinned !== 'boolean')
       || (doc.answerKeyQuestions !== undefined && (!Array.isArray(doc.answerKeyQuestions) || doc.answerKeyQuestions.length > 2000 || doc.answerKeyQuestions.some((question: unknown) => !validKeyQuestion(question))))) {
       throw new Error('Tài liệu trong kho đề không hợp lệ hoặc trùng mã.');
     }

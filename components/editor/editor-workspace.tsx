@@ -21,9 +21,11 @@ import {
   MessageSquareText,
   MoreHorizontal,
   PanelLeft,
+  Presentation,
   Printer,
   Scissors,
   Settings2,
+  Share2,
   Sparkles,
   SpellCheck,
   SplitSquareHorizontal,
@@ -87,6 +89,8 @@ import { examContentHash } from '@/lib/exam-revision';
 import { renderAnswerKeyHtml } from '@/lib/grading/answer-key-render';
 import type { AnswerKeyQuestion } from '@/lib/grading/rubric';
 import { ExportDialog } from './export-dialog';
+import { PresentationOverlay } from './presentation-overlay';
+import { ShareDialog } from './share-dialog';
 import { ReleaseDialog } from './release-dialog';
 import { RubricEditorDialog } from './rubric-editor-dialog';
 import { BankPickerDialog, type PickedBankNote } from './bank-picker-dialog';
@@ -180,6 +184,9 @@ export function EditorWorkspace({ docId }: { docId: string }) {
   const [referenceOpen, setReferenceOpen] = useState(false);
   const [referencePages, setReferencePages] = useState<ReferenceSourcePage[]>([]);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [presentationOpen, setPresentationOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [aiBusy, setAiBusy] = useState(false);
   const [canvasWidth, setCanvasWidth] = useState(0);
   const [sheetHeight, setSheetHeight] = useState(A4_HEIGHT);
 
@@ -310,6 +317,11 @@ export function EditorWorkspace({ docId }: { docId: string }) {
         : splitEmbeddedAnswerKey(html),
     [html, isAnswerKeyDoc],
   );
+  const presentationAnswerKey = useMemo(() => {
+    if (activeKey?.answerKeyQuestions?.length) return activeKey.answerKeyQuestions;
+    if (activeKey?.content) return parseAnswerKeyHtml(activeKey.content);
+    return [];
+  }, [activeKey]);
 
   const reviewReport = useMemo(
     () =>
@@ -1589,8 +1601,10 @@ export function EditorWorkspace({ docId }: { docId: string }) {
     };
   })();
 
-  const showEmptyPrompt = !isAnswerKeyDoc && !emptyPromptDismissed &&
+  const isDocBlank =
     !html.replace(/<[^>]+>/g, '').trim() && !/<(img|figure|table|svg)\b/i.test(html);
+  const showEmptyPrompt = !isAnswerKeyDoc && !emptyPromptDismissed && !aiBusy && isDocBlank;
+  const showDraftingSkeleton = !isAnswerKeyDoc && aiBusy && isDocBlank;
 
   return (
     <>
@@ -1891,6 +1905,35 @@ export function EditorWorkspace({ docId }: { docId: string }) {
                 </button>
               ) : null}
 
+              {!isAnswerKeyDoc && !isDocBlank ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      flush();
+                      setShareOpen(true);
+                    }}
+                    title="Chia sẻ link nội bộ cho Tổ chuyên môn góp ý hoặc nhân bản"
+                    className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-line bg-surface px-2.5 text-[12.5px] font-medium text-ink-2 transition-colors hover:border-accent/40 hover:bg-surface-2 hover:text-ink"
+                  >
+                    <Share2 className="size-3.5 text-accent" aria-hidden />
+                    <span className="hidden lg:inline">Chia sẻ</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      flush();
+                      setPresentationOpen(true);
+                    }}
+                    title="Chế độ chữa bài / Trình chiếu toàn màn hình cho lớp học"
+                    className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-line bg-surface px-2.5 text-[12.5px] font-medium text-ink-2 transition-colors hover:border-accent/40 hover:bg-surface-2 hover:text-ink"
+                  >
+                    <Presentation className="size-3.5 text-accent" aria-hidden />
+                    <span className="hidden md:inline">Chữa bài</span>
+                  </button>
+                </>
+              ) : null}
+
               <button
                 type="button"
                 onClick={() => openExport()}
@@ -1918,6 +1961,28 @@ export function EditorWorkspace({ docId }: { docId: string }) {
               >
                 {(close) => (
                   <div className="space-y-0.5 text-[12.5px]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        close();
+                        flush();
+                        setShareOpen(true);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-ink-2 hover:bg-surface-3 hover:text-ink"
+                    >
+                      <Share2 className="size-3.5 text-accent" aria-hidden /> Chia sẻ Tổ chuyên môn
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        close();
+                        flush();
+                        setPresentationOpen(true);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-ink-2 hover:bg-surface-3 hover:text-ink"
+                    >
+                      <Presentation className="size-3.5 text-accent" aria-hidden /> Chế độ chữa bài / Trình chiếu
+                    </button>
                     <button
                       type="button"
                       onClick={() => {
@@ -2188,6 +2253,46 @@ export function EditorWorkspace({ docId }: { docId: string }) {
                 </div>
               ) : null}
               <div className="relative">
+              {showDraftingSkeleton ? (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  data-ai-canvas-skeleton=""
+                  className="pointer-events-none absolute inset-x-8 top-12 z-20 mx-auto max-w-[660px] rounded-xl border border-line/80 bg-surface/95 p-6 shadow-xs backdrop-blur-[1px]"
+                >
+                  <div className="mb-4 flex items-center gap-2 text-[13px] font-semibold text-accent">
+                    <Loader2 className="size-4 animate-spin" aria-hidden />
+                    <span>Trợ lý AI đang soạn đề chuẩn A4…</span>
+                  </div>
+                  <div className="space-y-4 animate-pulse">
+                    <div className="grid grid-cols-2 gap-6">
+                      <div className="space-y-2">
+                        <div className="h-3 w-3/4 rounded bg-surface-3" />
+                        <div className="h-2.5 w-1/2 rounded bg-surface-3/80" />
+                      </div>
+                      <div className="space-y-2">
+                        <div className="ml-auto h-3 w-4/5 rounded bg-surface-3" />
+                        <div className="ml-auto h-2.5 w-3/5 rounded bg-surface-3/80" />
+                      </div>
+                    </div>
+                    <div className="mx-auto h-4 w-2/5 rounded bg-surface-3" />
+                    <div className="space-y-2.5 pt-2">
+                      <div className="h-3 w-full rounded bg-surface-3" />
+                      <div className="h-3 w-11/12 rounded bg-surface-3/80" />
+                      <div className="grid grid-cols-4 gap-3 pt-1">
+                        <div className="h-2.5 rounded bg-surface-3/70" />
+                        <div className="h-2.5 rounded bg-surface-3/70" />
+                        <div className="h-2.5 rounded bg-surface-3/70" />
+                        <div className="h-2.5 rounded bg-surface-3/70" />
+                      </div>
+                    </div>
+                    <div className="space-y-2.5 pt-2">
+                      <div className="h-3 w-5/6 rounded bg-surface-3" />
+                      <div className="h-3 w-3/4 rounded bg-surface-3/80" />
+                    </div>
+                  </div>
+                </div>
+              ) : null}
               {showEmptyPrompt ? (
                 <EmptyDocPromptCard
                   onOpenAi={!aiOpen ? () => {
@@ -2608,6 +2713,7 @@ export function EditorWorkspace({ docId }: { docId: string }) {
             onConsumedPendingPrompt={() => setPendingPrompt(null)}
             ocrTrigger={ocrTrigger}
             composerFocusRequest={composerFocusRequest}
+            onBusyChange={setAiBusy}
           />
         </div>
       </div>
@@ -2969,6 +3075,23 @@ export function EditorWorkspace({ docId }: { docId: string }) {
         examHtml={isAnswerKeyDoc ? sourceExam?.content : html}
         onClose={() => setRubricOpen(false)}
         onSave={saveStructuredKey}
+      />
+
+      <PresentationOverlay
+        open={presentationOpen}
+        onClose={() => setPresentationOpen(false)}
+        title={title.trim() || doc.title}
+        examHtml={isAnswerKeyDoc ? (sourceExam?.content ?? '') : html}
+        answerKeyQuestions={presentationAnswerKey}
+        onGenerateAnswerKey={!isAnswerKeyDoc ? () => void generateAnswerKey() : undefined}
+      />
+
+      <ShareDialog
+        open={shareOpen}
+        onClose={() => setShareOpen(false)}
+        docId={parentId}
+        docTitle={title.trim() || doc.title}
+        hasAnswerKey={hasAnswerKey}
       />
     </>
   );

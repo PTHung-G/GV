@@ -9,7 +9,9 @@
  * mistakes.
  */
 import { useCallback, useEffect, useState } from 'react';
-import { Loader2 } from 'lucide-react';
+import { useRouter } from 'next/navigation';
+import { Loader2, Sparkles } from 'lucide-react';
+import { useDocs } from '@/lib/docs-store';
 import { formatMark, gradingApi, GradingApiError, type SessionDetail } from '@/lib/grading-client';
 
 type Stats = {
@@ -35,6 +37,8 @@ function StatCard({ label, value, hint }: { label: string; value: string; hint?:
 }
 
 export function StatsTab({ session }: { session: SessionDetail }) {
+  const router = useRouter();
+  const { docs, create } = useDocs();
   const [stats, setStats] = useState<Stats | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -159,10 +163,62 @@ export function StatsTab({ session }: { session: SessionDetail }) {
               );
             })}
           </div>
-          {hardest.length > 0 && hardest[0].correctRate < 0.5 ? (
-            <p className="mt-3 border-t border-surface-3 pt-2 text-[12.5px] text-warn">
-              Câu khó nhất: {hardest.map((item) => `câu ${item.questionNo}`).join(', ')} — nên chữa lại trên lớp.
-            </p>
+          {hardest.length > 0 ? (
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-surface-3 pt-3">
+              <p className="text-[12.5px] text-warn">
+                {hardest[0].correctRate < 0.5
+                  ? `Câu khó nhất: ${hardest.map((item) => `Câu ${item.questionNo} (${Math.round(item.correctRate * 100)}%)`).join(', ')} — nên chữa lại trên lớp.`
+                  : `Các câu có tỉ lệ đúng thấp nhất: ${hardest.map((item) => `Câu ${item.questionNo} (${Math.round(item.correctRate * 100)}%)`).join(', ')}.`}
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  const sourceDoc = session.sourceExamId
+                    ? docs.find((d) => d.id === session.sourceExamId)
+                    : undefined;
+                  const targetNums = hardest.map((h) => h.questionNo);
+                  const details = hardest
+                    .map((h) => {
+                      const pct = Math.round(h.correctRate * 100);
+                      const dRow = stats.distractors.find((d) => d.questionNo === h.questionNo);
+                      const correct = answerOf.get(h.questionNo) ?? '';
+                      let trapNote = '';
+                      if (dRow && correct) {
+                        const topWrong = Object.entries(dRow.counts)
+                          .filter(([k, v]) => k !== correct && k !== '—' && v > 0)
+                          .sort((a, b) => b[1] - a[1])[0];
+                        if (topWrong) trapNote = `, nhiều em chọn nhầm ${topWrong[0]} (${topWrong[1]} bài)`;
+                      }
+                      return `Câu ${h.questionNo} (đúng ${pct}%${trapNote})`;
+                    })
+                    .join('; ');
+                  let excerpt = '';
+                  if (sourceDoc?.content) {
+                    const plain = sourceDoc.content.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+                    const picked: string[] = [];
+                    for (const num of targetNums) {
+                      const re = new RegExp(`((?:Câu|Bài)\\s+${num}\\b[\\s\\S]{0,420}?)(?=(?:Câu|Bài)\\s+\\d+\\b|$)`, 'iu');
+                      const m = re.exec(plain);
+                      if (m?.[1]) picked.push(m[1].trim());
+                    }
+                    if (picked.length) excerpt = `\n\nNội dung gốc các câu lớp hay sai:\n${picked.join('\n')}`;
+                  }
+                  const remedialPrompt = `Soạn phiếu ôn tập khắc phục lỗ hổng (khoảng 6 câu hỏi tương tự tăng dần độ khó, kèm đáp án & lời giải) dựa trên bài "${session.title}". Tập trung luyện lại các dạng bài lớp làm sai nhiều nhất: ${details}.${excerpt}`;
+                  const newId = create({
+                    title: `Phiếu ôn tập — ${session.title}`,
+                    content: '',
+                    subject: sourceDoc?.subject ?? '',
+                    grade: sourceDoc?.grade ?? null,
+                    folder: 'Ôn tập khắc phục',
+                  });
+                  router.push(`/doc/${newId}?initialPrompt=${encodeURIComponent(remedialPrompt)}`);
+                }}
+                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-accent/40 bg-accent-soft px-3 text-[12px] font-semibold text-accent transition-colors hover:bg-accent hover:text-white"
+              >
+                <Sparkles className="size-3.5" aria-hidden />
+                <span>Tạo phiếu ôn tập từ câu hay sai →</span>
+              </button>
+            </div>
           ) : null}
         </div>
       ) : null}

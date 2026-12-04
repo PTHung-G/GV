@@ -1,0 +1,41 @@
+{
+  "name": "Hỗ trợ giáo viên — Soạn đề & Chấm bài AI",
+  "short_name": "Hỗ trợ GV",
+  "description": "Soạn đề thi chuẩn A4 bằng AI, trộn mã đề, quản lý lớp học và quét phiếu chấm điểm OMR nhanh trên điện thoại.",
+  "start_url": "/hub",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#2563eb",
+  "lang": "vi",
+  "icons": [
+    {
+      "src": "/brand/favicon-light-white-180.png",
+      "sizes": "180x180",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/brand/icon-180.png",
+      "sizes": "180x180",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Quét bài OMR",
+      "short_name": "Quét bài",
+      "url": "/grading/capture"
+    },
+    {
+      "name": "Đề thi của tôi",
+      "short_name": "Kho đề",
+      "url": "/my-exams"
+    },
+    {
+      "name": "Chấm bài thi",
+      "short_name": "Chấm bài",
+      "url": "/grading"
+    }
+  ]
+}

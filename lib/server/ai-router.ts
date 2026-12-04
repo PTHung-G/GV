@@ -364,8 +364,11 @@ export async function hasActiveLiveProvider(requirements?: ModelRequirements): P
  *
  * Smart Routing Algorithm:
  * 1. Filters enabled endpoints with usable keys and the required capability.
- * 2. Classifies each endpoint:
- *    - `healthy` / `degraded`: immediately eligible in strict `priority` order.
+ * 2. When `opts.reasoning` is `'fast'` or `'deep'` (non-image calls), endpoints tagged
+ *    with that capability are prioritized first (preserving relative priority order),
+ *    followed by remaining eligible endpoints as automatic fallback.
+ * 3. Classifies each endpoint:
+ *    - `healthy` / `degraded`: immediately eligible in priority order.
  *    - `open` with expired cooldown (`circuit_open_until <= now()`): promoted to
  *      **half-open recovery probe** (only 1 concurrent request acquires the probe lock)
  *      in its natural priority position — so when Primary #1 cools down, traffic automatically
@@ -409,11 +412,19 @@ export async function resolveModelPipeline(opts?: ModelRequirements): Promise<Re
   }
 
   const now = Date.now();
-  const active: ResolvedCandidate[] = [];
-  const openSkipped: Array<{ candidate: ResolvedCandidate; openUntilMs: number }> = [];
+  const preferredReasoning =
+    !opts?.requiresImage && (opts?.reasoning === 'fast' || opts?.reasoning === 'deep')
+      ? opts.reasoning
+      : null;
+  const preferredActive: ResolvedCandidate[] = [];
+  const fallbackActive: ResolvedCandidate[] = [];
+  const openSkipped: Array<{ candidate: ResolvedCandidate; openUntilMs: number; matchesReasoning: boolean }> = [];
 
   for (const { row, apiKey } of configuredModels(rows, opts)) {
     const openUntilMs = row.circuit_open_until ? Date.parse(String(row.circuit_open_until)) : 0;
+    const matchesReasoning = preferredReasoning
+      ? (row.capabilities?.includes(preferredReasoning) ?? false)
+      : false;
 
     const baseCandidate: ResolvedCandidate = {
       id: row.id,
@@ -434,8 +445,13 @@ export async function resolveModelPipeline(opts?: ModelRequirements): Promise<Re
       isHalfOpenProbe: false,
     };
 
+    const pushActive = (candidate: ResolvedCandidate) => {
+      if (matchesReasoning) preferredActive.push(candidate);
+      else fallbackActive.push(candidate);
+    };
+
     if (row.health_status !== 'open') {
-      active.push(baseCandidate);
+      pushActive(baseCandidate);
       continue;
     }
 
@@ -444,7 +460,7 @@ export async function resolveModelPipeline(opts?: ModelRequirements): Promise<Re
       const lockUntil = activeHalfOpenProbes.get(row.id) ?? 0;
       if (lockUntil <= now) {
         activeHalfOpenProbes.set(row.id, now + HALF_OPEN_LOCK_MS);
-        active.push({ ...baseCandidate, isHalfOpenProbe: true });
+        pushActive({ ...baseCandidate, isHalfOpenProbe: true });
         void logPipelineEvent({
           endpointId: row.id,
           endpointName: row.name,
@@ -456,16 +472,20 @@ export async function resolveModelPipeline(opts?: ModelRequirements): Promise<Re
       }
     }
 
-    openSkipped.push({ candidate: baseCandidate, openUntilMs });
+    openSkipped.push({ candidate: baseCandidate, openUntilMs, matchesReasoning });
   }
 
   // If at least one healthy/half-open model exists, use ONLY those (skipping known-broken circuits!).
-  // Safety net: if ALL models are open, try them in order of earliest cooldown expiry.
+  // Preferred reasoning endpoints (fast/deep) go first, with remaining endpoints as seamless fallback.
+  const active = [...preferredActive, ...fallbackActive];
   if (active.length > 0) {
     return active;
   }
 
-  openSkipped.sort((a, b) => a.openUntilMs - b.openUntilMs);
+  openSkipped.sort((a, b) => {
+    if (a.matchesReasoning !== b.matchesReasoning) return a.matchesReasoning ? -1 : 1;
+    return a.openUntilMs - b.openUntilMs;
+  });
   return openSkipped.map((x) => x.candidate);
 }
 

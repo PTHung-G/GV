@@ -1,7 +1,8 @@
 'use client';
 
+import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Download, FileSpreadsheet, Loader2, Pencil, Plus, Trash2, Upload, Users } from 'lucide-react';
+import { ClipboardList, Download, FileSpreadsheet, Loader2, Pencil, Plus, Trash2, Upload, Users } from 'lucide-react';
 import { AppFrame } from '@/components/shell/app-frame';
 import { ShellHeader } from '@/components/shell/app-shell';
 import { Button } from '@/components/ui/button';
@@ -10,9 +11,11 @@ import { Dialog } from '@/components/ui/dialog';
 import { useAuth } from '@/lib/auth-context';
 import { basePath } from '@/lib/api-url';
 import {
+  classifyScoreRank,
   downloadClassRosterXlsx,
   downloadRosterTemplateCsv,
   downloadRosterTemplateXlsx,
+  downloadXlsxSheet,
   formatRosterPreviewText,
   parseRosterFile,
   parseRosterLines,
@@ -37,11 +40,36 @@ type ClassDetail = {
   students: StudentRow[];
 };
 
+type GradebookSession = {
+  id: string;
+  title: string;
+  status: string;
+  createdAt: string;
+  totalPoints: number;
+};
+
+type GradebookScore = {
+  sessionId: string;
+  studentId: string | null;
+  studentCode: string | null;
+  studentName: string | null;
+  totalScore: number | null;
+  status: string;
+};
+
+type ClassGradebook = {
+  sessions: GradebookSession[];
+  scores: GradebookScore[];
+};
+
 export function ClassesManager() {
   const { user, ready, openDialog } = useAuth();
   const [classes, setClasses] = useState<ClassSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<ClassDetail | null>(null);
+  const [activeTab, setActiveTab] = useState<'roster' | 'gradebook'>('roster');
+  const [gradebook, setGradebook] = useState<ClassGradebook | null>(null);
+  const [gradebookLoading, setGradebookLoading] = useState(false);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -124,9 +152,120 @@ export function ClassesManager() {
   }, [loadList]);
 
   useEffect(() => {
-    if (selectedId) void loadDetail(selectedId);
-    else setDetail(null);
+    if (selectedId) {
+      void loadDetail(selectedId);
+      setGradebook(null);
+      setGradebookLoading(true);
+      let active = true;
+      fetch(basePath(`/api/classes/${selectedId}/gradebook`), { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d: ClassGradebook | null) => {
+          if (active && d) setGradebook(d);
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (active) setGradebookLoading(false);
+        });
+      return () => {
+        active = false;
+      };
+    }
+    setDetail(null);
+    setGradebook(null);
   }, [selectedId, loadDetail]);
+
+  const gradebookMatrix = useMemo(() => {
+    if (!detail || !gradebook) return null;
+    const sessions = gradebook.sessions;
+    const byStudent = new Map<string, Map<string, number>>();
+    const byCode = new Map<string, string>();
+    const byName = new Map<string, string>();
+    for (const st of detail.students) {
+      byStudent.set(st.id, new Map());
+      if (st.code?.trim()) byCode.set(st.code.trim().toLowerCase(), st.id);
+      byName.set(st.name.trim().toLowerCase(), st.id);
+    }
+    for (const sc of gradebook.scores) {
+      if (sc.totalScore === null || !Number.isFinite(sc.totalScore)) continue;
+      const targetStudentId =
+        (sc.studentId && byStudent.has(sc.studentId) ? sc.studentId : null) ??
+        (sc.studentCode ? byCode.get(sc.studentCode.trim().toLowerCase()) ?? null : null) ??
+        (sc.studentName ? byName.get(sc.studentName.trim().toLowerCase()) ?? null : null);
+      if (targetStudentId) {
+        byStudent.get(targetStudentId)!.set(sc.sessionId, sc.totalScore);
+      }
+    }
+
+    const rows = detail.students.map((st) => {
+      const scoreMap = byStudent.get(st.id) ?? new Map<string, number>();
+      const values = sessions
+        .map((s) => scoreMap.get(s.id))
+        .filter((v): v is number => v !== undefined);
+      const avg = values.length
+        ? Math.round((values.reduce((a, b) => a + b, 0) / values.length) * 100) / 100
+        : null;
+      return { student: st, scoreMap, avg };
+    });
+
+    const sessionAverages = sessions.map((s) => {
+      const vals = rows
+        .map((r) => r.scoreMap.get(s.id))
+        .filter((v): v is number => v !== undefined);
+      return vals.length ? Math.round((vals.reduce((a, b) => a + b, 0) / vals.length) * 100) / 100 : null;
+    });
+
+    const overallVals = rows.map((r) => r.avg).filter((v): v is number => v !== null);
+    const overallAvg = overallVals.length
+      ? Math.round((overallVals.reduce((a, b) => a + b, 0) / overallVals.length) * 100) / 100
+      : null;
+
+    return { sessions, rows, sessionAverages, overallAvg };
+  }, [detail, gradebook]);
+
+  const exportGradebookXlsx = () => {
+    if (!detail || !gradebookMatrix) return;
+    const fmt = (n: number | null | undefined) =>
+      n === null || n === undefined ? '' : String(n).replace('.', ',');
+    const header = [
+      'STT',
+      'SBD',
+      'Họ và tên',
+      ...gradebookMatrix.sessions.map((s) => s.title),
+      'Điểm TB',
+      'Xếp loại',
+    ];
+    const body = gradebookMatrix.rows.map((r, idx) => [
+      String(idx + 1),
+      r.student.code ?? '',
+      r.student.name,
+      ...gradebookMatrix.sessions.map((s) => fmt(r.scoreMap.get(s.id))),
+      fmt(r.avg),
+      classifyScoreRank(r.avg, 10),
+    ]);
+    const footer = [
+      '',
+      '',
+      'Trung bình cả lớp',
+      ...gradebookMatrix.sessionAverages.map((a) => fmt(a)),
+      fmt(gradebookMatrix.overallAvg),
+      '',
+    ];
+    const safeName =
+      detail.name
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/đ/g, 'd')
+        .replace(/Đ/g, 'D')
+        .replace(/[^a-zA-Z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .toLowerCase() || 'lop';
+    downloadXlsxSheet({
+      rows: [header, ...body, footer],
+      sheetName: `SoDiem_${safeName}`.slice(0, 31),
+      filename: `so-diem-lop-${safeName}.xlsx`,
+      colWidths: [6, 12, 28, ...gradebookMatrix.sessions.map(() => 16), 12, 12],
+    });
+  };
 
   const createClass = async () => {
     if (!newName.trim() || busy) return;
@@ -351,6 +490,165 @@ export function ClassesManager() {
                         </div>
                       </div>
 
+                      {/* Roster vs Cumulative Gradebook tabs */}
+                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-b border-line pb-2">
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setActiveTab('roster')}
+                            className={`inline-flex h-8 items-center gap-1.5 rounded-md px-3 text-[12.5px] font-medium transition-colors ${
+                              activeTab === 'roster'
+                                ? 'bg-accent-soft font-semibold text-accent'
+                                : 'text-ink-3 hover:bg-surface-2 hover:text-ink'
+                            }`}
+                          >
+                            <Users className="size-3.5" />
+                            <span>Danh sách ({detail.students.length})</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setActiveTab('gradebook')}
+                            className={`inline-flex h-8 items-center gap-1.5 rounded-md px-3 text-[12.5px] font-medium transition-colors ${
+                              activeTab === 'gradebook'
+                                ? 'bg-accent-soft font-semibold text-accent'
+                                : 'text-ink-3 hover:bg-surface-2 hover:text-ink'
+                            }`}
+                          >
+                            <ClipboardList className="size-3.5" />
+                            <span>Sổ điểm lớp ({gradebook?.sessions.length ?? 0} đợt)</span>
+                          </button>
+                        </div>
+                        {activeTab === 'gradebook' && gradebookMatrix && gradebookMatrix.sessions.length > 0 ? (
+                          <Button variant="outline" size="sm" onClick={exportGradebookXlsx}>
+                            <FileSpreadsheet className="size-3.5 text-ok" />
+                            Xuất Sổ điểm (.xlsx)
+                          </Button>
+                        ) : null}
+                      </div>
+
+                      {activeTab === 'gradebook' ? (
+                        <div className="mt-4">
+                          {gradebookLoading ? (
+                            <div className="flex justify-center py-12">
+                              <Loader2 className="size-5 animate-spin text-ink-4" />
+                            </div>
+                          ) : !gradebookMatrix || gradebookMatrix.sessions.length === 0 ? (
+                            <div className="rounded-lg border border-dashed border-line-strong bg-surface-2 px-4 py-10 text-center">
+                              <p className="text-sm font-semibold text-ink">Chưa có đợt chấm nào gắn với lớp {detail.name}</p>
+                              <p className="mt-1 text-xs text-ink-3">
+                                Khi tạo đợt chấm mới và chọn lớp này, điểm từng bài kiểm tra sẽ tự động tổng hợp vào sổ điểm học kỳ.
+                              </p>
+                              <Link
+                                href="/grading/new"
+                                className="mt-3 inline-flex h-8 items-center rounded-md bg-accent px-3.5 text-xs font-semibold text-white hover:bg-accent-hover"
+                              >
+                                Tạo đợt chấm mới →
+                              </Link>
+                            </div>
+                          ) : (
+                            <div className="overflow-x-auto rounded-md border border-line">
+                              <table className="w-full border-collapse text-[13px]">
+                                <thead>
+                                  <tr className="bg-surface-2 text-left text-xs text-ink-3">
+                                    <th className="w-10 border-b border-line px-2.5 py-2">#</th>
+                                    <th className="w-20 border-b border-line px-2.5 py-2">SBD</th>
+                                    <th className="min-w-[160px] border-b border-line px-2.5 py-2">Họ và tên</th>
+                                    {gradebookMatrix.sessions.map((s) => (
+                                      <th
+                                        key={s.id}
+                                        className="min-w-[110px] border-b border-line px-2.5 py-2 text-right"
+                                      >
+                                        <Link
+                                          href={`/grading/${s.id}`}
+                                          className="block truncate font-medium text-accent hover:underline"
+                                          title={s.title}
+                                        >
+                                          {s.title}
+                                        </Link>
+                                        <span className="text-[10.5px] font-normal text-ink-4">
+                                          {new Date(s.createdAt).toLocaleDateString('vi-VN')}
+                                        </span>
+                                      </th>
+                                    ))}
+                                    <th className="w-20 border-b border-line px-2.5 py-2 text-right font-semibold text-ink">
+                                      Điểm TB
+                                    </th>
+                                    <th className="w-24 border-b border-line px-2.5 py-2 text-right">Xếp loại</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {gradebookMatrix.rows.map((row, idx) => {
+                                    const rank = classifyScoreRank(row.avg, 10);
+                                    return (
+                                      <tr key={row.student.id} className="hover:bg-surface-2">
+                                        <td className="border-b border-surface-3 px-2.5 py-2 text-xs text-ink-4">
+                                          {idx + 1}
+                                        </td>
+                                        <td className="border-b border-surface-3 px-2.5 py-2 font-mono text-xs text-ink-3">
+                                          {row.student.code || '—'}
+                                        </td>
+                                        <td className="border-b border-surface-3 px-2.5 py-2 font-medium text-ink">
+                                          {row.student.name}
+                                        </td>
+                                        {gradebookMatrix.sessions.map((s) => {
+                                          const val = row.scoreMap.get(s.id);
+                                          return (
+                                            <td
+                                              key={s.id}
+                                              className="border-b border-surface-3 px-2.5 py-2 text-right tabular-nums text-ink-2"
+                                            >
+                                              {val !== undefined ? String(val).replace('.', ',') : '—'}
+                                            </td>
+                                          );
+                                        })}
+                                        <td className="border-b border-surface-3 px-2.5 py-2 text-right font-semibold tabular-nums text-ink">
+                                          {row.avg !== null ? String(row.avg).replace('.', ',') : '—'}
+                                        </td>
+                                        <td className="border-b border-surface-3 px-2.5 py-2 text-right text-xs">
+                                          {rank ? (
+                                            <span
+                                              className={
+                                                rank === 'Giỏi'
+                                                  ? 'rounded bg-ok-soft px-1.5 py-0.5 font-semibold text-ok'
+                                                  : rank === 'Chưa đạt'
+                                                    ? 'rounded bg-warn-soft px-1.5 py-0.5 font-semibold text-warn'
+                                                    : 'rounded bg-surface-3 px-1.5 py-0.5 font-medium text-ink-2'
+                                              }
+                                            >
+                                              {rank}
+                                            </span>
+                                          ) : (
+                                            '—'
+                                          )}
+                                        </td>
+                                      </tr>
+                                    );
+                                  })}
+                                </tbody>
+                                <tfoot>
+                                  <tr className="bg-surface-2 font-semibold text-ink">
+                                    <td colSpan={3} className="px-2.5 py-2 text-xs uppercase tracking-wide text-ink-3">
+                                      Trung bình cả lớp
+                                    </td>
+                                    {gradebookMatrix.sessionAverages.map((avg, idx) => (
+                                      <td key={idx} className="px-2.5 py-2 text-right tabular-nums">
+                                        {avg !== null ? String(avg).replace('.', ',') : '—'}
+                                      </td>
+                                    ))}
+                                    <td className="px-2.5 py-2 text-right tabular-nums text-accent">
+                                      {gradebookMatrix.overallAvg !== null
+                                        ? String(gradebookMatrix.overallAvg).replace('.', ',')
+                                        : '—'}
+                                    </td>
+                                    <td className="px-2.5 py-2" />
+                                  </tr>
+                                </tfoot>
+                              </table>
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <>
                       <div className="mt-3 flex flex-wrap gap-2">
                         <Input
                           value={quickCode}
@@ -490,6 +788,8 @@ export function ClassesManager() {
                           </tbody>
                         </table>
                       </div>
+                        </>
+                      )}
                     </div>
                   )}
                 </section>

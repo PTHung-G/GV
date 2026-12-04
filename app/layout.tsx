@@ -20,6 +20,7 @@ export const metadata: Metadata = {
   description:
     'Nền tảng Hỗ trợ giáo viên: soạn đề thi AI trên trang A4, quản lý ngân hàng câu hỏi, sinh bộ mã đề trộn & phiếu tô OMR, và chấm điểm tự động.',
   applicationName: APP_NAME,
+  manifest: `${base}/manifest.webmanifest`,
   icons: {
     icon: [{ url: `${base}/brand/favicon-light-white-32.png`, sizes: '32x32', type: 'image/png' }],
     apple: [{ url: `${base}/brand/favicon-light-white-180.png`, sizes: '180x180' }],

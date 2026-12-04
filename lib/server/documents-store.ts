@@ -27,10 +27,16 @@ type DocumentRow = {
   source_id: string | null;
   shared: boolean | null;
   author_name: string | null;
+  folder: string | null;
+  pinned: boolean | null;
   revision: string;
   created_at: Date;
   updated_at: Date;
 };
+
+const DOCUMENT_COLUMNS = `id, kind, parent_id, title, subject, grade, content, structure,
+        answer_key_questions, source_content_hash, content_status,
+        source_id, shared, author_name, folder, pinned, revision, created_at, updated_at`;
 
 function rowToDoc(row: DocumentRow): ExamDoc {
   return {
@@ -50,6 +56,8 @@ function rowToDoc(row: DocumentRow): ExamDoc {
     ...(row.source_id ? { sourceId: row.source_id } : {}),
     ...(row.shared !== null ? { shared: row.shared } : {}),
     ...(row.author_name ? { authorName: row.author_name } : {}),
+    ...(row.folder?.trim() ? { folder: row.folder.trim() } : {}),
+    ...(row.pinned ? { pinned: true } : {}),
   };
 }
 
@@ -58,8 +66,8 @@ async function upsertDocRow(client: PoolClient, ownerId: string, doc: ExamDoc): 
     `insert into documents (
        owner_id, id, kind, parent_id, title, subject, grade, content,
        structure, answer_key_questions, source_content_hash, content_status,
-       source_id, shared, author_name, revision, created_at, updated_at
-     ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11, $12, $13, $14, $15, 1, $16::timestamptz, $17::timestamptz)
+       source_id, shared, author_name, folder, pinned, revision, created_at, updated_at
+     ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11, $12, $13, $14, $15, $16, $17, 1, $18::timestamptz, $19::timestamptz)
      on conflict (owner_id, id) do update set
        kind = excluded.kind,
        parent_id = excluded.parent_id,
@@ -74,6 +82,8 @@ async function upsertDocRow(client: PoolClient, ownerId: string, doc: ExamDoc): 
        source_id = excluded.source_id,
        shared = excluded.shared,
        author_name = excluded.author_name,
+       folder = excluded.folder,
+       pinned = excluded.pinned,
        revision = documents.revision + 1,
        updated_at = excluded.updated_at`,
     [
@@ -92,6 +102,8 @@ async function upsertDocRow(client: PoolClient, ownerId: string, doc: ExamDoc): 
       doc.sourceId ?? null,
       doc.shared ?? null,
       doc.authorName ?? null,
+      (doc.folder ?? '').trim().slice(0, 120),
+      Boolean(doc.pinned),
       doc.createdAt || new Date().toISOString(),
       doc.updatedAt || new Date().toISOString(),
     ],
@@ -136,12 +148,10 @@ async function bumpLibraryRevision(
 export async function getOwnerLibrary(ownerId: string): Promise<{ documents: ExamDoc[]; revision: number }> {
   const [rows, meta] = await Promise.all([
     query<DocumentRow>(
-      `select id, kind, parent_id, title, subject, grade, content, structure,
-              answer_key_questions, source_content_hash, content_status,
-              source_id, shared, author_name, revision, created_at, updated_at
+      `select ${DOCUMENT_COLUMNS}
          from documents
         where owner_id = $1
-        order by updated_at desc, created_at desc`,
+        order by pinned desc, updated_at desc, created_at desc`,
       [ownerId],
     ),
     queryOne<{ revision: string; documents: unknown[] }>(
@@ -194,9 +204,7 @@ export async function getOwnerDocument(
   docId: string,
 ): Promise<{ document: ExamDoc; docRevision: number } | null> {
   const row = await queryOne<DocumentRow>(
-    `select id, kind, parent_id, title, subject, grade, content, structure,
-            answer_key_questions, source_content_hash, content_status,
-            source_id, shared, author_name, revision, created_at, updated_at
+    `select ${DOCUMENT_COLUMNS}
        from documents
       where owner_id = $1 and id = $2`,
     [ownerId, docId],
@@ -236,9 +244,7 @@ export async function putOwnerDocument(
     await upsertDocRow(client, ownerId, doc);
     const revision = await bumpLibraryRevision(client, ownerId);
     const saved = await client.query<DocumentRow>(
-      `select id, kind, parent_id, title, subject, grade, content, structure,
-              answer_key_questions, source_content_hash, content_status,
-              source_id, shared, author_name, revision, created_at, updated_at
+      `select ${DOCUMENT_COLUMNS}
          from documents where owner_id = $1 and id = $2`,
       [ownerId, docId],
     );
@@ -277,9 +283,7 @@ export async function importOwnerDocuments(
 
   return withTransaction(async (client) => {
     const currentRows = await client.query<DocumentRow>(
-      `select id, kind, parent_id, title, subject, grade, content, structure,
-              answer_key_questions, source_content_hash, content_status,
-              source_id, shared, author_name, revision, created_at, updated_at
+      `select ${DOCUMENT_COLUMNS}
          from documents where owner_id = $1`,
       [ownerId],
     );

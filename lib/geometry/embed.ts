@@ -14,7 +14,8 @@ import { LatexUnavailableError, compileTikz, figurePrefix, namespaceSvgIds } fro
 import { generateExamImage } from '@/lib/server/image-gen';
 import { resolveGeneratedImageSrc } from '@/lib/generated-image';
 
-const MAX_FIGURES = 8;
+const MAX_FIGURES = 10;
+const MAX_AI_IMAGES = 4;
 
 const PLACEHOLDER =
   /<figure\b[^>]*?data-figure(?:-spec)?\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>[\s\S]*?<\/figure>/gi;
@@ -38,6 +39,7 @@ export async function embedFigures(
   }
 
   let drawn = 0;
+  let aiImageDrawn = 0;
   for (const match of usable) {
     onProgress?.(drawn, usable.length);
     const raw = (match[1] ?? match[2] ?? '').trim();
@@ -57,6 +59,12 @@ export async function embedFigures(
     try {
       const kind = (spec as { kind?: string }).kind;
       if (kind === 'ai_image') {
+        aiImageDrawn += 1;
+        if (aiImageDrawn > MAX_AI_IMAGES) {
+          warnings.push(`Đề vượt giới hạn ${MAX_AI_IMAGES} ảnh minh họa AI; ảnh bổ sung không được dựng.`);
+          replacements.push({ from: whole, to: failedFigure(`Vượt giới hạn ${MAX_AI_IMAGES} ảnh AI mỗi đề.`, blockAttr) });
+          continue;
+        }
         const aiSpec = spec as unknown as {
           prompt?: string;
           style?: string | null;

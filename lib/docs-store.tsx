@@ -41,6 +41,10 @@ export type ExamDoc = {
   answerKeyQuestions?: AnswerKeyQuestion[];
   sourceContentHash?: string;
   contentStatus?: 'complete' | 'preview';
+  /** Optional teacher-defined folder/category (e.g., "Giữa kỳ 1", "Ôn thi vào 10"). */
+  folder?: string;
+  /** Synced pinned state in /my-exams. */
+  pinned?: boolean;
 };
 
 type DocsState = {
@@ -223,13 +227,50 @@ export function DocsProvider({ children }: { children: React.ReactNode }) {
       try {
         while (state.enabled && state.pending !== state.saved) {
           const outgoing = state.pending;
-          const res = await fetch(basePath('/api/documents'), {
-            method: 'PUT', headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ ownerId: owner, revision: state.revision, documents: JSON.parse(outgoing) }),
+          const prevDocs = JSON.parse(state.saved) as ExamDoc[];
+          const nextDocs = JSON.parse(outgoing) as ExamDoc[];
+          const prevMap = new Map(prevDocs.map((d) => [d.id, d]));
+          const nextMap = new Map(nextDocs.map((d) => [d.id, d]));
+          const added = nextDocs.filter((d) => !prevMap.has(d.id));
+          const removed = prevDocs.filter((d) => !nextMap.has(d.id));
+          const modified = nextDocs.filter((d) => {
+            const old = prevMap.get(d.id);
+            return old !== undefined && JSON.stringify(old) !== JSON.stringify(d);
           });
+
+          let res: Response;
+          // Per-document fast path: avoid re-uploading the entire library on single-doc edits or deletes.
+          if (added.length === 0 && removed.length === 0 && modified.length === 1) {
+            const single = modified[0];
+            res = await fetch(basePath(`/api/documents/${encodeURIComponent(single.id)}`), {
+              method: 'PUT',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ ownerId: owner, document: single }),
+            });
+          } else if (
+            added.length === 0 &&
+            modified.length === 0 &&
+            removed.length >= 1 &&
+            (() => {
+              const root = removed.find((d) => d.kind !== 'answer-key') ?? removed[0];
+              return removed.every((d) => d.id === root.id || d.parentId === root.id);
+            })()
+          ) {
+            const root = removed.find((d) => d.kind !== 'answer-key') ?? removed[0];
+            res = await fetch(basePath(`/api/documents/${encodeURIComponent(root.id)}`), {
+              method: 'DELETE',
+            });
+          } else {
+            res = await fetch(basePath('/api/documents'), {
+              method: 'PUT',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ ownerId: owner, revision: state.revision, documents: nextDocs }),
+            });
+          }
+
           const data = await res.json();
           if (!res.ok) throw new Error(data.error || 'Không lưu được kho đề lên tài khoản.');
-          state.revision = data.revision;
+          if (typeof data.revision === 'number') state.revision = data.revision;
           state.saved = outgoing;
           if (!state.enabled) return;
           localStorage.setItem(`sdt.docs.account.${owner}`, JSON.stringify({ revision: state.revision, documents: JSON.parse(state.pending), dirty: state.pending !== state.saved }));

@@ -285,7 +285,8 @@ export function NewSessionWizard() {
 
   useEffect(() => {
     if (!ready) return;
-    const id = new URLSearchParams(window.location.search).get('examId');
+    const params = new URLSearchParams(window.location.search);
+    const id = params.get('examId') ?? params.get('docId');
     if (!id) return;
     setPreselectedExamId(id);
     const found = docs.find(

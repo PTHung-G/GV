@@ -35,3 +35,6 @@ Disallow: /question-bank
 Disallow: /my-exams
 Disallow: /classes
 Disallow: /memory
+Disallow: /share/
+
+Sitemap: https://aisupport.vn/sitemap.xml

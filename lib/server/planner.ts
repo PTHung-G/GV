@@ -156,6 +156,83 @@ export async function plan(
     }
   }
 
+  // Deterministic fast-paths for unambiguous single-turn teacher commands (avoids an extra planner LLM round-trip).
+  if (isEditorPage && !isHowTo && !body.plannerHistory?.length && !notesBlock && !body.selection?.trim()) {
+    // 1. Explicit full exam generation on an empty canvas (e.g. Hub quick prompts or detailed "Soạn đề...")
+    if (
+      !hasEditableContent &&
+      !hasSelectedSource &&
+      message.length >= 24 &&
+      /^(?:hãy\s+|nhờ bạn\s+)?(?:soạn|tạo|viết)\s+(?:giúp\s+(?:tôi|mình)\s+)?(?:cho\s+(?:tôi|mình)\s+)?(?:một\s+|1\s+)?đề(?=\s|$)/iu.test(message)
+    ) {
+      const signals = [
+        /(?:toán|vật\s*l[ýí]|h[óo]a|sinh|tiếng\s*anh|ngữ\s*văn|lịch\s*sử|địa\s*l[ýí]|tin\s*học|gdcd|ktpl|khtn|lớp\s*\d+)/iu.test(message),
+        /\d+\s*phút(?=\s|[,.;:!?)]|$)/iu.test(message),
+        /\d+\s*(?:câu|bài|ý)(?=\s|[,.;:!?)]|$)|(?:trắc\s*nghiệm|tự\s*luận|đúng\s*\/?\s*sai|trả\s*lời\s*ngắn)/iu.test(message),
+      ].filter(Boolean).length;
+      if (signals >= 2) {
+        return {
+          plan: normalize({
+            decision: 'proceed',
+            task_kind: 'generate',
+            tool: 'generate_exam',
+            action: 'replace',
+            operations: ['chat'],
+            template_prompt: message,
+            steps: [
+              'Phân tích cấu trúc & thang điểm yêu cầu',
+              'Soạn đầy đủ câu hỏi chuẩn đề thi A4',
+              'Rà soát công thức, điểm & hình vẽ',
+            ],
+          }),
+          model: 'local-exam-routing',
+        };
+      }
+    }
+
+    // 2. Explicit exam review / audit command on a non-empty exam (without edit verbs)
+    if (
+      hasEditableContent &&
+      /^(?:hãy\s+)?(?:đánh giá|rà soát|soát lỗi|kiểm tra(?:\s+lỗi)?|nhận xét)\s+(?:lại\s+)?(?:toàn bộ\s+)?đề(?:\s+(?:này|thi|đang mở))?(?:\s+[\s\S]{0,60})?[.!?]*$/iu.test(message) &&
+      !/(?:^|[^\p{L}])(?:sửa|chỉnh|viết lại|thêm|xóa|đổi|bổ sung|tạo|soạn)(?:$|[^\p{L}])/iu.test(message)
+    ) {
+      return {
+        plan: normalize({
+          decision: 'proceed',
+          task_kind: 'direct_reply',
+          tool: 'review_exam',
+          operations: [],
+          steps: [
+            'Đọc toàn bộ đề đang mở',
+            'Kiểm tra logic chuyên môn, chính tả và thang điểm',
+            'Tổng hợp nhận xét và gợi ý chỉnh sửa',
+          ],
+        }),
+        model: 'local-review-routing',
+      };
+    }
+
+    // 3. Explicit standalone answer-key generation command on a non-empty exam
+    if (
+      hasEditableContent &&
+      /^(?:hãy\s+)?(?:tạo|soạn|lập|làm)\s+(?:giúp\s+(?:tôi|mình)\s+)?(?:cho\s+(?:tôi|mình)\s+)?(?:bảng\s+)?(?:đáp án|lời giải|barem|hướng dẫn chấm)(?:\s+(?:và|&)\s+(?:đáp án|lời giải|barem|hướng dẫn chấm))?(?:\s+(?:chi tiết|đầy đủ))?(?:\s+cho\s+đề(?:\s+(?:này|thi|đang mở))?)?[.!?]*$/iu.test(message)
+    ) {
+      return {
+        plan: normalize({
+          decision: 'proceed',
+          task_kind: 'ui_action',
+          tool: 'generate_answer_key',
+          operations: [],
+          steps: [
+            'Đọc các câu hỏi trong đề',
+            'Tạo đáp án và barem chi tiết sang tab Đáp án',
+          ],
+        }),
+        model: 'local-answer-key-routing',
+      };
+    }
+  }
+
   const context = [
     body.pagePath ? `Trang hiện tại của người dùng: ${body.pagePath} (${isEditorPage ? 'TRONG trình soạn đề' : 'NGOÀI trình soạn đề — KHÔNG được dùng patch_questions/generate_exam/generate_answer_key/open_release'})` : '',
     isEditorPage && !hasEditableContent ? 'Đề đang mở: trống.' : compactedExam ? `Đề đang mở:\n${compactedExam}` : '',

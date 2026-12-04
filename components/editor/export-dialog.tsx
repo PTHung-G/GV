@@ -1,7 +1,8 @@
 'use client';
 
+import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FileDown, Layers, Loader2, Printer, Sparkles, X } from 'lucide-react';
+import { FileDown, GraduationCap, Layers, Loader2, Printer, Sparkles, X } from 'lucide-react';
 import { basePath } from '@/lib/api-url';
 import { exportKeyStatus, exportPrintHtml, type ExportSnapshot } from '@/lib/editor-export';
 import { splitEmbeddedAnswerKey } from '@/lib/exam-answer-split';
@@ -398,8 +399,23 @@ export function ExportDialog({
           </div>
         </div>
 
-        <footer className="flex flex-wrap items-center justify-end gap-2 border-t border-line bg-surface-2 px-5 py-3">
-          <div className="flex items-center gap-2">
+        <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-line bg-surface-2 px-5 py-3">
+          <div>
+            {snapshot.sourceExamId ? (
+              <Link
+                href={`/grading/new?examId=${encodeURIComponent(snapshot.sourceExamId)}`}
+                onClick={() => {
+                  triggerSilentBankSync();
+                  onClose();
+                }}
+                className="inline-flex h-9 items-center gap-1.5 rounded-md border border-accent/35 bg-accent-soft/60 px-3.5 text-[13px] font-medium text-accent transition-colors hover:bg-accent hover:text-white"
+              >
+                <GraduationCap className="size-4" aria-hidden />
+                <span>Chấm bài cho đề này →</span>
+              </Link>
+            ) : null}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={onClose}

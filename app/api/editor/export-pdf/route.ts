@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { NextRequest, NextResponse } from 'next/server';
@@ -15,7 +16,61 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 const pdfSemaphore = new Semaphore(2);
+const BROWSER_IDLE_MS = 180_000;
+const MAX_JOBS_PER_BROWSER = 40;
+const MAX_PDF_CACHE_ITEMS = 20;
+const PDF_CACHE_TTL_MS = 10 * 60_000;
+
 let cachedBrowser: Browser | null = null;
+let browserJobs = 0;
+let browserIdleTimer: ReturnType<typeof setTimeout> | null = null;
+
+const pdfCache = new Map<string, { bytes: Uint8Array; expiresAt: number }>();
+
+function getCachedPdf(hash: string): Uint8Array | null {
+  const entry = pdfCache.get(hash);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    pdfCache.delete(hash);
+    return null;
+  }
+  // Refresh LRU order
+  pdfCache.delete(hash);
+  pdfCache.set(hash, entry);
+  return entry.bytes;
+}
+
+function setCachedPdf(hash: string, bytes: Uint8Array) {
+  if (bytes.byteLength > 8_000_000) return; // Don't pin huge PDFs in memory
+  if (pdfCache.has(hash)) pdfCache.delete(hash);
+  pdfCache.set(hash, { bytes, expiresAt: Date.now() + PDF_CACHE_TTL_MS });
+  while (pdfCache.size > MAX_PDF_CACHE_ITEMS) {
+    const oldestKey = pdfCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    pdfCache.delete(oldestKey);
+  }
+}
+
+async function closeCachedBrowser() {
+  if (browserIdleTimer) {
+    clearTimeout(browserIdleTimer);
+    browserIdleTimer = null;
+  }
+  const b = cachedBrowser;
+  cachedBrowser = null;
+  browserJobs = 0;
+  if (b) {
+    await b.close().catch(() => {});
+  }
+}
+
+function scheduleBrowserIdleClose() {
+  if (browserIdleTimer) clearTimeout(browserIdleTimer);
+  browserIdleTimer = setTimeout(() => {
+    void closeCachedBrowser();
+  }, BROWSER_IDLE_MS);
+  browserIdleTimer.unref?.();
+}
 
 // Intercepted inside Chromium. This origin has no upstream HTTP server.
 const PRINT_URL = new URL('https://print.invalid/');
@@ -31,13 +86,22 @@ const CURATED_IMAGE_TYPES = new Map([
 const CURATED_IMAGE_PREFIX = '/api/curated-bank/assets/';
 
 async function getBrowser(): Promise<Browser> {
+  if (browserIdleTimer) {
+    clearTimeout(browserIdleTimer);
+    browserIdleTimer = null;
+  }
   if (cachedBrowser && cachedBrowser.isConnected()) {
-    return cachedBrowser;
+    if (browserJobs >= MAX_JOBS_PER_BROWSER) {
+      await closeCachedBrowser();
+    } else {
+      return cachedBrowser;
+    }
   }
   cachedBrowser = await chromium.launch({
     headless: true,
-    args: ['--no-sandbox', '--disable-setuid-sandbox'],
+    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
   });
+  browserJobs = 0;
   return cachedBrowser;
 }
 
@@ -132,9 +196,24 @@ export async function POST(req: NextRequest) {
       ? browserOrigin.origin
       : req.nextUrl.origin;
     const fullHtml = preparePrintHtml(rawHtml, documentOrigin);
+    const cacheKey = createHash('sha256').update(fullHtml).digest('hex');
+    const cached = getCachedPdf(cacheKey);
+    const filename = safeFileName(title);
+    if (cached) {
+      return new NextResponse(new Uint8Array(cached), {
+        status: 200,
+        headers: {
+          'content-type': 'application/pdf',
+          'content-disposition': `attachment; filename="${filename}"`,
+          'cache-control': 'no-store',
+          'x-pdf-cache': 'HIT',
+        },
+      });
+    }
 
     const pdfBuffer = await pdfSemaphore.run(async () => {
       const browser = await getBrowser();
+      browserJobs += 1;
       const context = await browser.newContext({
         javaScriptEnabled: false,
         serviceWorkers: 'block',
@@ -167,16 +246,19 @@ export async function POST(req: NextRequest) {
         });
       } finally {
         await context.close();
+        scheduleBrowserIdleClose();
       }
     });
 
-    const filename = safeFileName(title);
-    return new NextResponse(new Uint8Array(pdfBuffer), {
+    const bytes = new Uint8Array(pdfBuffer);
+    setCachedPdf(cacheKey, bytes);
+    return new NextResponse(bytes, {
       status: 200,
       headers: {
         'content-type': 'application/pdf',
         'content-disposition': `attachment; filename="${filename}"`,
         'cache-control': 'no-store',
+        'x-pdf-cache': 'MISS',
       },
     });
   } catch (err) {
