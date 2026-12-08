@@ -310,6 +310,7 @@ export function FeedbackPromoBanner() {
   };
 
   const isEditorPage = pathname.startsWith('/doc/');
+  if (pathname === '/games/join') return null;
   // Only show the promo banner after usage when signed-in user's credits drop below 300
   const shouldShowBanner =
     Boolean(user) &&

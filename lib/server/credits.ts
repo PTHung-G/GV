@@ -25,6 +25,7 @@ export type AiFeatureKey =
   | 'autocomplete'
   | 'grading'
   | 'question-bank'
+  | 'classroom-games'
   | 'other';
 
 export type FeaturePricingRule = {
@@ -37,6 +38,11 @@ export type FeaturePricingRule = {
 };
 
 export const FEATURE_PRICING: Record<AiFeatureKey, FeaturePricingRule> = {
+  'classroom-games': {
+    key: 'classroom-games', label: 'Soạn trò chơi lớp học',
+    description: 'Tạo bộ câu hỏi theo chủ đề và luật chơi đã chọn',
+    minCredits: 2, maxCredits: 10,
+  },
   'chat-exam': {
     key: 'chat-exam',
     label: 'Soạn đề thi AI',

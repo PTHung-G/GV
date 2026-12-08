@@ -12,6 +12,7 @@ import {
   FilePlus2,
   FileText,
   FileUp,
+  Gamepad2,
   Layers,
   Loader2,
   Plus,
@@ -104,6 +105,7 @@ type QuickModule = {
 };
 
 const QUICK_MODULES: QuickModule[] = [
+  { href: '/games', title: 'Trò chơi lớp học', subtitle: 'Ôn bài trên máy chiếu hoặc điện thoại', unit: '', Icon: Gamepad2, tone: 'bg-ok-soft text-ok' },
   {
     href: '/my-exams',
     title: 'Đề thi của tôi',
@@ -566,7 +568,7 @@ export function FeatureHall() {
 
           {/* 2. Compact 4-Card Live KPI & Quick-Module Strip */}
           <section className="mt-4" aria-label="Lối tắt chức năng">
-            <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
+            <div className="grid grid-cols-2 gap-2.5 xl:grid-cols-5">
               {QUICK_MODULES.map(({ href, title, subtitle, unit, Icon, tone }) => {
                 const numericCount = !user
                   ? null
@@ -592,7 +594,7 @@ export function FeatureHall() {
                             {pendingReviews} chờ
                           </span>
                         ) : null}
-                        {user ? (
+                        {user && unit ? (
                           <span className="text-[12px] font-semibold text-ink tabular-nums">
                             {numericCount === null ? '—' : `${numericCount} ${unit}`}
                           </span>
@@ -615,7 +617,7 @@ export function FeatureHall() {
                 const cardClass =
                   'group flex flex-col items-start rounded-lg border border-line bg-surface p-3 text-left shadow-[var(--shadow-xs)] transition-all hover:border-line-strong hover:shadow-[var(--shadow-sm)]';
 
-                return user ? (
+                return user || href === '/games' ? (
                   <Link key={href} href={href} className={cardClass}>
                     {content}
                   </Link>

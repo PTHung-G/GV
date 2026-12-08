@@ -221,8 +221,8 @@ export function GlobalAiDrawer() {
     }
   };
 
-  // Hide on landing page (/) and on /doc/[id] (which already has the embedded AiPanel).
-  if (pageCtx.isEditor || pathname === '/') return null;
+  // The editor and game workshop provide their own AI entry points.
+  if (pageCtx.isEditor || pathname === '/' || pathname === '/games' || pathname.startsWith('/games/')) return null;
 
   return (
     <>

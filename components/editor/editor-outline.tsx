@@ -15,6 +15,7 @@ import {
   FileUp,
   Folder,
   FolderKanban,
+  Gamepad2,
   GraduationCap,
   Image as ImageIcon,
   Layers,
@@ -1643,6 +1644,14 @@ export function EditorOutline({
           >
             <Layers className="size-3.5 text-ink-3" aria-hidden />
             <span>Bộ mã đề</span>
+          </Link>
+          <Link
+            href={docId ? `/games?doc=${encodeURIComponent(docId)}` : '/games'}
+            onClick={() => onFlush?.()}
+            className="flex h-7 items-center gap-2 rounded-md px-2 text-[12px] font-medium text-ink-2 hover:bg-surface-2 hover:text-ink"
+          >
+            <Gamepad2 className="size-3.5 text-ink-3" aria-hidden />
+            <span>Trò chơi lớp học</span>
           </Link>
           <Link
             href="/grading"

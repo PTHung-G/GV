@@ -20,6 +20,7 @@ import {
   Loader2,
   MessageSquareText,
   MoreHorizontal,
+  Gamepad2,
   PanelLeft,
   Presentation,
   Printer,
@@ -109,6 +110,22 @@ export function EditorWorkspace({ docId }: { docId: string }) {
   const { user } = useAuth();
   const router = useRouter();
   const pageRef = useRef<HTMLDivElement>(null);
+  const selectedGameBlocks = useRef<number[]>([]);
+  function captureGameSelection() {
+    const surface = pageRef.current;
+    const selection = window.getSelection();
+    const range = selection?.rangeCount && !selection.isCollapsed ? selection.getRangeAt(0) : null;
+    if (!surface || !range || !surface.contains(range.commonAncestorContainer)) {
+      selectedGameBlocks.current = [];
+      return;
+    }
+    const blocks = realSurfaceBlocks(surface);
+    selectedGameBlocks.current = Array.from(new Set(blocks.flatMap((block, index) => {
+      if (!range.intersectsNode(block)) return [];
+      const unit = resolveQuestionUnit(surface, block);
+      return [unit.isQuestion ? blocks.indexOf(unit.lead) : index];
+    })));
+  }
   const sheetRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
@@ -1952,6 +1969,10 @@ export function EditorWorkspace({ docId }: { docId: string }) {
                     type="button"
                     aria-label="Tuỳ chọn tài liệu"
                     title="Tuỳ chọn khác"
+                    onPointerDown={captureGameSelection}
+                    onKeyDown={(event) => {
+                      if (['Enter', ' ', 'ArrowDown', 'ArrowUp'].includes(event.key)) captureGameSelection();
+                    }}
                     onClick={toggle}
                     className="grid size-8 shrink-0 place-items-center rounded-md text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink"
                   >
@@ -1961,6 +1982,22 @@ export function EditorWorkspace({ docId }: { docId: string }) {
               >
                 {(close) => (
                   <div className="space-y-0.5 text-[12.5px]">
+                    <button
+                      type="button"
+                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-ink-2 hover:bg-surface-3 hover:text-ink"
+                      onClick={() => {
+                        const selected = selectedGameBlocks.current;
+                        const sourceId = isAnswerKeyDoc ? sourceExam?.id : docId;
+                        close();
+                        flush();
+                        if (!sourceId) return;
+                        const params = new URLSearchParams({ doc: sourceId });
+                        if (!isAnswerKeyDoc && selected.length) params.set('blocks', selected.join(','));
+                        router.push('/games?' + params);
+                      }}
+                    >
+                      <Gamepad2 className="size-3.5 text-accent" aria-hidden /> Tạo trò từ đề này
+                    </button>
                     <button
                       type="button"
                       onClick={() => {
