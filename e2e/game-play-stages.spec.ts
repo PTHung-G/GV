@@ -56,6 +56,7 @@ for (const screen of ["man-chieu", "dien-thoai"] as const) {
       const startingCarX = race
         ? (await track.locator(".race-car").first().boundingBox())!.x
         : 0;
+      const trackHeight = race ? (await track.boundingBox())!.height : 0;
       for (const [round, question] of order.entries()) {
         const number = String(question).padStart(2, "0");
         if (race) {
@@ -63,6 +64,7 @@ for (const screen of ["man-chieu", "dien-thoai"] as const) {
             .getByRole("button", { name: "Mở câu hỏi", exact: true })
             .click();
           await expect(track).toBeInViewport();
+          expect((await track.boundingBox())!.height).toBeLessThan(trackHeight);
         } else {
           const tile = board.getByRole("button", { name: number, exact: true });
           const before = await tile.boundingBox();
@@ -102,10 +104,19 @@ for (const screen of ["man-chieu", "dien-thoai"] as const) {
           await expect(
             track.getByRole("img", { name: `Đội 1: ${progress}` }),
           ).toBeVisible();
+          await expect(track.locator(".race-rank").first()).toHaveText(
+            "Hạng 1",
+          );
+          if (round === 1) await photo(page, `dua-ve-dich-sau-cham-${screen}`);
         } else {
-          await expect(
-            board.getByRole("button", { name: `${number} · Đã chơi` }),
-          ).toBeDisabled();
+          const playedTile = board.getByRole("button", {
+            name: `${number} · Đã chơi`,
+          });
+          await expect(playedTile).toBeDisabled();
+          await expect(playedTile.locator(".flip-tile-back")).toHaveText(
+            number,
+          );
+          await expect(playedTile.locator(".flip-tile-check")).toBeVisible();
         }
         if (round === 0) {
           if (race) {
@@ -237,6 +248,10 @@ test("buzzer plays from lobby to results across projector and two phones", async
       exact: true,
     });
     await expect(buzzer).toBeInViewport({ ratio: 1 });
+    const touchArea = (await buzzer.boundingBox())!;
+    expect(touchArea.width).toBeGreaterThanOrEqual(300);
+    expect(touchArea.height).toBeGreaterThanOrEqual(150);
+    expect(touchArea.y + touchArea.height / 2).toBeGreaterThan(780 * 0.66);
     const deadline = (await roomState()).deadline;
     expect(Date.parse(deadline)).toBeGreaterThan(Date.now() + 20_000);
     await noHorizontalOverflow(minh);
@@ -255,8 +270,11 @@ test("buzzer plays from lobby to results across projector and two phones", async
       await acknowledgeBuzz;
       await route.fulfill({ response: won });
     });
-    await buzzer.click();
+    await buzzer.tap({ position: { x: 18, y: touchArea.height - 18 } });
     try {
+      await expect(
+        minh.getByText("Đã gửi tín hiệu", { exact: true }),
+      ).toBeVisible();
       await expect(minh.getByText("Đang xác nhận ai bấm trước.")).toBeVisible();
       await expect(
         projector.getByText("Minh giành quyền trả lời"),

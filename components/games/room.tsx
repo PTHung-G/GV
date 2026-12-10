@@ -70,7 +70,7 @@ function buzzerSignal(
   if (pending)
     return {
       status: "pending",
-      title: "Đã bấm",
+      title: "Đã gửi tín hiệu",
       detail: "Đang xác nhận ai bấm trước.",
     };
   if (!display && state.me?.canBuzz === false)
@@ -621,7 +621,10 @@ export function GameRoom({
                     </b>
                   )}
                 </div>
-                <div className="buzzer-board">
+                <div
+                  className="buzzer-board"
+                  data-arming={!!canRing || buzzSignal.status === "pending"}
+                >
                   <div
                     className="buzzer-question"
                     key={`question-${state.round}`}
@@ -668,15 +671,14 @@ export function GameRoom({
                         </p>
                       )}
                   </div>
-                  <BuzzerSignal {...buzzSignal}>
-                    {canRing && (
-                      <BuzzerKey
-                        pending={buzzPending}
-                        disabled={busy || !!network}
-                        onBuzz={() => void act("buzz")}
-                      />
-                    )}
-                  </BuzzerSignal>
+                  {canRing && buzzSignal.status === "open" ? (
+                    <BuzzerKey
+                      disabled={busy || !!network}
+                      onBuzz={() => void act("buzz")}
+                    />
+                  ) : (
+                    <BuzzerSignal {...buzzSignal} />
+                  )}
                   {!display &&
                     questionOpen &&
                     state.me &&

@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { AudioLines, Square, Volume2 } from "lucide-react";
 import { shuffled, type Format, type Question } from "@/lib/games/activity";
 import { GameText } from "./game-text";
@@ -27,6 +27,7 @@ export function WordRound({
   const [chosen, choose] = useState<number[]>([]),
     [msg, setMsg] = useState("");
   const [transcript, showText] = useState(false);
+  const transcriptId = useId();
   const [lang, setLang] = useState("vi-VN");
   const speech = useRef<SpeechSynthesisUtterance | null>(null);
   const [speaking, setSpeaking] = useState(false);
@@ -41,8 +42,11 @@ export function WordRound({
   );
   if (format === "listening")
     return (
-      <>
-        <h2>Nghe câu hỏi</h2>
+      <section
+        className="listening-round"
+        aria-label="Nghe câu hỏi"
+        data-transcript={transcript}
+      >
         <div className="listening-deck" data-playing={speaking}>
           <span className="listening-icon">
             <AudioLines size={34} aria-hidden="true" />
@@ -110,18 +114,25 @@ export function WordRound({
             {speaking ? <Square size={18} /> : <Volume2 size={18} />}
             {speaking ? "Dừng đọc" : "Phát câu hỏi"}
           </button>
-          <button className="game-quiet" onClick={() => showText(true)}>
-            Mở lời câu hỏi
+          <button
+            className="game-quiet"
+            aria-expanded={transcript}
+            aria-controls={transcriptId}
+            onClick={() => showText(!transcript)}
+          >
+            {transcript ? "Ẩn lời câu hỏi" : "Mở lời câu hỏi"}
           </button>
         </div>
-        {transcript && (
-          <p className="listening-transcript">
-            <GameText text={q.prompt} />
-          </p>
-        )}
+        <p
+          className="listening-transcript"
+          id={transcriptId}
+          hidden={!transcript}
+        >
+          <GameText text={q.prompt} />
+        </p>
         <QuestionFigures figures={q.figures} />
         {msg && <p role="status">{msg}</p>}
-      </>
+      </section>
     );
   if (format === "letters") {
     const hidden = units.flatMap((ch, i) =>

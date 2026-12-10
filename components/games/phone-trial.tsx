@@ -92,9 +92,7 @@ export function PhoneTrial({
                 </button>
               </>
             ) : mode === "buzzer" && !buzz ? (
-              <BuzzerSignal status="open" title="Chuông đã mở">
-                <BuzzerKey onBuzz={() => setBuzz(true)} />
-              </BuzzerSignal>
+              <BuzzerKey onBuzz={() => setBuzz(true)} />
             ) : (
               <>
                 {mode === "buzzer" && (

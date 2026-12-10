@@ -91,13 +91,67 @@ for (const [screen, viewport] of [
             .click();
           if (numbers.length === 8 && i === 3)
             await photo(page, `tim-cap-${screen}`, stage);
-          if (i % 2 === 1)
+          if (i % 2 === 1) {
             await stage
               .getByRole("button", { name: "Đúng một cặp · Tiếp tục" })
               .click();
+            if (numbers.length === 8 && i === 3) {
+              await expect(
+                stage.getByText("Cặp 1", { exact: true }),
+              ).toHaveCount(2);
+              await expect(
+                stage.getByText("Cặp 2", { exact: true }),
+              ).toHaveCount(2);
+              await photo(page, `tim-cap-${screen}`);
+            }
+          }
         }
       }
       await expect(stage.getByText("Cả lớp đã ôn 6 câu hỏi.")).toBeVisible();
+    });
+
+    test("listening keeps a three-line transcript and reveal control in view", async ({
+      page,
+    }) => {
+      await page.goto("/games");
+      await page
+        .getByRole("article")
+        .filter({
+          has: page.getByRole("heading", {
+            name: "Nghe và bắt từ",
+            exact: true,
+          }),
+        })
+        .getByRole("button", { name: "Dùng mẫu" })
+        .click();
+      const question =
+        "Đọc kỹ thông tin sau.\nÁnh sáng truyền theo đường thẳng.\nKhi nào ta nhìn thấy vật?";
+      await page.locator(".question-toggle").first().click();
+      await page
+        .getByRole("textbox", { name: "Câu hỏi", exact: true })
+        .fill(question);
+      await page
+        .getByRole("button", { name: "Chiếu cho lớp", exact: true })
+        .click();
+      const stage = page.getByRole("dialog", {
+        name: "Màn hình trình chiếu",
+        exact: true,
+      });
+      await stage
+        .getByRole("button", { name: "Mở câu hỏi", exact: true })
+        .click();
+      await stage.getByRole("button", { name: "Mở lời câu hỏi" }).click();
+      const transcript = stage.locator(".listening-transcript");
+      await expect(transcript).toContainText("Khi nào ta nhìn thấy vật?");
+      await expect(transcript).toBeInViewport({ ratio: 1 });
+      await expect(
+        stage.getByRole("button", { name: "Xem đáp án", exact: true }),
+      ).toBeInViewport({ ratio: 1 });
+      await expect(stage.locator(".listening-wave")).toBeHidden();
+      await photo(page, `nghe-ba-dong-${screen}`);
+      await stage.getByRole("button", { name: "Ẩn lời câu hỏi" }).click();
+      await expect(transcript).toBeHidden();
+      await expect(stage.locator(".listening-wave")).toBeVisible();
     });
 
     for (const [game, slug] of [

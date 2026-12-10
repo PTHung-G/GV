@@ -15,7 +15,11 @@ export function RaceTrack({
   points: number;
 }) {
   return (
-    <section className="race-track" aria-label="Đường đua">
+    <section
+      className="race-track"
+      aria-label="Đường đua"
+      tabIndex={teams.length > 3 ? 0 : undefined}
+    >
       <div className="race-track-label">
         <span>Xuất phát</span>
         <span>
@@ -24,11 +28,18 @@ export function RaceTrack({
       </div>
       {teams.map((name, i) => {
         const stepsWon = scores[i] / points;
+        const rank = scores.filter((score) => score > scores[i]).length + 1;
+        const tied = scores.filter((score) => score === scores[i]).length > 1;
         return (
           <div className="race-team" key={i} data-active={turn === i}>
             <span className="race-team-name">
               <strong>{name}</strong>
-              <span aria-live="polite">{scores[i]} điểm</span>
+              <span aria-live="polite">
+                {scores[i]} điểm
+                <small className="race-rank">
+                  {tied ? "Đồng hạng" : "Hạng"} {rank}
+                </small>
+              </span>
             </span>
             <div className="race-lane">
               <div className="race-course">
@@ -96,7 +107,8 @@ export function TileBoard({
             <span className="flip-tile-inner" aria-hidden>
               <span className="flip-tile-front">{number}</span>
               <span className="flip-tile-back">
-                {status === "played" ? <Check size={19} /> : number}
+                {number}
+                {status === "played" && <Check className="flip-tile-check" />}
               </span>
             </span>
           </button>

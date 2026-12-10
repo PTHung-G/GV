@@ -90,7 +90,9 @@ function PairBoard({
       </p>
       <div className="pair-grid">
         {deck.map((card, i) => {
-          const matched = found.includes(i);
+          const foundIndex = found.indexOf(i);
+          const matched = foundIndex >= 0;
+          const pair = Math.floor(foundIndex / 2) + 1;
           const visible = matched || open.includes(i);
           const state = matched
             ? "matched"
@@ -112,6 +114,7 @@ function PairBoard({
               className="match-card"
               data-state={state}
               aria-label={visible ? undefined : number}
+              data-pair={matched ? pair : undefined}
             >
               <span className="match-card-back" aria-hidden="true">
                 {number}
@@ -119,7 +122,11 @@ function PairBoard({
               <span className="match-card-face" aria-hidden={!visible}>
                 {visible && (
                   <>
-                    {matched && <Check size={17} aria-hidden="true" />}
+                    {matched && (
+                      <span className="match-pair">
+                        <Check size={14} aria-hidden /> Cặp {page * 4 + pair}
+                      </span>
+                    )}
                     <GameText text={card.text} />
                     {card.figures?.length ? (
                       <img
@@ -360,6 +367,15 @@ function Round({
         (race || tiles ? ` projector-${format}` : "")
       }
       data-play-format={format}
+      data-race-phase={
+        race && !confirm
+          ? done
+            ? "finished"
+            : q
+              ? "question"
+              : "track"
+          : undefined
+      }
     >
       <header>
         <span>
@@ -526,10 +542,12 @@ function Round({
           />
         ) : (
           <>
-            <p className="game-eyeline">
-              {a.title} · {questions.length - remaining.length}/
-              {questions.length} câu
-            </p>
+            {format !== "listening" || !q || revealed ? (
+              <p className="game-eyeline">
+                {a.title} · {questions.length - remaining.length}/
+                {questions.length} câu
+              </p>
+            ) : null}
             {tiles && !q && <h2>Chọn một ô để mở</h2>}
             {race && !q && last?.correct && (
               <p className="race-gain" role="status" key={last.index}>
