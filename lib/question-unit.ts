@@ -15,8 +15,8 @@ export type QuestionUnit = {
   label: string;
 };
 
-const QUESTION_LEAD_RE = /^\s*(?:Câu|Bài)\s+(?:\d+|mới)\b/i;
-const SECTION_HEADER_RE = /^\s*(?:PHẦN\s+[IVXLC\d]+|[IVXLC]+\.\s+[A-ZĐ])/i;
+const QUESTION_LEAD_RE = /^\s*(?:Câu|Bài|Question)\s+(?:\d+|mới)\b/i;
+const SECTION_HEADER_RE = /^\s*(?:(?:PHẦN|PART|SECTION)\s+[IVXLC\d]+|[IVXLC]+\.\s+[A-ZĐ])/i;
 const SUB_OPTION_RE = /^\s*(?:[a-d]\)|[A-D]\.)\s+/;
 
 export function realSurfaceBlocks(surface: HTMLElement): HTMLElement[] {
@@ -62,7 +62,7 @@ export function isQuestionContinuationBlock(el: HTMLElement): boolean {
 
 export function extractQuestionLabel(el: HTMLElement): string {
   const text = (el.textContent ?? '').trim();
-  const match = text.match(/^\s*((?:Câu|Bài)\s+(?:\d+|mới))/i);
+  const match = text.match(/^\s*((?:Câu|Bài|Question)\s+(?:\d+|mới))/i);
   return match ? match[1] : '';
 }
 
@@ -134,7 +134,7 @@ export function nextQuestionNumberAfter(
     const b = blocks[i];
     if (isSectionBlock(b)) {
       const txt = (b.textContent ?? '').trim();
-      if (/^PHẦN\b/i.test(txt) || b.tagName === 'H2' || b.tagName === 'H3') {
+      if (/^(?:PHẦN|PART|SECTION)\s/i.test(txt) || b.tagName === 'H2' || b.tagName === 'H3') {
         countInSection = 0;
       }
     } else if (isQuestionLeadBlock(b)) {
@@ -157,7 +157,7 @@ function rewriteLeadNumber(lead: HTMLElement, targetNumber: number): boolean {
   }
   if (!firstText || !firstText.nodeValue) return false;
   const replaced = firstText.nodeValue.replace(
-    /^(\s*)(Câu|Bài)\s+(?:\d+|mới)(\s*[.:)]?)/i,
+    /^(\s*)(Câu|Bài|Question)\s+(?:\d+|mới)(\s*[.:)]?)/i,
     (_, ws: string, prefix: string, punct: string) =>
       `${ws}${prefix.charAt(0).toUpperCase()}${prefix.slice(1).toLowerCase()} ${targetNumber}${punct || '.'}`,
   );
@@ -180,7 +180,7 @@ export function renumberExamQuestions(surface: HTMLElement): number {
   for (const block of blocks) {
     if (isSectionBlock(block)) {
       const txt = (block.textContent ?? '').trim();
-      if (/^PHẦN\b/i.test(txt) || block.tagName === 'H2' || block.tagName === 'H3') {
+      if (/^(?:PHẦN|PART|SECTION)\s/i.test(txt) || block.tagName === 'H2' || block.tagName === 'H3') {
         counter = 0;
       }
       continue;

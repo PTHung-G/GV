@@ -23,6 +23,7 @@ export type ExamDoc = {
   content: string;
   /** Optional identities for the current HTML; never an alternate content source. */
   structure?: StructuredExam;
+  matrixBinding?: import('./exam-matrix').MatrixBinding;
   subject: string;
   grade: number | null;
   createdAt: string;
@@ -51,7 +52,7 @@ type DocsState = {
   docs: ExamDoc[];
   ready: boolean;
   create: (partial?: Partial<ExamDoc>) => string;
-  update: (id: string, patch: Partial<ExamDoc>) => void;
+  update: (id: string, patch: Partial<ExamDoc> | ((doc: ExamDoc) => Partial<ExamDoc> | null)) => void;
   remove: (id: string) => void;
   duplicate: (id: string) => string | null;
   openNew: () => void;
@@ -305,11 +306,13 @@ export function DocsProvider({ children }: { children: React.ReactNode }) {
     return id;
   }, []);
 
-  const update = useCallback((id: string, patch: Partial<ExamDoc>) => {
+  const update = useCallback((id: string, patch: Partial<ExamDoc> | ((doc: ExamDoc) => Partial<ExamDoc> | null)) => {
     setDocs((prev) =>
       prev.map((d) => {
         if (d.id !== id) return d;
-        const next = { ...d, ...patch, updatedAt: new Date().toISOString() };
+        const changes = typeof patch === 'function' ? patch(d) : patch;
+        if (!changes) return d;
+        const next = { ...d, ...changes, updatedAt: new Date().toISOString() };
         next.structure = reconcileStructure(next.content, next.structure) ?? undefined;
         return next;
       }),

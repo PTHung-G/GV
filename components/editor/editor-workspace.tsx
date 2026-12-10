@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { basePath } from '@/lib/api-url';
 import {
+  TableProperties,
   AlertTriangle,
   Check,
   CheckCircle2,
@@ -89,6 +90,12 @@ import { cn } from '@/lib/utils';
 import { examContentHash } from '@/lib/exam-revision';
 import { renderAnswerKeyHtml } from '@/lib/grading/answer-key-render';
 import type { AnswerKeyQuestion } from '@/lib/grading/rubric';
+import { MatrixQuestionNotes,matrixContextFor } from './matrix-question-notes';
+import { MatrixDialog } from './matrix-dialog';
+import { useMatrixReview } from '@/lib/use-matrix-review';
+import { auditMatrix } from '@/lib/matrix-audit';
+import { matrixInstructions } from '@/lib/exam-matrix';
+import { SUBJECTS, subjectLabel } from '@/lib/site';
 import { ExportDialog } from './export-dialog';
 import { PresentationOverlay } from './presentation-overlay';
 import { ShareDialog } from './share-dialog';
@@ -196,6 +203,7 @@ export function EditorWorkspace({ docId }: { docId: string }) {
   const [wordCountOpen, setWordCountOpen] = useState(false);
   const [confirmCompleteOpen, setConfirmCompleteOpen] = useState(false);
   const [spellCheckOn, setSpellCheckOn] = useState(false);
+  const [matrixOpen, setMatrixOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [docSettings, setDocSettings] = useState<DocSettings>(DEFAULT_DOC_SETTINGS);
   const [referenceOpen, setReferenceOpen] = useState(false);
@@ -334,12 +342,21 @@ export function EditorWorkspace({ docId }: { docId: string }) {
         : splitEmbeddedAnswerKey(html),
     [html, isAnswerKeyDoc],
   );
+  const matrixBinding = sourceExam?.matrixBinding;
+  const {review: reviewChangedQuestions,notice:matrixNotice,busy:matrixReviewBusy} = useMatrixReview(identity,parentId,user?.id,matrixBinding,update);
+
+  const examInstructions = [docSettings.aiInstructions, matrixBinding && matrixInstructions(matrixBinding.template.matrix)].filter(Boolean).join('\n\n');
   const presentationAnswerKey = useMemo(() => {
     if (activeKey?.answerKeyQuestions?.length) return activeKey.answerKeyQuestions;
     if (activeKey?.content) return parseAnswerKeyHtml(activeKey.content);
     return [];
   }, [activeKey]);
 
+  const matrixFindings = useMemo(() => {
+    if (!matrixBinding) return [];
+    const rubric = isAnswerKeyDoc ? parseAnswerKeyHtml(html) : activeKey && !keyNeedsReview ? presentationAnswerKey : undefined;
+    return auditMatrix(isAnswerKeyDoc ? cleanSourceExamContent : embeddedSplit.cleanExamHtml,matrixBinding,rubric);
+  }, [matrixBinding, isAnswerKeyDoc, html, activeKey, keyNeedsReview, presentationAnswerKey,cleanSourceExamContent,embeddedSplit.cleanExamHtml]);
   const reviewReport = useMemo(
     () =>
       isAnswerKeyDoc
@@ -712,6 +729,7 @@ export function EditorWorkspace({ docId }: { docId: string }) {
     setStructure(artifactRef.current);
     paint(el, next);
     const content = unmath(el);
+    if(!isAnswerKeyDoc)void reviewChangedQuestions(current,content);
     artifactRef.current = reconcileStructure(content, artifactRef.current) ?? undefined;
     setStructure(artifactRef.current);
     setHtml(content);
@@ -894,7 +912,12 @@ export function EditorWorkspace({ docId }: { docId: string }) {
     }) => {
       const el = pageRef.current;
       if (!el) return;
-      history.pushSnapshot({ html: capture(), structure: artifactRef.current });
+      if(target.unitBlocks?.length && target.unitBlocks.some(block=>!el.contains(block))) {
+        window.alert('Câu đã thay đổi kể từ khi mở bản xem trước. Hãy chọn lại câu và tạo bản sửa mới.');
+        return;
+      }
+      const before = capture();
+      history.pushSnapshot({ html: before, structure: artifactRef.current });
       const clean = sanitize(newHtml);
       const tpl = document.createElement('template');
       tpl.innerHTML = clean;
@@ -930,9 +953,10 @@ export function EditorWorkspace({ docId }: { docId: string }) {
         el.insertAdjacentHTML('beforeend', clean);
       }
 
-      commitSurfaceDom(mode === 'insert-after');
+      const after = commitSurfaceDom(mode === 'insert-after');
+      if(after!==undefined && !isAnswerKeyDoc) void reviewChangedQuestions(before,after);
     },
-    [capture, commitSurfaceDom, history],
+    [capture, commitSurfaceDom, history, reviewChangedQuestions,isAnswerKeyDoc],
   );
 
   const handleInsertAfterBlock = useCallback(
@@ -1625,6 +1649,18 @@ export function EditorWorkspace({ docId }: { docId: string }) {
 
   return (
     <>
+      {matrixOpen && <MatrixDialog key={identity} binding={matrixBinding} findings={matrixFindings} notice={matrixNotice} reviewing={matrixReviewBusy} owner={user?.id} subject={subjectLabel(doc.subject)} grade={doc.grade ? String(doc.grade) : ''}
+        onBind={binding=>update(parentId,{matrixBinding:binding})}
+        onReview={()=>void reviewChangedQuestions('',isAnswerKeyDoc?cleanSourceExamContent:capture(),true)}
+        onCreate={template=>{
+          flush();
+          const m=template.matrix;
+          const g=Number(m.grade);
+          const id=create({title:m.title, subject:SUBJECTS.find(s=>s.label===m.subject.trim())?.id??m.subject, grade:Number.isInteger(g)&&g>=1&&g<=12?g:null, matrixBinding:{template,approved:{}}});
+          setMatrixOpen(false);
+          router.push(`/doc/${id}?initialPrompt=${encodeURIComponent('Soạn một đề kiểm tra hoàn chỉnh theo ma trận và bản đặc tả đã gắn. Ghi rõ điểm từng câu.')}`);
+        }}
+        onClose={()=>setMatrixOpen(false)} />}
       {exportSnapshot ? (
         <>
           {releaseVisited ? (
@@ -1821,6 +1857,10 @@ export function EditorWorkspace({ docId }: { docId: string }) {
                 <Command className="size-3" aria-hidden />
                 <span>K</span>
               </button>
+              {(!isAnswerKeyDoc || matrixBinding) && <button type="button" aria-label={`Ma trận và bản đặc tả${matrixFindings.length ? ' · '+matrixFindings.length+' mục cần xem' : ''}`} onClick={()=>setMatrixOpen(true)}
+                className={cn('inline-flex h-8 items-center gap-1.5 rounded-md border px-2 text-xs font-medium', matrixFindings.length ? 'border-warn-line bg-warn-soft text-warn' : 'border-line hover:bg-surface-2')}>
+                <TableProperties className="size-4"/><span className="hidden md:inline">Ma trận</span>{matrixFindings.length>0&&<span aria-live="polite">{matrixFindings.length}</span>}
+              </button>}
               {!isAnswerKeyDoc ? (
                 <Dropdown
                   align="end"
@@ -2402,6 +2442,7 @@ export function EditorWorkspace({ docId }: { docId: string }) {
                   onRenumber={handleRenumberAll}
                 />
 
+                {matrixBinding && !isAnswerKeyDoc && <MatrixQuestionNotes surfaceRef={pageRef} html={html} binding={matrixBinding} findings={matrixFindings} onFix={setExternalAiTarget} />}
                 <FigureInspectorOverlay
                   surfaceRef={pageRef}
                   sheetRef={sheetRef}
@@ -2726,7 +2767,7 @@ export function EditorWorkspace({ docId }: { docId: string }) {
             examTitle={title}
             examContent={html}
             readCanvas={() => ({ content: capture(), structure: artifactRef.current })}
-            aiInstructions={docSettings.aiInstructions}
+            aiInstructions={examInstructions}
             onClose={() => setAiOpen(false)}
             onApply={(insert, incomingStructure) => applyGenerated(insert, incomingStructure, false)}
             onAutoGenerateAnswerKey={(chatContext) => void generateAnswerKey(chatContext)}
@@ -2832,7 +2873,7 @@ export function EditorWorkspace({ docId }: { docId: string }) {
         sheetRef={sheetRef}
         zoom={effectiveZoom}
         examTitle={title}
-        aiInstructions={docSettings.aiInstructions}
+        aiInstructions={examInstructions}
         externalTarget={externalAiTarget}
         onClearExternalTarget={() => setExternalAiTarget(null)}
         onFormat={(cmd, val) => {
@@ -2870,7 +2911,9 @@ export function EditorWorkspace({ docId }: { docId: string }) {
             .map((el) => el.getAttribute('data-bank-uid') ?? '')
             .filter(Boolean)}
           onReplace={(blocks, replacement) => {
+            const before=capture();
             const saved = handleReplaceUnitHtml(blocks, replacement);
+            if(saved!==undefined) void reviewChangedQuestions(before,saved);
             if (saved !== undefined) setSwapNotice({ label: swapTarget.label, html: saved });
           }}
           onInsertAfter={(afterBlock, snippet) => handleInsertAfterBlock(afterBlock, snippet, true)}
@@ -2878,6 +2921,8 @@ export function EditorWorkspace({ docId }: { docId: string }) {
             const cur = swapTarget;
             setSwapTarget(null);
             setExternalAiTarget({
+              referenceText: matrixBinding ? matrixContextFor(pageRef.current,cur.leadEl,capture()) : undefined,
+              initialInstruction:'Tạo một câu tương tự, giữ đúng ngữ liệu, yêu cầu cần đạt, mức độ và điểm của câu gốc.',
               html: cur.html,
               text: cur.text,
               wordCount: cur.text.split(/\s+/).filter(Boolean).length,

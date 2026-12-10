@@ -1,3 +1,4 @@
+import { validBinding } from './exam-matrix';
 import type { ExamDoc } from './docs-store';
 import { reconcileStructure, validateStructure } from './structured-exam';
 
@@ -67,6 +68,7 @@ export function validateDocuments(value: unknown, options: { strictStructure?: b
       || typeof doc.subject !== 'string' || !(doc.grade === null || (Number.isInteger(doc.grade) && doc.grade >= 1 && doc.grade <= 12))
       || typeof doc.createdAt !== 'string' || typeof doc.updatedAt !== 'string'
       || (doc.kind !== undefined && !['exam', 'answer-key'].includes(doc.kind))
+      || (doc.matrixBinding !== undefined && !validBinding(doc.matrixBinding))
       || (doc.parentId !== undefined && typeof doc.parentId !== 'string')
       || (doc.sourceContentHash !== undefined && typeof doc.sourceContentHash !== 'string')
       || (doc.contentStatus !== undefined && !['complete', 'preview'].includes(doc.contentStatus))

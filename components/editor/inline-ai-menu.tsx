@@ -30,6 +30,8 @@ export type InlineAiTarget = {
   html: string;
   text: string;
   wordCount: number;
+  initialInstruction?: string;
+  referenceText?: string;
   top: number;
   left: number;
   range?: Range;
@@ -328,7 +330,7 @@ export function InlineAiMenu({
     setAskAnswerHtml(null);
     setPreviewMode('clean');
     setError('');
-    setInstruction('');
+    setInstruction(externalTarget.initialInstruction ?? '');
   }, [externalTarget]);
 
   // Keep a persistent Jenni-style translucent blue highlight box locked inside `.doc-sheet`
@@ -597,14 +599,25 @@ export function InlineAiMenu({
           instruction: promptText.trim(),
           selectedHtml: aiTarget.html,
           examTitle,
-          contextNotes: aiInstructions?.trim() ? [aiInstructions.trim()] : undefined,
+          contextNotes: [aiTarget.referenceText, aiInstructions].filter(Boolean),
         }),
       });
       const json = (await res.json()) as { html?: string; summary?: string; error?: string };
       if (!res.ok || !json.html) {
         throw new Error(json.error ?? 'Không xử lý được yêu cầu sửa với AI.');
       }
-      setResult({ html: json.html, summary: json.summary ?? 'Đã chỉnh sửa theo yêu cầu.' });
+      let previewHtml=json.html;
+      // The surrounding illustration belongs to the passage, outside the replacement range.
+      // Keep newly requested artwork, but don't duplicate a shared figure when rewriting text.
+      const sharedFigure=aiTarget.referenceText?.includes('[Hình ') && !/<(?:svg|figure|img)\b/i.test(aiTarget.html);
+      const requestsArtwork=/(?:vẽ|thêm|tạo|chỉnh|sửa|đổi)\s+(?:lại\s+|mới\s+)?(?:hình|ảnh|đồ thị)|(?:draw|add|replace)\s+(?:a |the )?(?:figure|image|diagram)/iu.test(promptText);
+      if(sharedFigure && !requestsArtwork){
+        const cleaned=document.createElement('template');cleaned.innerHTML=previewHtml;
+        cleaned.content.querySelectorAll('figure,svg,img').forEach(el=>el.remove());
+        previewHtml=cleaned.innerHTML;
+        if(!cleaned.content.textContent?.trim())throw Error('Bản sửa chỉ có hình ảnh. Hãy yêu cầu AI sửa phần chữ của câu.');
+      }
+      setResult({ html: previewHtml, summary: json.summary ?? 'Đã chỉnh sửa theo yêu cầu.' });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Lỗi kết nối AI.');
     } finally {

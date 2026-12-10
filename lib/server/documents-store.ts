@@ -29,6 +29,7 @@ type DocumentRow = {
   author_name: string | null;
   folder: string | null;
   pinned: boolean | null;
+  matrix_binding: ExamDoc['matrixBinding'] | null;
   revision: string;
   created_at: Date;
   updated_at: Date;
@@ -36,7 +37,7 @@ type DocumentRow = {
 
 const DOCUMENT_COLUMNS = `id, kind, parent_id, title, subject, grade, content, structure,
         answer_key_questions, source_content_hash, content_status,
-        source_id, shared, author_name, folder, pinned, revision, created_at, updated_at`;
+        source_id, shared, author_name, folder, pinned, revision, created_at, updated_at, matrix_binding`;
 
 function rowToDoc(row: DocumentRow): ExamDoc {
   return {
@@ -49,6 +50,7 @@ function rowToDoc(row: DocumentRow): ExamDoc {
     updatedAt: row.updated_at.toISOString(),
     ...(row.kind === 'answer-key' ? { kind: 'answer-key' as const } : {}),
     ...(row.parent_id ? { parentId: row.parent_id } : {}),
+    ...(row.matrix_binding ? { matrixBinding: row.matrix_binding } : {}),
     ...(row.structure ? { structure: row.structure } : {}),
     ...(row.answer_key_questions ? { answerKeyQuestions: row.answer_key_questions } : {}),
     ...(row.source_content_hash ? { sourceContentHash: row.source_content_hash } : {}),
@@ -66,8 +68,8 @@ async function upsertDocRow(client: PoolClient, ownerId: string, doc: ExamDoc): 
     `insert into documents (
        owner_id, id, kind, parent_id, title, subject, grade, content,
        structure, answer_key_questions, source_content_hash, content_status,
-       source_id, shared, author_name, folder, pinned, revision, created_at, updated_at
-     ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11, $12, $13, $14, $15, $16, $17, 1, $18::timestamptz, $19::timestamptz)
+       source_id, shared, author_name, folder, pinned, revision, created_at, updated_at, matrix_binding
+     ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11, $12, $13, $14, $15, $16, $17, 1, $18::timestamptz, $19::timestamptz, $20::jsonb)
      on conflict (owner_id, id) do update set
        kind = excluded.kind,
        parent_id = excluded.parent_id,
@@ -84,6 +86,7 @@ async function upsertDocRow(client: PoolClient, ownerId: string, doc: ExamDoc): 
        author_name = excluded.author_name,
        folder = excluded.folder,
        pinned = excluded.pinned,
+       matrix_binding = excluded.matrix_binding,
        revision = documents.revision + 1,
        updated_at = excluded.updated_at`,
     [
@@ -106,6 +109,7 @@ async function upsertDocRow(client: PoolClient, ownerId: string, doc: ExamDoc): 
       Boolean(doc.pinned),
       doc.createdAt || new Date().toISOString(),
       doc.updatedAt || new Date().toISOString(),
+      doc.matrixBinding ? JSON.stringify(doc.matrixBinding) : null,
     ],
   );
 }
