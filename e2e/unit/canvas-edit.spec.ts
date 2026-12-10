@@ -136,3 +136,20 @@ test('canvas batches are atomic and an empty replacement remains a valid draft',
   draft.apply([{ op: 'clear' }]);
   expect(await draft.finish('system', new AbortController().signal)).toEqual({ html: '', structure: undefined, warnings: [] });
 });
+
+test('a figure insertion validates before committing and preserves the question on rejection', async () => {
+  const html = '<p>Câu 1. Tính độ dài.</p>';
+  const draft = createCanvasDraft(html);
+  const insert = {op:'insert', at:'after', target:'b1'};
+  expect(() => draft.apply([{...insert,figure:{kind:'script',code:"pt('A',0,0); label('α','above')"}}])).toThrow(/thiếu vị trí/);
+  expect(draft.changed()).toBe(false);
+  const spec = {kind:'script',code:"pt('A',0,0,'left');pt('B',2,0,'right');seg('A','B');segmentLabel('A','B','√2 km','above')"};
+  for (const input of [{figure:spec},{markdown:':::figure'+JSON.stringify(spec)+'\n:::'}]) {
+    const d=createCanvasDraft(html);
+    d.apply([{...insert,...input}]);
+    const final=await d.finish('test',new AbortController().signal);
+    expect(final.warnings).toEqual([]);
+    expect(final.html).toContain('>√2 km</text>');
+    expect(final.html).not.toContain(':::figure');
+  }
+});

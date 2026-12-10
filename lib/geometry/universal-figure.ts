@@ -57,7 +57,7 @@ export function runGeometryScript(code: string): string {
     throw new Error('Thiếu mã JavaScript trong trường "code" của kind="script" (ví dụ {"kind":"script","code":"const O=pt(\'O\',0,0); ..."}).');
   }
   const scene: Scene = {
-    points: {},
+    points: Object.create(null),
     labels: [],
     segments: [],
     dashed: [],
@@ -70,6 +70,7 @@ export function runGeometryScript(code: string): string {
   let customSvg: string | null = null;
   let seq = 0;
 
+  const registered = new WeakMap<object, string>();
   const ensurePoint = (pOrName: string | { x: number; y: number }): string => {
     if (typeof pOrName === 'string') {
       if (!scene.points[pOrName]) {
@@ -78,7 +79,9 @@ export function runGeometryScript(code: string): string {
       return pOrName;
     }
     if (pOrName && typeof pOrName === 'object' && Number.isFinite(pOrName.x) && Number.isFinite(pOrName.y)) {
-      seq += 1;
+      const named = registered.get(pOrName);
+      if (named && scene.points[named].x === pOrName.x && scene.points[named].y === pOrName.y) return named;
+      do { seq += 1; } while (Object.hasOwn(scene.points, `__p${seq}`));
       const autoName = `__p${seq}`;
       scene.points[autoName] = { x: pOrName.x, y: pOrName.y };
       return autoName;
@@ -98,18 +101,60 @@ export function runGeometryScript(code: string): string {
     if (anchor) {
       scene.labels.push({ name, anchor: normalizeAnchor(anchor) });
     }
-    return new EuclidPoint(coords.x, coords.y);
+    const point = new EuclidPoint(coords.x, coords.y);
+    registered.set(point, name);
+    return point;
   };
 
-  const label = (name: string, anchor?: Anchor, text?: string) => {
-    ensurePoint(name);
-    const existing = scene.labels.find((l) => l.name === name);
-    if (existing) {
-      existing.anchor = normalizeAnchor(anchor);
-      if (text !== undefined) existing.text = text;
-    } else {
-      scene.labels.push({ name, anchor: normalizeAnchor(anchor), text });
+  type PointRef = Parameters<typeof ensurePoint>[0];
+  const isPointRef = (v: unknown): v is PointRef =>
+    typeof v === 'string' ? Object.hasOwn(scene.points, v) :
+      !!v && typeof v === 'object' && 'x' in v && 'y' in v &&
+      Number.isFinite(v.x) && Number.isFinite(v.y);
+  const anchorOf = (value: unknown): Anchor => {
+    if (value === undefined) return 'above right';
+    if (VALID_ANCHORS.has(value as Anchor)) return value as Anchor;
+    throw new Error('Vị trí chữ phải là above, below, left, right hoặc kết hợp như below left.');
+  };
+  const annotation = (at: PointRef, value: unknown, anchor?: unknown) => {
+    if (typeof value !== 'string' && !(typeof value === 'number' && Number.isFinite(value)))
+      throw new Error('Nhãn cần nội dung chữ hoặc số đo hữu hạn.');
+    const point = typeof at === 'string' ? scene.points[ensurePoint(at)] : at;
+    // Keep annotations independent of the editable vertex label at the same coordinates.
+    const name = ensurePoint({ x: point.x, y: point.y });
+    scene.labels.push({ name, anchor: anchorOf(anchor), text: String(value) });
+  };
+  const segmentLabel = (from: PointRef, to: PointRef, value: unknown, anchor?: Anchor) => {
+    const a = scene.points[ensurePoint(from)], b = scene.points[ensurePoint(to)];
+    annotation({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, value, anchor);
+  };
+  const labelAt = (x: number, y: number, text: string | number, anchor?: Anchor) =>
+    annotation({ x, y }, text, anchor);
+
+  const label = (at: unknown, second?: unknown, third?: unknown, fourth?: Anchor) => {
+    // Coordinate-based annotations carry their own position and need no named vertex.
+    if (typeof second === 'number' && typeof third === 'number' && typeof at === 'string')
+      return labelAt(second, third, at, fourth);
+    if (typeof at === 'number' && typeof second === 'number' && typeof third === 'string')
+      return labelAt(at, second, third, fourth);
+    if (!isPointRef(at)) {
+      if (isPointRef(second)) return annotation(second, at, third);
+      throw new Error('Nhãn thiếu vị trí: dùng labelAt(x,y,text) hoặc segmentLabel(A,B,text) với hai điểm đã đăng ký.');
     }
+    if (second !== undefined && !VALID_ANCHORS.has(second as Anchor))
+      return annotation(at, second, third);
+    // Legacy label(name, anchor, text?) edits the existing vertex label.
+    const name = ensurePoint(at);
+    const existing = scene.labels.find((l) => l.name === name);
+    if (third !== undefined && typeof third !== 'string' && typeof third !== 'number')
+      throw new Error('Nội dung nhãn phải là chữ hoặc số.');
+    const text = third === undefined ? undefined : String(third);
+    if (!existing && typeof at !== 'string' && !registered.has(at) && text === undefined)
+      throw new Error('Điểm theo tọa độ cần nội dung nhãn.');
+    if (existing) {
+      existing.anchor = anchorOf(second);
+      if (text !== undefined) existing.text = text;
+    } else scene.labels.push({ name, anchor: anchorOf(second), text });
   };
 
   const seg = (...names: Array<string | { x: number; y: number }>) => {
@@ -214,6 +259,8 @@ export function runGeometryScript(code: string): string {
     intersections,
     pt,
     label,
+    labelAt,
+    segmentLabel,
     seg,
     dashed,
     circle,

@@ -28,6 +28,8 @@ export type AgentSkill = {
   instructions: string;
 };
 
+export const FIGURE_LABEL_GUIDE = "Tên đỉnh và số đo có vai trò riêng. Đăng ký đỉnh bằng pt('A',0,0,'below left'). Ghi số đo cạnh bằng segmentLabel('A','B','3,5 m','below') sau khi đăng ký cả hai đỉnh. Ghi góc, biểu thức hoặc chữ ở tọa độ bằng labelAt(x,y,'45°','above'). label('A','left') dành cho tên đỉnh. seg chỉ nhận các điểm. Chọn kind=script khi cần đặt số đo trực tiếp lên hình.";
+
 export const VISUAL_SKILL_INSTRUCTIONS = `HÌNH VẼ & ẢNH MINH HỌA (dùng thẻ :::figure ... :::):
 Chọn đúng 1 trong 2 phương thức theo bản chất hình ảnh:
 
@@ -45,6 +47,7 @@ Chọn đúng 1 trong 2 phương thức theo bản chất hình ảnh:
      * \`triangle-right\` (ab, ac, altitude), \`triangle-sides\` (a, b, c), \`circle-tangents\` (r, d), \`semicircle-tangents\` (r, angle 25..155, showIJ), \`parabola\` (a, b, c).
    - Toán 2D/3D phức tạp & đồ thị hàm số: \`{"kind":"script","code":"...","caption":"Hình 1"}\` (sandbox \`@mathigon/euclid\`: \`pt, seg, dashed, circle, rightAngle, label, project3D, axes, plot, Point, Line, Circle, Triangle, intersections\`).
      * Cú pháp của renderer: \`pt('A', 0, 0, 'below left')\`, \`seg('A', 'B')\`, \`dashed('A', 'H')\`, \`circle('A', 2)\`, \`label('A', 'below left')\`, \`rightAngle('A', 'B', 'C')\` (đối số đầu là đỉnh góc vuông). Đăng ký mọi điểm trước khi vẽ; không dùng \`pt(x,y)\` hoặc truyền đối tượng kiểu nét vào các hàm này.
+     * ${FIGURE_LABEL_GUIDE}
    - Hóa học: \`{"kind":"chemistry","smiles":"...","caption":"Hình 1"}\`.
    - Biểu đồ thống kê / Địa lý: \`{"kind":"chart","vegaLite":{...},"caption":"Biểu đồ 1"}\`.
    - Sơ đồ quy trình / phân nhánh: \`{"kind":"mermaid","code":"graph TD\\nA[\\"Nhãn\\"] --> B[\\"Nhãn\\"]","caption":"Sơ đồ 1"}\`.
@@ -89,6 +92,7 @@ SỞ GIÁO DỤC VÀ ĐÀO TẠO … | **ĐỀ KIỂM TRA … NĂM HỌC 2025 �
    - \`triangle-right\` (ab, ac, altitude), \`triangle-sides\` (a, b, c), \`circle-tangents\` (r, d), \`semicircle-tangents\` (r, angle, showIJ), \`parabola\` (a, b, c).
 2. Mọi hình Toán 2D/3D phức tạp, đồ thị hàm số: dùng \`{"kind":"script","code":"...","caption":"Hình 1"}\`.
    - Hàm có sẵn: \`pt(name,x,y,anchor)\`, \`label(name,anchor,text)\`, \`seg(a,b,...)\`, \`dashed(a,b,...)\`, \`circle(c,rOrPt)\`, \`rightAngle(at,from,to)\`, \`project3D(x,y,z)\`, \`axes(xMin,xMax)\`, \`plot(fn,xMin,xMax)\`, \`polyline([[x,y],...])\`, \`Point, Line, Circle, Triangle, Polygon, intersections\`.
+   - ${FIGURE_LABEL_GUIDE}
 3. Hóa học: \`{"kind":"chemistry","smiles":"CC(=O)O","caption":"Hình 1"}\`.
 4. Địa lý / Thống kê: \`{"kind":"chart","vegaLite":{"data":{"values":[...]},"mark":"bar","encoding":{...}},"caption":"Biểu đồ 1"}\`.
 5. Sinh học / Lịch sử / Quy trình / Lưới thức ăn / Sơ đồ lai: \`{"kind":"mermaid","code":"graph TD\\nA[Cỏ] --> B[Châu chấu]","caption":"Hình 1"}\`.

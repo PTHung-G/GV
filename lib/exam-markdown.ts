@@ -378,7 +378,7 @@ export function compileExamMarkdownToDraft(rawMarkdown: string): ExamDraft {
     }
 
     // Single-line figure fence :::figure [kind] {...} :::
-    const figInlineMatch = /^:::figure(?:\s+([a-z0-9_-]+))?\s+([\s\S]+?)\s*:::\s*$/i.exec(line);
+    const figInlineMatch = /^:::figure(?:\s+([a-z0-9_-]+))?(?:\s+|(?=\{))([\s\S]+?)\s*:::\s*$/i.exec(line);
     if (figInlineMatch) {
       const hintKind = figInlineMatch[1] ?? '';
       const figHtml = compileFigureBlock([figInlineMatch[2]], hintKind);
@@ -390,10 +390,10 @@ export function compileExamMarkdownToDraft(rawMarkdown: string): ExamDraft {
     }
 
     // Figure fence :::figure [kind] ... :::
-    const figStartMatch = /^:::figure(?:\s+([a-z0-9_-]+))?\s*$/i.exec(line);
+    const figStartMatch = /^:::figure(?:\s+([a-z0-9_-]+))?\s*(\{.*)?$/i.exec(line);
     if (figStartMatch) {
       const hintKind = figStartMatch[1] ?? '';
-      const inner: string[] = [];
+      const inner: string[] = figStartMatch[2] ? [figStartMatch[2]] : [];
       i += 1;
       while (i < lines.length && !/^:::\s*$/.test(lines[i].trim())) {
         inner.push(lines[i]);

@@ -184,7 +184,13 @@ export function sceneToSvg(scene: Scene): string {
     if (!p) continue;
     const pt = toSvg(p);
     const { dx, dy, textAnchor } = anchorOffset(label.anchor);
-    const text = escapeHtml(label.text ?? label.name);
+    const value = label.text ?? label.name;
+    const text = escapeHtml(value);
+    // Include the label in the printable viewBox even when it sits beyond an endpoint.
+    const width = Array.from(value).length * 10 + 4;
+    const start = pt.x + dx - (textAnchor === 'end' ? width : textAnchor === 'middle' ? width / 2 : 0);
+    track(start, pt.y + dy - 12, 3);
+    track(start + width, pt.y + dy + 3, 3);
     elements.push(
       `<text x="${n(pt.x + dx)}" y="${n(pt.y + dy)}" text-anchor="${textAnchor}" font-family="'Times New Roman', serif" font-style="italic" font-size="13.5" fill="#111">${text}</text>`,
     );

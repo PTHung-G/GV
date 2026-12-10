@@ -74,6 +74,7 @@ CÁCH CHỌN CÔNG CỤ (QUAN TRỌNG NHẤT):
 7. tool = "generate_image" (task_kind = "ui_action", template_prompt = "", operations = []):
    - Khi người dùng muốn tạo RIÊNG một ảnh minh họa trong trình soạn, chẳng hạn "tạo 2 bạn học sinh đang đối thoại", "vẽ tranh minh họa cho câu 3" hoặc "tạo một ảnh khác" ngay sau khi vừa tạo ảnh.
    - Nếu người dùng muốn viết lời thoại, dùng chat. Nếu họ muốn soạn toàn bộ đề có hình, dùng generate_exam. Nếu họ hỏi cách tạo ảnh, dùng chat.
+   - Dựng hình học theo dữ kiện, ghi tên đỉnh, độ dài, góc hoặc vẽ đồ thị vào đề đang mở: chọn edit_canvas. Dùng cả câu hỏi được tham chiếu trong đề để hiểu loại hình cần vẽ.
    - Với "tạo ảnh đi", "vẽ như vừa thống nhất" hoặc "làm ảnh khác", đọc cả các lượt trước và mô tả ảnh đã tạo. Ưu tiên mô tả đã chốt gần nhất, áp dụng thay đổi mới nhất và giữ những chi tiết chưa được đổi. Dùng câu đang chọn, đề đang mở hoặc tài liệu khi yêu cầu có tham chiếu rõ tới chúng.
    - Với decision = "proceed", image_prompt phải là mô tả ảnh độc lập, ghi cụ thể chủ thể, hành động, bố cục, phong cách, màu và chữ xuất hiện nếu đã thống nhất. Công cụ tạo ảnh chỉ đọc image_prompt, nên không dùng các cụm như "ảnh đó", "như trên" hoặc chỉ lặp lại "tạo ảnh đi". steps = ["Tạo ảnh minh họa", "Hiện ảnh để xem trước"].
    - Nếu từ lời nhắn, các lượt trước và tài liệu đang chọn vẫn chưa rõ phải vẽ gì, trả decision = "clarify", image_prompt = "" và đặt một câu hỏi ngắn trong reply. Không tự đặt chủ thể để tạo ảnh. Các tool khác luôn để image_prompt = "".
@@ -87,6 +88,15 @@ const IMAGE_COMMAND = /^(?:(?:hãy|nhờ bạn)\s+)?(?:tạo|vẽ|làm)\s+(?:(?:
 const BARE_IMAGE_DESCRIPTION = /^(?:(?:minh họa|đi|nhé|nha|giúp (?:tôi|mình)|cho (?:tôi|mình)|được không)(?:\s+|$))*$/iu;
 const IMAGE_REFERENCE = /(?:^(?:minh họa\s+)?(?:này|đó|kia|khác)|(?:^|\s)(?:như trên|vừa nói|vừa chốt|vừa bàn|đã thống nhất|theo mô tả|(?:cho|minh họa) (?:câu|đề|bài|phần|đoạn)))(?:\s|[.!?,]|$)/iu;
 const IMAGE_STEPS = ['Tạo ảnh minh họa', 'Hiện ảnh để xem trước'];
+
+// Measurements and named geometric objects request a constructed figure. A request
+// for a photograph or an art illustration still belongs to the image provider.
+function isCanvasDiagram(message: string) {
+  const draw = /(?:vẽ|dựng|chèn|bổ sung|thêm|tạo)\s+(?:(?:lại|mới|một|thêm|giúp|cho|tôi|mình)\s+){0,4}(?:hình|tam giác|đường tròn|đồ thị|sơ đồ|đường thẳng|đường cong|góc|khối|đa giác|tứ giác)/iu;
+  const geometry = /(?:hình học|tam giác|tứ giác|hình (?:thang|tròn|quạt|vuông|chóp|hộp|chữ nhật|trụ|nón|cầu|bình hành|thoi)|đường (?:tròn|cao|kính|chéo)|bán kính|số đo|tên (?:các |từng )?đỉnh|đồ thị|trục tọa độ|lăng trụ)/iu;
+  return draw.test(message) && geometry.test(message) &&
+    !/(?:ảnh chụp|ảnh thật|tả thực|tranh minh họa|hoạt hình|phong cách)/iu.test(message);
+}
 
 function extractionPlan(message: string): ChatExamPlan {
   return {
@@ -139,8 +149,9 @@ export async function plan(
   // Resolve references with the planner. A standalone description can use just an image model.
   const description = imageDescription(message);
   const isHowTo = /(?:như thế nào|bằng cách nào|ra sao)\s*[.?!]*$/iu.test(message);
+  const wantsDiagram = canEditCanvas && isCanvasDiagram(message);
   const dialogueScene = /^tạo\s+(?:2|hai)\s+(?:bạn|em)\s+học sinh\s+đang\s+(?:đối thoại|trò chuyện)[.!]?$/iu;
-  if (isEditorPage && !isHowTo && !body.plannerHistory?.length && !notesBlock && !body.selection?.trim()) {
+  if (!wantsDiagram && isEditorPage && !isHowTo && !body.plannerHistory?.length && !notesBlock && !body.selection?.trim()) {
     if (description !== undefined && BARE_IMAGE_DESCRIPTION.test(description)) {
       return {
         plan: normalize({ decision: 'clarify', tool: 'generate_image', reply: 'Bạn muốn tạo ảnh về nội dung gì?' }),
@@ -267,6 +278,12 @@ export async function plan(
       if (isEditorPage && !hasEditableContent && parsed.decision === 'proceed' &&
           (parsed.tool === 'edit_canvas' || parsed.tool === 'patch_questions' || raw.tool === 'extract_source')) {
         return { plan: extractionPlan(message), model };
+      }
+      if (parsed.tool === 'generate_image' && parsed.decision === 'proceed' && wantsDiagram) {
+        return { plan: normalize({
+          decision: 'proceed', tool: 'edit_canvas', action: 'replace', operations: ['chat'],
+          template_prompt: message, steps: ['Đọc dữ kiện trong đề', 'Dựng và ghi nhãn hình trên canvas'],
+        }), model };
       }
       if (canEditCanvas && parsed.decision === 'proceed' &&
           (parsed.tool === 'patch_questions' || parsed.tool === 'generate_exam')) {

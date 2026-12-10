@@ -18,7 +18,7 @@ import { sceneToSvg } from '@/lib/geometry/svg';
 import { renderUniversalFigure, type UniversalFigureSpec } from '@/lib/geometry/universal-figure';
 import { assertSufficientCredits, withAiUsageContext } from '@/lib/server/credits';
 import { runAgentHarness } from '@/lib/server/agent-harness';
-import { getAgentSkill } from '@/lib/server/agent-skills';
+import { FIGURE_LABEL_GUIDE, getAgentSkill } from '@/lib/server/agent-skills';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -35,6 +35,7 @@ CHỌN ĐÚNG ENGINE TỐI ƯU NHẤT CHO YÊU CẦU VÀ TRẢ VỀ DUY NHẤT 1
    - pt(name, xOrPoint, y?, anchor?) | label(name, anchor, text?) | seg(a,b,...) | dashed(a,b,...)
    - circle(centerName, rOrThroughName) | rightAngle(at, from, to) | project3D(x,y,z)
    - axes(xMin, xMax) | plot(fn, xMin, xMax) | polyline([[x,y],...]) | deg(d)
+   - ${FIGURE_LABEL_GUIDE}
 3. Hóa học (công thức cấu tạo phân tử, mạch vòng, nhóm chức): dùng "kind":"chemistry" với SMILES chuẩn:
    {"kind":"chemistry","smiles":"CC(=O)O","caption":"Công thức axit axetic"}
 4. Địa lý / Thống kê (biểu đồ cột, tròn, đường, miền): dùng "kind":"chart" với Vega-Lite JSON:
