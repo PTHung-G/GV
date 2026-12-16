@@ -15,14 +15,17 @@ import { getObject } from '@/lib/server/storage';
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-const pdfSemaphore = new Semaphore(2);
+const pdfSemaphore = new Semaphore(2, { maxQueue: 24, timeoutMs: 45_000 });
 const BROWSER_IDLE_MS = 180_000;
 const MAX_JOBS_PER_BROWSER = 40;
 const MAX_PDF_CACHE_ITEMS = 20;
 const PDF_CACHE_TTL_MS = 10 * 60_000;
 
 let cachedBrowser: Browser | null = null;
+let browserLaunchPromise: Promise<Browser> | null = null;
+let activeJobs = 0;
 let browserJobs = 0;
+let recyclePending = false;
 let browserIdleTimer: ReturnType<typeof setTimeout> | null = null;
 
 const pdfCache = new Map<string, { bytes: Uint8Array; expiresAt: number }>();
@@ -56,15 +59,25 @@ async function closeCachedBrowser() {
     clearTimeout(browserIdleTimer);
     browserIdleTimer = null;
   }
+  if (activeJobs > 0) {
+    recyclePending = true;
+    return;
+  }
   const b = cachedBrowser;
   cachedBrowser = null;
   browserJobs = 0;
+  recyclePending = false;
   if (b) {
     await b.close().catch(() => {});
   }
 }
 
 function scheduleBrowserIdleClose() {
+  if (activeJobs > 0) return;
+  if (recyclePending) {
+    void closeCachedBrowser();
+    return;
+  }
   if (browserIdleTimer) clearTimeout(browserIdleTimer);
   browserIdleTimer = setTimeout(() => {
     void closeCachedBrowser();
@@ -92,17 +105,35 @@ async function getBrowser(): Promise<Browser> {
   }
   if (cachedBrowser && cachedBrowser.isConnected()) {
     if (browserJobs >= MAX_JOBS_PER_BROWSER) {
-      await closeCachedBrowser();
+      if (activeJobs === 0) {
+        await closeCachedBrowser();
+      } else {
+        recyclePending = true;
+        return cachedBrowser;
+      }
     } else {
       return cachedBrowser;
     }
   }
-  cachedBrowser = await chromium.launch({
-    headless: true,
-    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
-  });
-  browserJobs = 0;
-  return cachedBrowser;
+  if (!browserLaunchPromise) {
+    browserLaunchPromise = chromium
+      .launch({
+        headless: true,
+        args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
+      })
+      .then((b) => {
+        cachedBrowser = b;
+        browserJobs = 0;
+        recyclePending = false;
+        browserLaunchPromise = null;
+        return b;
+      })
+      .catch((err) => {
+        browserLaunchPromise = null;
+        throw err;
+      });
+  }
+  return browserLaunchPromise;
 }
 
 function safeFileName(title: string): string {
@@ -159,6 +190,14 @@ function preparePrintHtml(html: string, requestOrigin: string): string {
   return serialize(doc);
 }
 
+function sniffImageMime(buf: Buffer | Uint8Array): string {
+  const sig = Buffer.from(buf.subarray(0, 12)).toString('hex');
+  if (sig.startsWith('ffd8ff')) return 'image/jpeg';
+  if (/^52494646[\da-f]{8}57454250/.test(sig)) return 'image/webp';
+  if (/^474946383[79]61/.test(sig)) return 'image/gif';
+  return 'image/png';
+}
+
 async function loadPrintImage(pathname: string) {
   const assetPath = printImagePath(pathname);
   if (!canLoadPrintImage(assetPath)) return null;
@@ -167,17 +206,23 @@ async function loadPrintImage(pathname: string) {
     const contentType = file ? CURATED_IMAGE_TYPES.get(path.extname(file).toLowerCase()) : undefined;
     return file && contentType ? { body: await readFile(file), contentType } : null;
   }
-  return { body: await getObject(assetPath.slice(GENERATED_IMAGE_PREFIX.length)), contentType: 'image/png' };
+  const body = await getObject(assetPath.slice(GENERATED_IMAGE_PREFIX.length));
+  return { body, contentType: sniffImageMime(body) };
 }
 
 export async function POST(req: NextRequest) {
   try {
+    const contentLength = Number(req.headers.get('content-length') ?? '0');
+    if (contentLength > 2_800_000) {
+      throw new HttpError(413, 'Nội dung tài liệu quá lớn để xuất PDF.', 'payload_too_large');
+    }
     const user = await currentUser().catch(() => null);
     const ip =
-      req.headers.get('x-real-ip') ||
+      req.headers.get('cf-connecting-ip')?.trim() ||
+      req.headers.get('x-real-ip')?.trim() ||
       req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
       'unknown';
-    enforceRateLimit('editor-export-pdf', user?.id ?? `ip:${ip}`, 60, 60_000);
+    enforceRateLimit('editor-export-pdf', user?.id ?? `ip:${ip}`, user ? 60 : 20, 60_000);
 
     const body = await readJson<{
       html?: unknown;
@@ -192,7 +237,7 @@ export async function POST(req: NextRequest) {
     const footerPrefix =
       typeof body.footerPrefix === 'string' ? body.footerPrefix.trim().slice(0, 60) : '';
     const rawFont = typeof body.fontFamily === 'string' ? body.fontFamily.trim().slice(0, 80) : '';
-    const footerFont = /^[A-Za-z0-9 ,'"-]+$/.test(rawFont)
+    const footerFont = /^[A-Za-z0-9 ,'-]+$/.test(rawFont)
       ? rawFont
       : "'Times New Roman', Times, serif";
     if (!rawHtml) {
@@ -228,50 +273,56 @@ export async function POST(req: NextRequest) {
     }
 
     const pdfBuffer = await pdfSemaphore.run(async () => {
-      const browser = await getBrowser();
-      browserJobs += 1;
-      const context = await browser.newContext({
-        javaScriptEnabled: false,
-        serviceWorkers: 'block',
-        acceptDownloads: false,
-      });
+      activeJobs += 1;
       try {
-        const page = await context.newPage();
-        await context.route('**/*', async (route) => {
-          const request = route.request();
-          if (request.isNavigationRequest() && request.url() === PRINT_URL.href && request.frame() === page.mainFrame()) {
-            return route.fulfill({
-              contentType: 'text/html; charset=utf-8',
-              headers: { 'content-security-policy': PRINT_CSP, 'x-dns-prefetch-control': 'off' },
-              body: fullHtml,
-            });
-          }
-          const url = new URL(request.url());
-          if (request.method() === 'GET' && request.resourceType() === 'image' && url.origin === PRINT_URL.origin && !url.search) {
-            const image = await loadPrintImage(url.pathname).catch(() => null);
-            if (image) return route.fulfill(image);
-          }
-          return route.abort('blockedbyclient');
+        const browser = await getBrowser();
+        browserJobs += 1;
+        const context = await browser.newContext({
+          javaScriptEnabled: false,
+          serviceWorkers: 'block',
+          acceptDownloads: false,
         });
-        await page.emulateMedia({ media: 'print' });
-        await page.goto(PRINT_URL.href, { waitUntil: 'load', timeout: 20_000 });
-        const escFooter = (s: string) =>
-          s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-        const prefixHtml = footerPrefix ? `${escFooter(footerPrefix)} — ` : '';
-        return await page.pdf({
-          format: 'A4',
-          printBackground: true,
-          preferCSSPageSize: true,
-          ...(showPageNumbers
-            ? {
-                displayHeaderFooter: true,
-                headerTemplate: '<div></div>',
-                footerTemplate: `<div style="width:100%;font-size:9pt;font-family:${footerFont};color:#333;text-align:center;padding:0 15mm 3mm;">${prefixHtml}Trang <span class="pageNumber"></span> / <span class="totalPages"></span></div>`,
-              }
-            : {}),
-        });
+        try {
+          const page = await context.newPage();
+          await context.route('**/*', async (route) => {
+            const request = route.request();
+            if (request.isNavigationRequest() && request.url() === PRINT_URL.href && request.frame() === page.mainFrame()) {
+              return route.fulfill({
+                contentType: 'text/html; charset=utf-8',
+                headers: { 'content-security-policy': PRINT_CSP, 'x-dns-prefetch-control': 'off' },
+                body: fullHtml,
+              });
+            }
+            const url = new URL(request.url());
+            if (request.method() === 'GET' && request.resourceType() === 'image' && url.origin === PRINT_URL.origin && !url.search) {
+              const image = await loadPrintImage(url.pathname).catch(() => null);
+              if (image) return route.fulfill(image);
+            }
+            return route.abort('blockedbyclient');
+          });
+          await page.emulateMedia({ media: 'print' });
+          await page.goto(PRINT_URL.href, { waitUntil: 'load', timeout: 20_000 });
+          const escFooter = (s: string) =>
+            s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+          const prefixHtml = footerPrefix ? `${escFooter(footerPrefix)} — ` : '';
+          const safeFontAttr = escFooter(footerFont);
+          return await page.pdf({
+            format: 'A4',
+            printBackground: true,
+            preferCSSPageSize: true,
+            ...(showPageNumbers
+              ? {
+                  displayHeaderFooter: true,
+                  headerTemplate: '<div></div>',
+                  footerTemplate: `<div style="width:100%;font-size:9pt;font-family:${safeFontAttr};color:#333;text-align:center;padding:0 15mm 3mm;">${prefixHtml}Trang <span class="pageNumber"></span> / <span class="totalPages"></span></div>`,
+                }
+              : {}),
+          });
+        } finally {
+          await context.close().catch(() => {});
+        }
       } finally {
-        await context.close();
+        activeJobs = Math.max(0, activeJobs - 1);
         scheduleBrowserIdleClose();
       }
     });

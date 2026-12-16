@@ -20,6 +20,7 @@ export type Shot = {
 export class FrameGrabber {
   private canvas: HTMLCanvasElement | null = null;
   private ctx: CanvasRenderingContext2D | null = null;
+  private shotCanvas: HTMLCanvasElement | null = null;
 
   private context(width: number, height: number): CanvasRenderingContext2D | null {
     if (typeof document === 'undefined') return null;
@@ -59,13 +60,21 @@ export class FrameGrabber {
     const { width, height } = fit(video.videoWidth, video.videoHeight, maxEdge);
     if (!width || !height) return null;
 
-    const ctx = this.context(width, height);
-    if (!ctx || !this.canvas) return null;
+    if (typeof document === 'undefined') return null;
+    // Use a dedicated canvas for async toBlob() so concurrent preview grab() calls cannot resize/overwrite it.
+    if (!this.shotCanvas) this.shotCanvas = document.createElement('canvas');
+    if (this.shotCanvas.width !== width || this.shotCanvas.height !== height) {
+      this.shotCanvas.width = width;
+      this.shotCanvas.height = height;
+    }
+    const target = this.shotCanvas;
+    const ctx = target.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return null;
     ctx.drawImage(video, 0, 0, width, height);
 
     const image = ctx.getImageData(0, 0, width, height);
     const blob = await new Promise<Blob | null>((resolve) => {
-      this.canvas!.toBlob((value) => resolve(value), 'image/jpeg', 0.9);
+      target.toBlob((value) => resolve(value), 'image/jpeg', 0.9);
     });
 
     return { frame: { width, height, data: image.data, channels: 4 }, blob };

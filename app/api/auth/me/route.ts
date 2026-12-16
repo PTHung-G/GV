@@ -17,10 +17,10 @@ export async function GET() {
     // Without a database there is nobody to be; report signed-out rather than
     // breaking every page that mounts the auth provider.
     if (!isDatabaseConfigured()) {
-      return NextResponse.json({ success: true, user: null, database: false });
+      return NextResponse.json({ success: true, user: null, database: false }, { headers: { 'Cache-Control': 'no-store' } });
     }
     const user = await currentUser();
-    return NextResponse.json({ success: true, user, database: true });
+    return NextResponse.json({ success: true, user, database: true }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
     return jsonError(error);
   }

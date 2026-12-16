@@ -1,13 +1,21 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { Camera, Loader2, Upload, CheckCircle2 } from "lucide-react";
+import Link from "next/link";
+import { Camera, Loader2, Upload, CheckCircle2, ImagePlus } from "lucide-react";
 import { gradingApi } from "@/lib/grading-client";
 import { decodeSheetQr, readSheet, type RgbaImage } from "@/lib/grading/omr";
 import { imageFromFile } from "@/lib/grading/omr-browser";
+import { shrinkForUpload } from "@/lib/image-client";
 import type { SheetTemplate } from "@/lib/grading/sheet-template";
 
-type ScanRow = { id: number; code: string; status: string; error?: boolean };
-export function ReleaseScan({ releaseId }: { releaseId: string }) {
+type ScanRow = { id: number; code: string; status: string; error?: boolean; qrMissing?: boolean };
+export function ReleaseScan({
+  releaseId,
+  variants = [],
+}: {
+  releaseId: string;
+  variants?: Array<{ code: string; sessionId: string }>;
+}) {
   const video = useRef<HTMLVideoElement>(null),
     stream = useRef<MediaStream | null>(null),
     cameraCancelled = useRef(false),
@@ -66,19 +74,22 @@ export function ReleaseScan({ releaseId }: { releaseId: string }) {
     setError("");
     const id = counter.current++;
     let code = "";
+    let createdId: string | null = null;
     setRows((r) =>
-      [{ id, code: "", status: "Đang đọc QR…" }, ...r].slice(0, 15),
+      [{ id, code: "", status: `${file.name}: Đang đọc QR…` }, ...r].slice(0, 20),
     );
-    const patch = (status: string, err = false) =>
+    const patch = (status: string, err = false, qrMissing = false) =>
       setRows((r) =>
-        r.map((x) => (x.id === id ? { ...x, code, status, error: err } : x)),
+        r.map((x) => (x.id === id ? { ...x, code, status, error: err, qrMissing } : x)),
       );
     try {
       const qr = decodeSheetQr(image);
-      if (!qr)
-        throw new Error(
-          "Chưa đọc được QR. Chụp đủ bốn góc và rõ mã QR; chưa tạo bài hay tính điểm.",
-        );
+      if (!qr) {
+        const msg = `${file.name}: Chưa đọc được QR. Chụp đủ bốn góc và rõ mã QR (hoặc mở trực tiếp đợt chấm theo mã đề).`;
+        patch(msg, true, true);
+        setError(msg);
+        return;
+      }
       const resolved = await gradingApi.post<{
         sessionId: string;
         variantId: string;
@@ -104,14 +115,16 @@ export function ReleaseScan({ releaseId }: { releaseId: string }) {
         `/api/grading/sessions/${resolved.sessionId}/submissions`,
         { qr, examCode: code },
       );
+      createdId = created.submission.id;
+      const shrunk = await shrinkForUpload(file);
       const form = new FormData();
-      form.append("file", file, file.name);
+      form.append("file", shrunk, shrunk.name || file.name);
       const uploaded = await gradingApi.postForm<{ warnings?: string[] }>(
-        `/api/grading/submissions/${created.submission.id}/pages`,
+        `/api/grading/submissions/${createdId}/pages`,
         form,
       );
       const read = await gradingApi.post<{ warnings?: string[] }>(
-        `/api/grading/submissions/${created.submission.id}/omr`,
+        `/api/grading/submissions/${createdId}/omr`,
         {
           answers: result.answers,
           qr,
@@ -125,7 +138,8 @@ export function ReleaseScan({ releaseId }: { releaseId: string }) {
           status: string;
           studentCode?: string | null;
         };
-      }>(`/api/grading/submissions/${created.submission.id}/complete`);
+      }>(`/api/grading/submissions/${createdId}/complete`);
+      createdId = null;
       const doubtful = result.answers.filter((a) => a.flags.length).length;
       patch(
         [
@@ -144,8 +158,11 @@ export function ReleaseScan({ releaseId }: { releaseId: string }) {
         ].join(" · "),
       );
     } catch (e) {
+      if (createdId) {
+        await gradingApi.remove(`/api/grading/submissions/${createdId}`).catch(() => {});
+      }
       const message = e instanceof Error ? e.message : "Không đọc được phiếu.";
-      patch(message, true);
+      patch(`${file.name}: ${message}`, true);
       setError(message);
     } finally {
       setBusy(false);
@@ -208,8 +225,35 @@ export function ReleaseScan({ releaseId }: { releaseId: string }) {
         <label
           className={`flex cursor-pointer items-center gap-2 rounded-md border border-line bg-surface-2 px-3 py-2 text-sm text-ink hover:bg-surface-3 ${busy ? "pointer-events-none opacity-40" : ""}`}
         >
+          <ImagePlus className="size-4" />
+          Chọn nhiều ảnh từ máy
+          <input
+            type="file"
+            accept="image/*"
+            multiple
+            disabled={busy}
+            className="sr-only"
+            onChange={async (e) => {
+              const files = Array.from(e.target.files ?? []);
+              e.target.value = "";
+              for (const file of files) {
+                try {
+                  const pixels = await imageFromFile(file);
+                  await process(pixels, file);
+                } catch (err) {
+                  const msg = err instanceof Error ? err.message : "Không mở được ảnh.";
+                  setError(`${file.name}: ${msg}`);
+                  setRows((r) => [{ id: counter.current++, code: "", status: `${file.name}: ${msg}`, error: true }, ...r].slice(0, 20));
+                }
+              }
+            }}
+          />
+        </label>
+        <label
+          className={`flex cursor-pointer items-center gap-2 rounded-md border border-line bg-surface-2 px-3 py-2 text-sm text-ink hover:bg-surface-3 ${busy ? "pointer-events-none opacity-40" : ""}`}
+        >
           <Upload className="size-4" />
-          Chọn ảnh / camera hệ thống
+          Chụp camera hệ thống
           <input
             type="file"
             accept="image/*"
@@ -221,15 +265,12 @@ export function ReleaseScan({ releaseId }: { releaseId: string }) {
               e.target.value = "";
               if (!file) return;
               try {
-                setBusy(true);
                 const pixels = await imageFromFile(file);
                 await process(pixels, file);
               } catch (err) {
                 setError(
                   err instanceof Error ? err.message : "Không mở được ảnh.",
                 );
-              } finally {
-                setBusy(false);
               }
             }}
           />
@@ -271,7 +312,22 @@ export function ReleaseScan({ releaseId }: { releaseId: string }) {
             {row.error ? null : (
               <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-ok" />
             )}
-            <span>{row.status}</span>
+            <div className="min-w-0 flex-1">
+              <span>{row.status}</span>
+              {row.qrMissing && variants.length > 0 ? (
+                <div className="mt-1 flex flex-wrap gap-1.5 text-xs">
+                  {variants.map((v) => (
+                    <Link
+                      key={v.sessionId}
+                      href={`/grading/${v.sessionId}`}
+                      className="rounded-sm border border-line bg-surface px-1.5 py-0.5 font-medium text-accent hover:bg-accent-soft"
+                    >
+                      Mở mã {v.code} →
+                    </Link>
+                  ))}
+                </div>
+              ) : null}
+            </div>
           </li>
         ))}
       </ul>

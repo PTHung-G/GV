@@ -20,12 +20,15 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     requireDatabase();
     const { id } = await params;
 
-    const owner = await queryOne<{ session_id: string }>(
-      `select session_id from submissions where id = $1`,
+    const owner = await queryOne<{ session_id: string; status: string }>(
+      `select session_id, status from submissions where id = $1`,
       [id],
     );
     if (!owner) throw new HttpError(404, 'Không tìm thấy bài làm.', 'submission_not_found');
-    await authorizeSession(owner.session_id);
+    const actor = await authorizeSession(owner.session_id);
+    if (actor.via !== 'user' && owner.status !== 'draft') {
+      throw new HttpError(403, 'Thiết bị chụp chỉ được thêm trang cho bài đang nhận.', 'teacher_only');
+    }
 
     let form: FormData;
     try {

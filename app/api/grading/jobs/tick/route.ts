@@ -8,7 +8,8 @@
 import { NextResponse } from 'next/server';
 import { requireUser } from '@/lib/server/auth';
 import { jsonError, requireDatabase } from '@/lib/server/http';
-import { drainJobs } from '@/lib/server/jobs';
+import { drainJobs, reclaimStaleJobs } from '@/lib/server/jobs';
+import { enforceRateLimit } from '@/lib/server/rate-limit';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -17,10 +18,15 @@ export const maxDuration = 300;
 export async function POST(req: Request) {
   try {
     requireDatabase();
-    await requireUser();
+    const user = await requireUser();
+    enforceRateLimit('grading-jobs-tick', user.id, 15, 60_000);
 
     const limit = Number(new URL(req.url).searchParams.get('limit') ?? '5');
-    const processed = await drainJobs(Number.isFinite(limit) ? Math.min(Math.max(limit, 1), 20) : 5);
+    await reclaimStaleJobs();
+    const processed = await drainJobs(
+      Number.isFinite(limit) ? Math.min(Math.max(limit, 1), 20) : 5,
+      user.role === 'admin' ? undefined : user.id,
+    );
 
     return NextResponse.json({ success: true, processed });
   } catch (error) {

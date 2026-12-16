@@ -118,7 +118,7 @@ async function generateImage(input: GenerateExamImageInput, userId: string | nul
       await recordEndpointFailure(candidate, reason, {
         immediateTrip: err instanceof ImageProviderError && isHardFatalProviderError(err.status, reason),
       });
-      lastError = new HttpError(502, `Không tạo được ảnh (${candidate.name}): ${reason}`, 'IMAGE_GEN_FAILED');
+      lastError = new HttpError(502, 'Không tạo được ảnh minh họa từ dịch vụ AI. Vui lòng thử lại sau.', 'IMAGE_GEN_FAILED');
       continue;
     }
 

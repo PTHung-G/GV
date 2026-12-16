@@ -15,7 +15,7 @@ export async function GET(req: Request) {
   try {
     requireDatabase();
     const user = await requireUser();
-    return NextResponse.json({ success: true, sessions: await listSessions(user.id, new URL(req.url).searchParams.get('examId') || undefined) });
+    return NextResponse.json({ success: true, sessions: await listSessions(user.id, new URL(req.url).searchParams.get('examId') || undefined) }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
     return jsonError(error);
   }

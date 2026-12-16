@@ -49,6 +49,15 @@ function normalizeVi(raw: string): string {
     .trim();
 }
 
+function safeCodePoint(code: number, fallback: string): string {
+  if (!Number.isInteger(code) || code < 0 || code > 0x10ffff) return fallback;
+  try {
+    return String.fromCodePoint(code);
+  } catch {
+    return fallback;
+  }
+}
+
 function decodeXmlEntities(xml: string): string {
   return xml
     .replace(/&amp;/g, '&')
@@ -56,8 +65,8 @@ function decodeXmlEntities(xml: string): string {
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
     .replace(/&apos;/g, "'")
-    .replace(/&#(\d+);/g, (_m, n) => String.fromCodePoint(Number(n)))
-    .replace(/&#x([0-9a-f]+);/gi, (_m, h) => String.fromCodePoint(parseInt(h, 16)));
+    .replace(/&#(\d+);/g, (m, n) => safeCodePoint(Number(n), m))
+    .replace(/&#x([0-9a-f]+);/gi, (m, h) => safeCodePoint(parseInt(h, 16), m));
 }
 
 /**
@@ -97,9 +106,18 @@ function extractZipEntry(buf: Buffer, targetName: string): Buffer | null {
       const lhNameLen = buf.readUInt16LE(localHeaderOffset + 26);
       const lhExtraLen = buf.readUInt16LE(localHeaderOffset + 28);
       const dataStart = localHeaderOffset + 30 + lhNameLen + lhExtraLen;
+      const MAX_INFLATED_BYTES = 25 * 1024 * 1024;
+      const uncompSize = buf.readUInt32LE(pos + 24);
+      if (dataStart + compSize > buf.length || uncompSize > MAX_INFLATED_BYTES) return null;
       const compressed = buf.subarray(dataStart, dataStart + compSize);
       if (method === 0) return compressed;
-      if (method === 8) return zlib.inflateRawSync(compressed);
+      if (method === 8) {
+        try {
+          return zlib.inflateRawSync(compressed, { maxOutputLength: MAX_INFLATED_BYTES });
+        } catch {
+          return null;
+        }
+      }
       return null;
     }
 

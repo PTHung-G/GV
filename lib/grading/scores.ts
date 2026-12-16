@@ -91,12 +91,21 @@ function mergeFlags(existing: string[] | undefined, added: string[]): string[] {
 
 const MOET_2025_TF_RATIOS = [0, 0.1, 0.25, 0.5, 1] as const;
 
+function normalizeTfPicked(raw: string): string {
+  return raw
+    .trim()
+    .toUpperCase()
+    .replace(/[DT]/g, 'Đ')
+    .replace(/F/g, 'S')
+    .replace(/[^ĐS?!_]/g, '');
+}
+
 export function scoreTfQuestion(
   question: TfQuestion,
   rawPicked: string | null,
   existingFlags?: string[],
 ): McOutcome {
-  const cleaned = (rawPicked ?? '').trim().toUpperCase().replace(/[^ĐDSTF?!_]/g, '');
+  const cleaned = normalizeTfPicked(rawPicked ?? '');
   if (!cleaned) {
     return {
       questionNo: question.no,
@@ -342,14 +351,11 @@ export function computeSectionScores(input: ScoreInput): ScoreResult {
   const missing: string[] = [];
 
   const mcList = objectiveQuestions(rubric);
-  // The pass mark is half of THIS paper's total, not a fixed 5: a 3-point quiz
-  // would otherwise report the whole class as failing.
-  const passMark = rubric.totalPoints / 2;
   const essayList = rubric.questions.filter((question) => question.type === 'essay');
 
   // ---- multiple choice
   let mc: number | null = null;
-  if (mcList.length > 0) {
+  if (mcList.length > 0 && mcStatus !== 'not-applicable') {
     if (hasResults(mcStatus) && mcList.every(q => mcAnswers.some(a => a.questionNo === q.no))) {
       mc = scoreMultipleChoice(rubric, mcAnswers).points;
     } else {
@@ -359,7 +365,7 @@ export function computeSectionScores(input: ScoreInput): ScoreResult {
 
   // ---- essay
   let essay: number | null = null;
-  if (essayList.length > 0) {
+  if (essayList.length > 0 && essayStatus !== 'not-applicable') {
     if (!hasResults(essayStatus)) {
       missing.push('Chưa chấm xong phần tự luận');
     } else {
@@ -435,8 +441,9 @@ function formatMark(value: number | null | undefined): string {
 }
 
 function quoteField(value: string): string {
-  if (!/[;"\n\r]/.test(value)) return value;
-  return `"${value.replace(/"/g, '""')}"`;
+  const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+  if (!/[;"\n\r]/.test(safe)) return safe;
+  return `"${safe.replace(/"/g, '""')}"`;
 }
 
 /**
@@ -482,12 +489,27 @@ export type ScoreStatistics = {
   count: number;
   average: number | null;
   median: number | null;
+  stdDev: number | null;
   highest: number | null;
   lowest: number | null;
   /** Index 0 is [0,1), index 9 is [9,10]. */
   distribution: number[];
   belowAverageCount: number;
-  perQuestion: Array<{ questionNo: number; correctRate: number; answered: number; blank: number }>;
+  passRate: number | null;
+  ranks: { gioi: number; kha: number; dat: number; chuaDat: number };
+  perQuestion: Array<{
+    questionNo: number;
+    displayNo?: number;
+    sectionNo?: number;
+    type?: 'mc' | 'tf' | 'short';
+    correctRate: number;
+    answered: number;
+    blank: number;
+    /** Top-27% minus bottom-27% accuracy (null when sample < 4). */
+    discrimination: number | null;
+    /** Per-statement (a, b, c, d) accuracy for True/False questions. */
+    tfSubRates?: [number, number, number, number];
+  }>;
   distractors: Array<{ questionNo: number; counts: Record<string, number> }>;
 };
 
@@ -508,16 +530,30 @@ export function scoreStatistics(
   const count = totals.length;
   const distribution = new Array(10).fill(0);
   const scale = rubric.totalPoints > 0 ? rubric.totalPoints : 10;
+  const scaleH = Math.max(1, toHundredths(scale));
+  const ranks = { gioi: 0, kha: 0, dat: 0, chuaDat: 0 };
   for (const total of totals) {
-    const normalized = (total / scale) * 10;
-    const bucket = Math.min(9, Math.max(0, Math.floor(normalized)));
+    const totalH = toHundredths(total);
+    const bucket = Math.min(9, Math.max(0, Math.floor((totalH * 10) / scaleH)));
     distribution[bucket] += 1;
+    const pct100 = totalH * 100;
+    if (pct100 >= scaleH * 80) ranks.gioi += 1;
+    else if (pct100 >= scaleH * 65) ranks.kha += 1;
+    else if (pct100 >= scaleH * 50) ranks.dat += 1;
+    else ranks.chuaDat += 1;
   }
 
   const average =
     count === 0
       ? null
       : fromHundredths(totals.reduce((sum, value) => sum + toHundredths(value), 0) / count);
+
+  const stdDev =
+    count < 2 || average === null
+      ? null
+      : Math.round(
+          Math.sqrt(totals.reduce((sum, v) => sum + (v - average) ** 2, 0) / count) * 100,
+        ) / 100;
 
   const median =
     count === 0
@@ -528,14 +564,33 @@ export function scoreStatistics(
 
   const objList = objectiveQuestions(rubric);
   const mcList = mcQuestions(rubric);
-  // The pass mark is half of THIS paper's total, not a fixed 5: a 3-point quiz
-  // would otherwise report the whole class as failing.
-  const passMark = rubric.totalPoints / 2;
+
+  // Top-27% / bottom-27% groups for classical item discrimination index D.
+  const scoredSubs = submissions
+    .filter((s): s is { mcAnswers: McAnswer[]; total: number } => typeof s.total === 'number')
+    .sort((a, b) => b.total - a.total);
+  const bandSize = scoredSubs.length >= 4 ? Math.max(1, Math.round(scoredSubs.length * 0.27)) : 0;
+  const topGroup = bandSize ? scoredSubs.slice(0, bandSize) : [];
+  const bottomGroup = bandSize ? scoredSubs.slice(-bandSize) : [];
+
+  const isCorrectOn = (question: (typeof objList)[number], sub: { mcAnswers: McAnswer[] }): boolean => {
+    const answer = sub.mcAnswers.find((row) => row.questionNo === question.no);
+    const picked = (answer?.picked ?? '').trim().toUpperCase();
+    if (!picked) return false;
+    if (question.type === 'mc') return picked === question.answer;
+    if (question.type === 'tf') {
+      return normalizeTfPicked(picked) === formatTfStatements(question.statements);
+    }
+    return [question.answer, ...(question.acceptedAnswers ?? [])]
+      .map(normalizeShortValue)
+      .includes(normalizeShortValue(picked));
+  };
 
   const perQuestion = objList.map((question) => {
     let correct = 0;
     let answered = 0;
     let blank = 0;
+    const tfHits: [number, number, number, number] = [0, 0, 0, 0];
 
     for (const submission of submissions) {
       const answer = submission.mcAnswers.find((row) => row.questionNo === question.no);
@@ -545,24 +600,41 @@ export function scoreStatistics(
         continue;
       }
       answered += 1;
-      if (question.type === 'mc' && picked === question.answer) correct += 1;
-      else if (question.type === 'tf' && picked === formatTfStatements(question.statements)) correct += 1;
-      else if (
-        question.type === 'short' &&
-        [question.answer, ...(question.acceptedAnswers ?? [])]
-          .map(normalizeShortValue)
-          .includes(normalizeShortValue(picked))
-      ) {
-        correct += 1;
+      if (isCorrectOn(question, submission)) correct += 1;
+      if (question.type === 'tf') {
+        const norm = normalizeTfPicked(picked).padEnd(4, '?');
+        const exp = formatTfStatements(question.statements);
+        for (let k = 0; k < 4; k += 1) {
+          if (norm[k] === exp[k]) tfHits[k] += 1;
+        }
       }
     }
 
     const attempts = answered + blank;
+    const discrimination =
+      bandSize > 0
+        ? Math.round(
+            ((topGroup.filter((s) => isCorrectOn(question, s)).length -
+              bottomGroup.filter((s) => isCorrectOn(question, s)).length) /
+              bandSize) *
+              100,
+          ) / 100
+        : null;
+
     return {
       questionNo: question.no,
+      displayNo: question.displayNo,
+      sectionNo: question.sectionNo,
+      type: question.type,
       correctRate: attempts === 0 ? 0 : correct / attempts,
       answered,
       blank,
+      discrimination,
+      ...(question.type === 'tf'
+        ? {
+            tfSubRates: tfHits.map((h) => (attempts === 0 ? 0 : h / attempts)) as [number, number, number, number],
+          }
+        : {}),
     };
   });
 
@@ -577,14 +649,18 @@ export function scoreStatistics(
     return { questionNo: question.no, counts };
   });
 
+  const belowAverageCount = ranks.chuaDat;
   return {
     count,
     average,
     median,
+    stdDev,
     highest: count === 0 ? null : totals[count - 1],
     lowest: count === 0 ? null : totals[0],
     distribution,
-    belowAverageCount: totals.filter((value) => value < passMark).length,
+    belowAverageCount,
+    passRate: count === 0 ? null : Math.round(((count - belowAverageCount) / count) * 1000) / 10,
+    ranks,
     perQuestion,
     distractors,
   };

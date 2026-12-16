@@ -1,3 +1,4 @@
+import { enforceRateLimit } from '@/lib/server/rate-limit';
 /**
  * Streaming conversational & exam-review endpoint.
  *
@@ -70,7 +71,7 @@ type ReplyRequest = {
 export async function POST(req: NextRequest) {
   let user;
   try {
-    user = await requireUser();
+    user = await requireUser(); enforceRateLimit('chat-exam-reply', user.id, 60, 60_000);
   } catch (error) {
     return jsonError(error);
   }

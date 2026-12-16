@@ -18,10 +18,10 @@ export async function GET(req: Request) {
     const classId = new URL(req.url).searchParams.get('classId');
 
     if (classId) {
-      return NextResponse.json({ success: true, students: await listStudents(user.id, classId) });
+      return NextResponse.json({ success: true, students: await listStudents(user.id, classId) }, { headers: { 'Cache-Control': 'no-store' } });
     }
 
-    return NextResponse.json({ success: true, classes: await listClasses(user.id) });
+    return NextResponse.json({ success: true, classes: await listClasses(user.id) }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
     return jsonError(error);
   }

@@ -1,10 +1,11 @@
 "use client";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import QRCode from "qrcode";
 import Link from "next/link";
-import { Printer, Loader2, ArrowLeft, Download, Users } from "lucide-react";
+import { Loader2, ArrowLeft, Download, Users } from "lucide-react";
 import { basePath } from "@/lib/api-url";
 import { downloadPdf } from "@/lib/pdf-download";
+import { formatMark, STATUS_LABELS } from "@/lib/grading-client";
 import { AppFrame } from "@/components/shell/app-frame";
 import { ShellHeader } from "@/components/shell/app-shell";
 import { ReleaseScan } from "./release-scan";
@@ -68,7 +69,6 @@ export function ReleaseWorkspace({ releaseId }: { releaseId: string }) {
   const [printHtml, setPrintHtml] = useState("");
   const [printPending, setPrintPending] = useState(false);
   const [pdfBusy, setPdfBusy] = useState(false);
-  const frame = useRef<HTMLIFrameElement>(null);
   // Gateways/CDNs may force X-Frame-Options on frame-navigations, so the
   // immutable print preview is fetched with the session and rendered via
   // srcDoc instead of an iframe src navigation.
@@ -297,13 +297,13 @@ export function ReleaseWorkspace({ releaseId }: { releaseId: string }) {
                       <td className="border-b border-surface-3 px-3 py-2 font-mono text-xs">{row.studentCode ?? "—"}</td>
                       <td className="border-b border-surface-3 px-3 py-2 font-medium text-ink">{row.studentName}</td>
                       <td className="border-b border-surface-3 px-3 py-2 text-xs">{row.examCode ?? "—"}</td>
-                      <td className="border-b border-surface-3 px-3 py-2 text-right text-xs">{row.mcScore ?? "—"}</td>
-                      <td className="border-b border-surface-3 px-3 py-2 text-right text-xs">{row.essayScore ?? "—"}</td>
-                      <td className="border-b border-surface-3 px-3 py-2 text-right font-semibold">{row.totalScore ?? "—"}</td>
+                      <td className="border-b border-surface-3 px-3 py-2 text-right text-xs tabular-nums">{formatMark(row.mcScore)}</td>
+                      <td className="border-b border-surface-3 px-3 py-2 text-right text-xs tabular-nums">{formatMark(row.essayScore)}</td>
+                      <td className="border-b border-surface-3 px-3 py-2 text-right font-semibold tabular-nums">{formatMark(row.totalScore)}</td>
                       <td className="border-b border-surface-3 px-3 py-2 text-xs">
                         {row.sessionId ? (
                           <Link href={`/grading/${row.sessionId}`} className="text-accent underline">
-                            {row.status === "confirmed" ? "Đã duyệt" : row.status === "needs-review" ? "Cần xem" : row.status}
+                            {STATUS_LABELS[row.status] ?? row.status}
                           </Link>
                         ) : (
                           <span className="text-ink-4">Chưa có bài</span>
@@ -328,7 +328,7 @@ export function ReleaseWorkspace({ releaseId }: { releaseId: string }) {
         <>
           <section className="rounded-lg border border-line bg-surface p-4">
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="mr-auto font-semibold text-ink">In / Lưu PDF</h2>
+              <h2 className="mr-auto font-semibold text-ink">Xem trước &amp; Tải PDF</h2>
               <select
                 aria-label="Loại bản in"
                 value={kind}
@@ -364,8 +364,10 @@ export function ReleaseWorkspace({ releaseId }: { releaseId: string }) {
                   if (!printHtml) return;
                   setPdfBusy(true);
                   setError("");
+                  const kindSlug = kind === "exam" ? "de-thi" : kind === "key" ? "dap-an" : "phieu-omr";
+                  const codeSuffix = code ? `-ma-${code}` : "";
                   void downloadPdf({
-                    title: `${release?.title ?? "bo-de"} — ${kind}`,
+                    title: `${release?.title ?? "bo-de"}-${kindSlug}${codeSuffix}`,
                     html: printHtml,
                   })
                     .catch((err) =>
@@ -387,21 +389,23 @@ export function ReleaseWorkspace({ releaseId }: { releaseId: string }) {
               </div>
             ) : (
               <iframe
-                ref={frame}
                 title="Bản in bất biến"
-                sandbox="allow-same-origin allow-modals"
+                sandbox="allow-same-origin"
                 srcDoc={printHtml}
                 onLoad={() => setReady(true)}
-                className="mt-3 h-[48dvh] w-full rounded-md border border-line"
+                className="mt-3 h-[48dvh] w-full rounded-md border border-line bg-surface"
               />
             )}
             <p className="mt-2 text-xs text-ink-3">
-              A4, tỷ lệ 100%, tắt đầu/chân trang. Barem là tài liệu giáo viên,
-              in riêng với đề và phiếu.
+              Bấm “Tải PDF” để tải trực tiếp tệp chuẩn A4 tỷ lệ 100% (không mở hộp thoại in). Barem là tài liệu giáo viên,
+              nên lưu riêng với đề và phiếu.
             </p>
           </section>
           <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_280px]">
-            <ReleaseScan releaseId={releaseId} />
+            <ReleaseScan
+              releaseId={releaseId}
+              variants={release.variants.map((v) => ({ code: v.code, sessionId: v.sessionId }))}
+            />
             <aside className="space-y-4">
               <section className="rounded-lg border border-line bg-surface p-4">
                 <h2 className="font-semibold text-ink">Dùng điện thoại chụp</h2>

@@ -49,7 +49,16 @@ const migrationsDir = path.join(root, 'db', 'migrations');
 
 const files = (await readdir(migrationsDir)).filter((name) => name.endsWith('.sql')).sort();
 
-const client = new pg.Client({ connectionString });
+const forceSsl =
+  process.env.DB_SSL?.trim().toLowerCase() === 'true' ||
+  /[?&]sslmode=(require|verify-ca|verify-full)/i.test(connectionString) ||
+  /\.(supabase\.co|neon\.tech)\b/i.test(connectionString);
+const client = new pg.Client({
+  connectionString,
+  ...(forceSsl
+    ? { ssl: { rejectUnauthorized: process.env.DB_SSL_REJECT_UNAUTHORIZED?.trim().toLowerCase() !== 'false' } }
+    : {}),
+});
 await client.connect();
 
 await client.query(`

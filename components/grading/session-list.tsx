@@ -9,7 +9,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
+  Archive,
+  ArchiveRestore,
   ArrowRight,
+  ChevronDown,
+  ChevronRight,
   ClipboardCheck,
   Layers,
   Loader2,
@@ -42,16 +46,22 @@ type ReleaseSummary = {
   variantCount: number;
 };
 
-type FilterKind = 'all' | 'needs-review' | 'active' | 'finalized' | 'releases';
+type FilterKind = 'all' | 'needs-review' | 'active' | 'finalized' | 'archived' | 'releases';
 
 function SessionRow({
   session,
   focused,
+  indented = false,
+  archiving = false,
   onFocusSession,
+  onToggleArchive,
 }: {
   session: SessionSummary;
   focused: boolean;
+  indented?: boolean;
+  archiving?: boolean;
   onFocusSession: () => void;
+  onToggleArchive?: (session: SessionSummary) => void;
 }) {
   const graded = session.confirmedCount;
   const total = Math.max(session.studentCount, session.submissionCount);
@@ -64,66 +74,93 @@ function SessionRow({
         : 'Tự luận';
 
   return (
-    <Link
-      href={`/grading/${session.id}`}
-      onMouseEnter={onFocusSession}
-      onFocus={onFocusSession}
+    <div
       className={cn(
-        'group flex items-center gap-3.5 px-4 py-3 transition-colors',
+        'group flex items-center gap-2 transition-colors',
+        indented ? 'bg-surface-2/50 pl-6 pr-3' : 'px-4',
         focused ? 'bg-surface-2' : 'hover:bg-surface-2',
       )}
     >
-      <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-2">
-          <h3 className="min-w-0 truncate text-[14px] leading-snug font-semibold text-ink group-hover:text-accent">
-            {session.title}
-          </h3>
-          {session.className ? (
-            <span className="inline-flex items-center gap-1 rounded-sm bg-surface-3 px-1.5 py-0.5 text-[11px] font-medium text-ink-2">
-              <Users className="size-3 text-ink-4" aria-hidden />
-              {session.className}
-            </span>
-          ) : null}
-          {session.status === 'finalized' ? <Badge>Đã chốt</Badge> : null}
-          {session.needsReviewCount > 0 ? (
-            <span className="shrink-0 rounded-sm bg-warn-soft px-1.5 py-0.5 text-[11px] font-semibold text-warn">
-              {session.needsReviewCount} cần duyệt
-            </span>
-          ) : null}
+      <Link
+        href={`/grading/${session.id}`}
+        onMouseEnter={onFocusSession}
+        onFocus={onFocusSession}
+        className="flex min-w-0 flex-1 items-center gap-3.5 py-3"
+      >
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="min-w-0 truncate text-[14px] leading-snug font-semibold text-ink group-hover:text-accent">
+              {session.title}
+            </h3>
+            {session.className ? (
+              <span className="inline-flex items-center gap-1 rounded-sm bg-surface-3 px-1.5 py-0.5 text-[11px] font-medium text-ink-2">
+                <Users className="size-3 text-ink-4" aria-hidden />
+                {session.className}
+              </span>
+            ) : null}
+            {session.status === 'archived' ? (
+              <Badge>Đã lưu trữ</Badge>
+            ) : session.status === 'finalized' ? (
+              <Badge>Đã chốt</Badge>
+            ) : null}
+            {session.needsReviewCount > 0 ? (
+              <span className="shrink-0 rounded-sm bg-warn-soft px-1.5 py-0.5 text-[11px] font-semibold text-warn">
+                {session.needsReviewCount} cần duyệt
+              </span>
+            ) : null}
+          </div>
+          <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] text-ink-3">
+            <span>{session.submissionCount} bài đã nhận</span>
+            <span aria-hidden>·</span>
+            <span>{session.confirmedCount} đã duyệt</span>
+            <span aria-hidden>·</span>
+            <span>{modeLabel}</span>
+            <span aria-hidden>·</span>
+            <span>{session.totalPoints} điểm</span>
+            <span aria-hidden>·</span>
+            <span className="text-ink-4">{relativeTime(session.createdAt)}</span>
+          </p>
         </div>
-        <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] text-ink-3">
-          <span>{session.submissionCount} bài đã nhận</span>
-          <span aria-hidden>·</span>
-          <span>{session.confirmedCount} đã duyệt</span>
-          <span aria-hidden>·</span>
-          <span>{modeLabel}</span>
-          <span aria-hidden>·</span>
-          <span>{session.totalPoints} điểm</span>
-          <span aria-hidden>·</span>
-          <span className="text-ink-4">{relativeTime(session.createdAt)}</span>
-        </p>
-      </div>
 
-      <div className="hidden w-28 shrink-0 items-center gap-2 sm:flex">
-        <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-surface-3">
-          <div
-            className={cn(
-              'h-full rounded-full transition-[width]',
-              session.needsReviewCount > 0 ? 'bg-warn' : 'bg-ok',
-            )}
-            style={{ width: `${percent}%` }}
-          />
+        <div className="hidden w-28 shrink-0 items-center gap-2 sm:flex">
+          <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-surface-3">
+            <div
+              className={cn(
+                'h-full rounded-full transition-[width]',
+                session.needsReviewCount > 0 ? 'bg-warn' : 'bg-ok',
+              )}
+              style={{ width: `${percent}%` }}
+            />
+          </div>
+          <span className="w-9 text-right text-[11.5px] font-medium tabular-nums text-ink-3">
+            {percent}%
+          </span>
         </div>
-        <span className="w-9 text-right text-[11.5px] font-medium tabular-nums text-ink-3">
-          {percent}%
-        </span>
-      </div>
 
-      <ArrowRight
-        aria-hidden
-        className="size-4 shrink-0 text-ink-4 transition-transform group-hover:translate-x-0.5 group-hover:text-accent"
-      />
-    </Link>
+        <ArrowRight
+          aria-hidden
+          className="size-4 shrink-0 text-ink-4 transition-transform group-hover:translate-x-0.5 group-hover:text-accent"
+        />
+      </Link>
+      {onToggleArchive ? (
+        <button
+          type="button"
+          disabled={archiving}
+          onClick={() => onToggleArchive(session)}
+          title={session.status === 'archived' ? 'Khôi phục từ lưu trữ' : 'Lưu trữ đợt chấm'}
+          aria-label={session.status === 'archived' ? `Khôi phục ${session.title}` : `Lưu trữ ${session.title}`}
+          className="grid size-7 shrink-0 place-items-center rounded-sm text-ink-4 transition-colors hover:bg-surface-3 hover:text-ink disabled:opacity-40"
+        >
+          {archiving ? (
+            <Loader2 className="size-3.5 animate-spin" />
+          ) : session.status === 'archived' ? (
+            <ArchiveRestore className="size-3.5" />
+          ) : (
+            <Archive className="size-3.5" />
+          )}
+        </button>
+      ) : null}
+    </div>
   );
 }
 
@@ -136,6 +173,27 @@ export function GradingSessionList() {
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [archivingId, setArchivingId] = useState<string | null>(null);
+  const [expandedReleases, setExpandedReleases] = useState<Record<string, boolean>>({});
+
+  const toggleArchive = useCallback(async (session: SessionSummary) => {
+    setArchivingId(session.id);
+    setError('');
+    try {
+      const nextStatus = session.status === 'archived' ? 'active' : 'archived';
+      const res = await gradingApi.patch<{ session: SessionSummary }>(
+        `/api/grading/sessions/${session.id}`,
+        { status: nextStatus },
+      );
+      setSessions((prev) =>
+        prev.map((item) => (item.id === session.id ? { ...item, status: res.session.status } : item)),
+      );
+    } catch (err) {
+      setError(err instanceof GradingApiError ? err.message : 'Không cập nhật được trạng thái lưu trữ.');
+    } finally {
+      setArchivingId(null);
+    }
+  }, []);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -181,11 +239,20 @@ export function GradingSessionList() {
     () => sessions.filter((s) => s.status === 'finalized').length,
     [sessions],
   );
+  const archivedCount = useMemo(
+    () => sessions.filter((s) => s.status === 'archived').length,
+    [sessions],
+  );
 
   const term = query.trim().toLocaleLowerCase('vi');
 
   const filteredSessions = useMemo(() => {
     return sessions.filter((s) => {
+      if (filter === 'archived') {
+        if (s.status !== 'archived') return false;
+      } else if (s.status === 'archived') {
+        return false;
+      }
       if (filter === 'needs-review' && s.needsReviewCount === 0) return false;
       if (filter === 'active' && s.status !== 'active') return false;
       if (filter === 'finalized' && s.status !== 'finalized') return false;
@@ -196,6 +263,38 @@ export function GradingSessionList() {
       return true;
     });
   }, [sessions, filter, term]);
+
+  const releaseById = useMemo(() => new Map(releases.map((r) => [r.id, r])), [releases]);
+
+  const groupedItems = useMemo(() => {
+    type Item =
+      | { kind: 'session'; session: SessionSummary }
+      | { kind: 'group'; releaseId: string; title: string; className: string | null; children: SessionSummary[] };
+    const out: Item[] = [];
+    const seenGroups = new Map<string, Extract<Item, { kind: 'group' }>>();
+    for (const s of filteredSessions) {
+      if (s.releaseId) {
+        const existing = seenGroups.get(s.releaseId);
+        if (existing) {
+          existing.children.push(s);
+          continue;
+        }
+        const rel = releaseById.get(s.releaseId);
+        const group: Extract<Item, { kind: 'group' }> = {
+          kind: 'group',
+          releaseId: s.releaseId,
+          title: rel?.title ?? s.title.replace(/\s*·\s*Mã\s+[^·]+$/i, ''),
+          className: rel?.className ?? s.className,
+          children: [s],
+        };
+        seenGroups.set(s.releaseId, group);
+        out.push(group);
+      } else {
+        out.push({ kind: 'session', session: s });
+      }
+    }
+    return out.map((item) => (item.kind === 'group' && item.children.length === 1 ? { kind: 'session' as const, session: item.children[0] } : item));
+  }, [filteredSessions, releaseById]);
 
   const filteredReleases = useMemo(() => {
     return releases.filter((r) => {
@@ -258,7 +357,14 @@ export function GradingSessionList() {
               ['Cần duyệt', `${focusedSession.needsReviewCount} bài`],
               ['Đã duyệt', `${focusedSession.confirmedCount} bài`],
               ['Thang điểm', `${focusedSession.totalPoints} điểm`],
-              ['Trạng thái', focusedSession.status === 'finalized' ? 'Đã chốt' : 'Đang chấm'],
+              [
+                'Trạng thái',
+                focusedSession.status === 'archived'
+                  ? 'Đã lưu trữ'
+                  : focusedSession.status === 'finalized'
+                    ? 'Đã chốt'
+                    : 'Đang chấm',
+              ],
             ].map(([label, value]) => (
               <div key={label} className="flex items-baseline justify-between gap-3">
                 <dt className="text-[12px] text-ink-3">{label}</dt>
@@ -419,7 +525,7 @@ export function GradingSessionList() {
                 <li>1. Chọn đề có sẵn hoặc nhập đề bên ngoài</li>
                 <li>2. Đối chiếu bảng đáp án &amp; thang điểm</li>
                 <li>3. Gắn danh sách lớp và quét bài bằng điện thoại</li>
-                <li>4. Duyệt nhanh các ô máy chưa chắc và xuất điểm CSV</li>
+                <li>4. Duyệt nhanh các ô máy chưa chắc và xuất điểm Excel / CSV</li>
               </ol>
               <Link href="/grading/new">
                 <Button variant="blue" className="mt-6">
@@ -435,10 +541,11 @@ export function GradingSessionList() {
                 <div className="flex flex-wrap items-center gap-1 rounded-md border border-line bg-surface p-1">
                   {(
                     [
-                      ['all', `Tất cả (${sessions.length})`],
+                      ['all', `Tất cả (${sessions.length - archivedCount})`],
                       ['needs-review', `Cần duyệt (${needsReviewSessionsCount})`],
                       ['active', `Đang chấm (${activeCount})`],
                       ['finalized', `Đã chốt (${finalizedCount})`],
+                      ...(archivedCount > 0 ? [['archived', `Lưu trữ (${archivedCount})`] as [FilterKind, string]] : []),
                       ['releases', `Bộ mã đề (${releases.length})`],
                     ] as Array<[FilterKind, string]>
                   ).map(([id, label]) => (
@@ -516,14 +623,80 @@ export function GradingSessionList() {
                 </div>
               ) : (
                 <div className="mt-3 divide-y divide-line overflow-hidden rounded-lg border border-line bg-surface">
-                  {filteredSessions.map((session) => (
-                    <SessionRow
-                      key={session.id}
-                      session={session}
-                      focused={focusedSession?.id === session.id}
-                      onFocusSession={() => setFocusedId(session.id)}
-                    />
-                  ))}
+                  {groupedItems.map((item) => {
+                    if (item.kind === 'session') {
+                      return (
+                        <SessionRow
+                          key={item.session.id}
+                          session={item.session}
+                          focused={focusedSession?.id === item.session.id}
+                          archiving={archivingId === item.session.id}
+                          onFocusSession={() => setFocusedId(item.session.id)}
+                          onToggleArchive={(s) => void toggleArchive(s)}
+                        />
+                      );
+                    }
+                    const totalSubs = item.children.reduce((acc, c) => acc + c.submissionCount, 0);
+                    const totalReview = item.children.reduce((acc, c) => acc + c.needsReviewCount, 0);
+                    const expanded = Boolean(expandedReleases[item.releaseId] || term);
+                    return (
+                      <div key={`rel-${item.releaseId}`} className="divide-y divide-line/70">
+                        <div className="flex items-center gap-2 px-4 py-2.5 hover:bg-surface-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedReleases((prev) => ({
+                                ...prev,
+                                [item.releaseId]: !prev[item.releaseId],
+                              }))
+                            }
+                            aria-expanded={expanded}
+                            className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                          >
+                            {expanded ? (
+                              <ChevronDown className="size-4 shrink-0 text-ink-3" />
+                            ) : (
+                              <ChevronRight className="size-4 shrink-0 text-ink-3" />
+                            )}
+                            <Layers className="size-4 shrink-0 text-accent" aria-hidden />
+                            <span className="min-w-0 truncate text-[13.5px] font-semibold text-ink">
+                              {item.title}
+                            </span>
+                            <span className="shrink-0 rounded-sm bg-accent-soft px-1.5 py-0.5 text-[11px] font-medium text-accent">
+                              {item.children.length} mã đề
+                            </span>
+                            {totalReview > 0 ? (
+                              <span className="shrink-0 rounded-sm bg-warn-soft px-1.5 py-0.5 text-[11px] font-semibold text-warn">
+                                {totalReview} cần duyệt
+                              </span>
+                            ) : null}
+                            <span className="ml-auto hidden text-[11.5px] text-ink-4 sm:inline">
+                              {totalSubs} bài đã nhận
+                            </span>
+                          </button>
+                          <Link
+                            href={`/exam-releases/${item.releaseId}`}
+                            className="shrink-0 rounded-sm border border-line bg-surface px-2 py-1 text-[11.5px] font-medium text-accent hover:bg-accent-soft"
+                          >
+                            Mở bộ đề →
+                          </Link>
+                        </div>
+                        {expanded
+                          ? item.children.map((child) => (
+                              <SessionRow
+                                key={child.id}
+                                session={child}
+                                indented
+                                focused={focusedSession?.id === child.id}
+                                archiving={archivingId === child.id}
+                                onFocusSession={() => setFocusedId(child.id)}
+                                onToggleArchive={(s) => void toggleArchive(s)}
+                              />
+                            ))
+                          : null}
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </>

@@ -6,7 +6,7 @@
  * Papers arrive in "Nhận bài", get reviewed per section, and finalize in "Bảng điểm".
  * Progress streams over SSE so desktop updates live while a phone scans papers.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   AlertCircle,
@@ -65,7 +65,9 @@ export function GradingWorkspace({ sessionId }: { sessionId: string }) {
   const [tab, setTab] = useState<GradingTabId>('receive');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [refreshError, setRefreshError] = useState('');
   const [pairOpen, setPairOpen] = useState(false);
+  const sseInitializedRef = useRef(false);
 
   useEffect(() => {
     const requested = new URLSearchParams(window.location.search).get('tab');
@@ -95,8 +97,11 @@ export function GradingWorkspace({ sessionId }: { sessionId: string }) {
         setSubmissions(list.submissions);
         setProgress(list.progress);
         setError('');
+        setRefreshError('');
       } catch (err) {
-        setError(err instanceof GradingApiError ? err.message : 'Không tải được đợt chấm.');
+        const msg = err instanceof GradingApiError ? err.message : 'Không tải được đợt chấm.';
+        if (quiet) setRefreshError(msg);
+        else setError(msg);
       } finally {
         setLoading(false);
       }
@@ -112,11 +117,16 @@ export function GradingWorkspace({ sessionId }: { sessionId: string }) {
     if (typeof EventSource === 'undefined') return;
     const source = new EventSource(basePath(`/api/grading/sessions/${sessionId}/events`));
 
+    sseInitializedRef.current = false;
     source.addEventListener('progress', (event) => {
       try {
         const next = JSON.parse((event as MessageEvent).data) as Progress;
         setProgress(next);
-        void load(true);
+        if (sseInitializedRef.current) {
+          void load(true);
+        } else {
+          sseInitializedRef.current = true;
+        }
       } catch {
         /* ignore malformed frames */
       }
@@ -152,6 +162,7 @@ export function GradingWorkspace({ sessionId }: { sessionId: string }) {
     );
   }
 
+  const locked = session.status !== 'active';
   const showMc = session.mode !== 'essay-only';
   const showEssay = session.mode !== 'mc-only';
   const totalTarget = Math.max(session.studentCount, progress.submissions);
@@ -223,7 +234,14 @@ export function GradingWorkspace({ sessionId }: { sessionId: string }) {
             ['Thang điểm', `${session.totalPoints} điểm`],
             ['Lớp', session.className || 'Chưa gán'],
             ['Sĩ số', session.studentCount > 0 ? `${session.studentCount} học sinh` : 'Tự do'],
-            ['Trạng thái', session.status === 'finalized' ? 'Đã chốt' : 'Đang chấm'],
+            [
+              'Trạng thái',
+              session.status === 'archived'
+                ? 'Đã lưu trữ'
+                : session.status === 'finalized'
+                  ? 'Đã chốt'
+                  : 'Đang chấm',
+            ],
           ].map(([label, value]) => (
             <div key={label as string} className="flex items-baseline justify-between gap-3">
               <dt className="text-[12px] text-ink-3">{label}</dt>
@@ -265,7 +283,7 @@ export function GradingWorkspace({ sessionId }: { sessionId: string }) {
               <ArrowLeft className="size-3.5" aria-hidden />
               Đợt chấm
             </Link>
-            <Button variant="blue" size="sm" onClick={() => setPairOpen(true)}>
+            <Button variant="blue" size="sm" onClick={() => setPairOpen(true)} disabled={locked}>
               <Smartphone className="size-3.5" aria-hidden />
               <span className="hidden sm:inline">Quét bằng điện thoại</span>
             </Button>
@@ -311,6 +329,31 @@ export function GradingWorkspace({ sessionId }: { sessionId: string }) {
       </nav>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5">
+        {refreshError ? (
+          <div
+            role="status"
+            className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-warn-line bg-warn-soft px-3.5 py-2 text-[12.5px] text-warn"
+          >
+            <span>Không thể cập nhật tự động: {refreshError}</span>
+            <button
+              type="button"
+              onClick={() => void load(true)}
+              className="inline-flex h-6 items-center rounded-sm border border-warn-line bg-surface px-2 text-[11.5px] font-medium text-warn hover:bg-surface-2"
+            >
+              Thử lại
+            </button>
+          </div>
+        ) : null}
+
+        {locked ? (
+          <div className="mb-4 flex items-center gap-2 rounded-md border border-line bg-surface-2 px-3.5 py-2 text-[12.5px] text-ink-2">
+            <AlertCircle className="size-4 shrink-0 text-ink-3" aria-hidden />
+            <span>
+              Đợt chấm {session.status === 'archived' ? 'đã được lưu trữ' : 'đã chốt điểm'} — chỉ xem và xuất bảng điểm.
+            </span>
+          </div>
+        ) : null}
+
         {/* Failed Grading Alert Banner */}
         {(progress.failed ?? 0) > 0 ? (
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-danger/35 bg-danger-soft px-3.5 py-2.5 text-[12.5px] text-danger">
@@ -382,7 +425,7 @@ export function GradingWorkspace({ sessionId }: { sessionId: string }) {
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-ok/30 bg-ok-soft px-3.5 py-2 text-[12.5px] text-ink">
             <span className="flex items-center gap-2">
               <CheckCircle2 className="size-4 shrink-0 text-ok" aria-hidden />
-              <span>Tất cả bài nhận được đã sẵn sàng. Chuyển sang Bảng điểm để chốt đợt và xuất file CSV.</span>
+              <span>Tất cả bài nhận được đã sẵn sàng. Chuyển sang Bảng điểm để chốt đợt và xuất file Excel/CSV.</span>
             </span>
             <button
               type="button"
@@ -398,18 +441,19 @@ export function GradingWorkspace({ sessionId }: { sessionId: string }) {
           <ReceiveTab
             session={session}
             submissions={submissions}
+            locked={locked}
             onRefresh={() => void load(true)}
             onOpenTab={selectTab}
           />
         ) : null}
         {tab === 'mc' && showMc ? (
-          <McTab session={session} submissions={submissions} onRefresh={() => void load(true)} />
+          <McTab session={session} submissions={submissions} locked={locked} onRefresh={() => void load(true)} />
         ) : null}
         {tab === 'essay' && showEssay ? (
-          <EssayTab session={session} submissions={submissions} onRefresh={() => void load(true)} />
+          <EssayTab session={session} submissions={submissions} locked={locked} onRefresh={() => void load(true)} />
         ) : null}
         {tab === 'scores' ? (
-          <ScoresTab session={session} submissions={submissions} onRefresh={() => void load(true)} />
+          <ScoresTab session={session} submissions={submissions} locked={locked} onRefresh={() => void load(true)} />
         ) : null}
         {tab === 'stats' ? <StatsTab session={session} /> : null}
         {tab === 'settings' ? <SettingsTab session={session} /> : null}

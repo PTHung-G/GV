@@ -70,6 +70,7 @@ export type SessionStatus = 'active' | 'finalized' | 'archived';
 export type SessionSummary = {
   id: string;
   title: string;
+  releaseId?: string | null;
   className: string | null;
   mode: RubricMode;
   sheetMode: 'template' | 'manual';

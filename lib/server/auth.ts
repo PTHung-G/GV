@@ -157,6 +157,10 @@ function isConfiguredAdminEmail(email: string): boolean {
   return set.has(email.trim().toLowerCase());
 }
 
+function hasConfiguredAdmins(): boolean {
+  return (process.env.ADMIN_EMAILS ?? '').split(',').some((s) => s.trim().length > 0);
+}
+
 export async function findUserByEmail(email: string): Promise<UserRow | null> {
   return queryOne<UserRow>(
     `select ${USER_SELECT}
@@ -179,28 +183,34 @@ export async function createUser(input: {
 }): Promise<UserRow> {
   const name = input.name?.trim() || nameFromEmail(input.email);
   const passwordHash = input.password ? await hashPassword(input.password) : null;
-  const hasAdmin = await queryOne<{ exists: boolean }>(
-    `select exists(select 1 from users where role = 'admin') as exists`,
-  );
-  const role: UserRole = isConfiguredAdminEmail(input.email) || !hasAdmin?.exists ? 'admin' : 'teacher';
-  const starterCredits = role === 'admin' ? 5000 : FREE_MONTHLY_CREDITS;
-  const plan: UserPlan = role === 'admin' ? 'pro' : 'free';
-
-  const row = await withTransaction(async client => {
+  const { row, role, starterCredits } = await withTransaction(async client => {
+    // Serialize first-admin bootstrap so concurrent signups on an empty DB cannot both become admin.
+    await client.query(`select pg_advisory_xact_lock(742910483)`);
+    let resolvedRole: UserRole = 'teacher';
+    if (isConfiguredAdminEmail(input.email)) {
+      resolvedRole = 'admin';
+    } else if (!hasConfiguredAdmins()) {
+      const { rows: [hasAdmin] } = await client.query<{ exists: boolean }>(
+        `select exists(select 1 from users where role = 'admin') as exists`,
+      );
+      if (!hasAdmin?.exists) resolvedRole = 'admin';
+    }
+    const credits = resolvedRole === 'admin' ? 5000 : FREE_MONTHLY_CREDITS;
+    const plan: UserPlan = resolvedRole === 'admin' ? 'pro' : 'free';
     const { rows: [account] } = await client.query<UserRow>(
       `insert into users (email, name, password_hash, avatar_color, role, plan, credits, monthly_credit_quota,
                            monthly_credits_remaining, last_login_at)
        values ($1, $2, $3, $4, $5, $6, $7, $7, $8, now()) returning ${USER_SELECT}`,
-      [input.email, name, passwordHash, colorFor(input.email), role, plan, starterCredits, plan === 'free' ? starterCredits : 0],
+      [input.email, name, passwordHash, colorFor(input.email), resolvedRole, plan, credits, plan === 'free' ? credits : 0],
     );
     await client.query(
       `insert into credit_ledger (user_id, delta, balance_after, kind, feature, note)
        values ($1, $2, $2, $3, $4, $5)`,
-      [account.id, starterCredits, plan === 'free' ? 'plan_grant' : 'welcome',
+      [account.id, credits, plan === 'free' ? 'plan_grant' : 'welcome',
         plan === 'free' ? 'monthly_free' : 'system',
         plan === 'free' ? '500 credit miễn phí trong tháng' : 'Credit khởi tạo tài khoản'],
     );
-    return account;
+    return { row: account, role: resolvedRole, starterCredits: credits };
   });
 
   await logAuditEvent({
@@ -281,12 +291,12 @@ export async function setSessionCookie(token: string, kind: SessionKind = 'user'
 
 export async function clearSessionCookie(): Promise<void> {
   const store = await cookies();
-  store.set(SESSION_COOKIE, '', { httpOnly: true, sameSite: 'lax', path: '/', maxAge: 0 });
+  store.set(SESSION_COOKIE, '', { httpOnly: true, sameSite: 'lax', secure: await cookieSecurity(), path: '/', maxAge: 0 });
 }
 
 export async function clearCaptureCookie(): Promise<void> {
   const store = await cookies();
-  store.set(CAPTURE_COOKIE, '', { httpOnly: true, sameSite: 'lax', path: '/', maxAge: 0 });
+  store.set(CAPTURE_COOKIE, '', { httpOnly: true, sameSite: 'lax', secure: await cookieSecurity(), path: '/', maxAge: 0 });
 }
 
 export async function sessionToken(): Promise<string | null> {

@@ -59,7 +59,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
       })),
     );
 
-    return NextResponse.json({ success: true, stats, totalPoints: rubric.totalPoints });
+    return NextResponse.json({ success: true, stats, totalPoints: rubric.totalPoints }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
     return jsonError(error);
   }

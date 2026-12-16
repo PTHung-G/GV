@@ -1,3 +1,4 @@
+import { enforceRateLimit } from '@/lib/server/rate-limit';
 /**
  * Surgical question patcher — POST /api/chat-exam/patch
  *
@@ -152,7 +153,7 @@ type PatchRequest = {
 export async function POST(req: NextRequest) {
   let user;
   try {
-    user = await requireUser();
+    user = await requireUser(); enforceRateLimit('chat-exam-patch', user.id, 40, 60_000);
   } catch (error) {
     return jsonError(error);
   }

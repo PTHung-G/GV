@@ -13,7 +13,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
     const user = await requireUser();
     const cls = await getClassDetail(user.id, (await params).id);
     if (!cls) throw new HttpError(404, 'Không tìm thấy lớp.', 'class_not_found');
-    return NextResponse.json({ success: true, class: cls });
+    return NextResponse.json({ success: true, class: cls }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
     return jsonError(error);
   }
@@ -31,7 +31,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
       academicYear?: string | null;
     }>(req);
     const cls = await updateClassMeta(user.id, (await params).id, body);
-    return NextResponse.json({ success: true, class: cls });
+    return NextResponse.json({ success: true, class: cls }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
     return jsonError(error);
   }

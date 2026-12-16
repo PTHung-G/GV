@@ -2,14 +2,17 @@ import { createHash } from 'node:crypto';
 import { queryOne } from './db';
 import { HttpError } from './http';
 
-export function validateAuthRequest(req: Request): void {
+export function validateAuthRequest(req: Request, options?: { requireJson?: boolean }): void {
   const origin = req.headers.get('origin');
   if (origin) {
     let host: string;
     try { host = new URL(origin).host; } catch { throw new HttpError(403, 'Nguồn yêu cầu không hợp lệ.', 'invalid_origin'); }
     if (host !== req.headers.get('host')) throw new HttpError(403, 'Nguồn yêu cầu không hợp lệ.', 'invalid_origin');
   }
-  if (!req.headers.get('content-type')?.toLowerCase().startsWith('application/json')) {
+  const method = req.method.toUpperCase();
+  const hasBody = Number(req.headers.get('content-length') ?? '0') > 0;
+  const requireJson = options?.requireJson ?? (method !== 'DELETE' || hasBody);
+  if (requireJson && !req.headers.get('content-type')?.toLowerCase().startsWith('application/json')) {
     throw new HttpError(415, 'Yêu cầu phải dùng JSON.', 'invalid_content_type');
   }
 }

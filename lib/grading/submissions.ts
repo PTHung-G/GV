@@ -213,7 +213,8 @@ export async function createSubmission(
     let label = input.label?.trim() || null;
     if (!label) {
       const counted = await client.query<{ next: string }>(
-        `select coalesce(count(*), 0) + 1 as next from submissions where session_id = $1`,
+        `select coalesce(max(case when label ~ '^Bài [0-9]+$' then substring(label from 5)::int else 0 end), count(*)::int) + 1 as next
+           from submissions where session_id = $1`,
         [sessionId],
       );
       label = `Bài ${String(Number(counted.rows[0].next)).padStart(3, '0')}`;
@@ -313,6 +314,18 @@ export async function addPage(
     };
   }
 
+  const sessionDup = await queryOne<{ submission_id: string }>(
+    `select p.submission_id
+       from page_assets p
+       join submissions sub on sub.id = p.submission_id
+      where sub.session_id = $1 and p.submission_id <> $2 and p.sha256 = $3 and p.kind = 'original'
+      limit 1`,
+    [sessionId, submissionId, sha256],
+  );
+  if (sessionDup) {
+    warnings.push('Ảnh này giống hệt một trang đã tải lên ở bài khác trong cùng đợt.');
+  }
+
   const stored = await putObject(
     buildKey(
       'sessions',
@@ -369,8 +382,8 @@ export async function addPage(
       [submissionId, session.mode],
     );
 
-    await client.query('delete from mc_answers where submission_id = $1', [submissionId]);
-    await client.query('delete from criterion_scores where submission_id = $1', [submissionId]);
+    await client.query(`delete from mc_answers where submission_id = $1 and source <> 'teacher'`, [submissionId]);
+    await client.query(`delete from criterion_scores where submission_id = $1 and source <> 'teacher'`, [submissionId]);
     await refreshTotals(submissionId, client);
     await client.query("update jobs set status = 'failed', last_error = 'Đầu vào đã thay đổi', finished_at = now(), lease_token = null where submission_id = $1 and status in ('queued','running')", [submissionId]);
     await client.query("insert into audit_events (session_id, submission_id, action, after_value) values ($1,$2,'submission.input_changed',jsonb_build_object('pageId',$3::text))", [sessionId, submissionId, inserted.rows[0].id]);
@@ -393,7 +406,7 @@ export async function completeSubmission(
     const session = await lockSession(client, sessionId);
     await assertPublishedProvenance(client,sessionId,submissionId);
     const sub = await lockSubmission(client, sessionId, submissionId);
-    const published=await client.query(`select v.id from exam_release_variants v join submissions sub on sub.id=$2 where v.session_id=$1 and sub.published_omr_verified_at is null and exists(select 1 from jsonb_array_elements(v.rubric->'questions') q where q->>'type'='mc')`,[sessionId,submissionId]);
+    const published=await client.query(`select v.id from exam_release_variants v join submissions sub on sub.id=$2 where v.session_id=$1 and sub.published_omr_verified_at is null and exists(select 1 from jsonb_array_elements(v.rubric->'questions') q where q->>'type' in ('mc','tf','short'))`,[sessionId,submissionId]);
     if(published.rows.length)throw new HttpError(409,'Cần đọc đầy đủ phiếu bằng QR trước khi chấm.','published_omr_required');
     if (!sub.page_count) throw new HttpError(400, 'Bài này chưa có trang nào.', 'no_pages');
     if (sub.status === 'confirmed') return;
@@ -424,7 +437,7 @@ export async function deleteSubmission(sessionId: string, submissionId: string):
 
 /** Removes abandoned unsubmitted draft papers (and their stored files) older than `olderThanHours`. */
 export async function purgeAbandonedDraftSubmissions(olderThanHours = 72): Promise<number> {
-  const keys = await withTransaction(async (client) => {
+  const { keys, count } = await withTransaction(async (client) => {
     const stale = await client.query<{ id: string }>(
       `select sub.id
          from submissions sub
@@ -435,17 +448,17 @@ export async function purgeAbandonedDraftSubmissions(olderThanHours = 72): Promi
         limit 200`,
       [Math.max(1, Math.floor(olderThanHours))],
     );
-    if (!stale.rows.length) return [];
+    if (!stale.rows.length) return { keys: [] as Array<{ storage_key: string }>, count: 0 };
     const ids = stale.rows.map((r) => r.id);
     const files = await client.query<{ storage_key: string }>(
       `select storage_key from page_assets where submission_id = any($1::uuid[])`,
       [ids],
     );
     await client.query(`delete from submissions where id = any($1::uuid[])`, [ids]);
-    return files.rows;
+    return { keys: files.rows, count: stale.rows.length };
   });
   await Promise.all(keys.map((row) => deleteObject(row.storage_key).catch(() => undefined)));
-  return keys.length;
+  return count;
 }
 
 export async function pageStorageKey(

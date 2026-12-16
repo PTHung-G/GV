@@ -12,6 +12,7 @@ import { requireUser } from '@/lib/server/auth';
 import { ownedConversationHistory, patchConversationTurn, claimConversationGeneration, assertConversationTurnRunning } from '@/lib/server/conversations';
 import { HttpError, jsonError } from '@/lib/server/http';
 import { NextRequest } from 'next/server';
+import { enforceRateLimit } from '@/lib/server/rate-limit';
 import { buildModelRetryFeedback, completeStream, providerKind, safeParseModelJson } from '@/lib/server/model';
 import { createSseWriter } from '@/lib/server/sse';
 import {
@@ -104,7 +105,10 @@ ${getVisualSkillPrompt()}`;
 
 export async function POST(req: NextRequest) {
   let user;
-  try { user = await requireUser(); } catch (error) { return jsonError(error); }
+  try {
+    user = await requireUser();
+    enforceRateLimit('chat-exam', user.id, 30, 60_000);
+  } catch (error) { return jsonError(error); }
   const requestId = newRequestId();
   let body: ChatExamRequest;
   try {

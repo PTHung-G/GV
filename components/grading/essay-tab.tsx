@@ -6,14 +6,16 @@
  * Shows the student's scanned paper alongside the frozen rubric steps, quoted AI evidence,
  * 1-click quick mark chips (0 / ½ / Đủ), and rapid paper-to-paper navigation.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
   ArrowRight,
   Check,
+  CheckCheck,
   Loader2,
   Maximize2,
+  RefreshCcw,
   RotateCw,
   X,
   ZoomIn,
@@ -79,10 +81,12 @@ function halfMark(points: number): number {
 export function EssayTab({
   session,
   submissions,
+  locked = false,
   onRefresh,
 }: {
   session: SessionDetail;
   submissions: SubmissionSummary[];
+  locked?: boolean;
   onRefresh: () => void;
 }) {
   const [rows, setRows] = useState<EssayRow[]>([]);
@@ -93,7 +97,15 @@ export function EssayTab({
   const [view, setView] = useState<'paper' | 'question'>('paper');
   const [questionNo, setQuestionNo] = useState<number | null>(null);
   const [rotations, setRotations] = useState<Record<string, number>>({});
-  const [lightbox, setLightbox] = useState<{ url: string; title: string; pageId: string; zoom: number } | null>(null);
+  const [brightness, setBrightness] = useState(100);
+  const [contrast, setContrast] = useState(100);
+  const [lightbox, setLightbox] = useState<{
+    pages: Array<{ id: string; url: string; title: string }>;
+    index: number;
+    zoom: number;
+  } | null>(null);
+  const [focusedStep, setFocusedStep] = useState<string | null>(null);
+  const loadedOnceRef = useRef(false);
 
   const rotatePage = (pageId: string) => {
     setRotations((prev) => ({ ...prev, [pageId]: ((prev[pageId] ?? 0) + 90) % 360 }));
@@ -103,38 +115,68 @@ export function EssayTab({
     if (!lightbox) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setLightbox(null);
+      else if (e.key === 'ArrowRight' && lightbox.index + 1 < lightbox.pages.length) {
+        setLightbox((prev) => (prev ? { ...prev, index: prev.index + 1 } : null));
+      } else if (e.key === 'ArrowLeft' && lightbox.index > 0) {
+        setLightbox((prev) => (prev ? { ...prev, index: prev.index - 1 } : null));
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [lightbox]);
 
-  const essayQuestions = session.rubric.questions.filter((question) => question.type === 'essay');
+  const essayQuestions = useMemo(
+    () => session.rubric.questions.filter((question) => question.type === 'essay'),
+    [session.rubric.questions],
+  );
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async (quiet = false) => {
+    if (!quiet) setLoading(true);
     try {
       const data = await gradingApi.get<{ essay: EssayRow[] }>(`/api/grading/sessions/${session.id}/review`);
       setRows(data.essay);
       setError('');
+      loadedOnceRef.current = true;
     } catch (err) {
       setError(err instanceof GradingApiError ? err.message : 'Không tải được điểm tự luận.');
     } finally {
-      setLoading(false);
+      if (!quiet) setLoading(false);
     }
   }, [session.id]);
 
   useEffect(() => {
-    void load();
+    void load(loadedOnceRef.current);
   }, [load, submissions]);
 
   useEffect(() => {
-    if (!activeId && submissions.length > 0) setActiveId(submissions[0].id);
+    if (submissions.length === 0) return;
+    if (!activeId || !submissions.some((s) => s.id === activeId)) {
+      setActiveId(submissions[0].id);
+    }
   }, [submissions, activeId]);
 
   const activeIndex = submissions.findIndex((s) => s.id === activeId);
   const active = activeIndex >= 0 ? submissions[activeIndex] : null;
+  const confirmedCount = useMemo(
+    () => submissions.filter((s) => s.status === 'confirmed').length,
+    [submissions],
+  );
 
-  async function saveMark(row: EssayRow, value: string) {
+  const findNextUnconfirmedId = useCallback(
+    (fromIndex: number): string | null => {
+      for (let i = fromIndex + 1; i < submissions.length; i += 1) {
+        if (submissions[i].status !== 'confirmed') return submissions[i].id;
+      }
+      for (let i = 0; i < fromIndex; i += 1) {
+        if (submissions[i].status !== 'confirmed') return submissions[i].id;
+      }
+      return null;
+    },
+    [submissions],
+  );
+
+  const saveMark = useCallback(async (row: EssayRow, value: string) => {
+    if (locked) return;
     const key = `${row.submissionId}:${row.questionNo}:${row.criterionKey}`;
     setSaving(key);
     try {
@@ -143,29 +185,150 @@ export function EssayTab({
         essay: [{ questionNo: row.questionNo, criterionKey: row.criterionKey, finalPoints: parsed }],
       });
       onRefresh();
-      void load();
+      void load(true);
     } catch (err) {
       setError(err instanceof GradingApiError ? err.message : 'Không lưu được điểm.');
     } finally {
       setSaving('');
     }
-  }
+  }, [locked, onRefresh, load]);
 
-  async function confirm(submissionId: string, advanceNext = false) {
+  const acceptAiSuggestions = useCallback(async (submissionId: string) => {
+    if (locked) return;
+    const patches = rows
+      .filter((r) => r.submissionId === submissionId && r.aiPoints !== null && r.finalPoints === null)
+      .map((r) => ({ questionNo: r.questionNo, criterionKey: r.criterionKey, finalPoints: r.aiPoints }));
+    if (patches.length === 0) return;
+    setSaving(`ai-${submissionId}`);
+    setError('');
+    try {
+      await gradingApi.patch(`/api/grading/submissions/${submissionId}`, { essay: patches });
+      onRefresh();
+      void load(true);
+    } catch (err) {
+      setError(err instanceof GradingApiError ? err.message : 'Không áp dụng được gợi ý AI.');
+    } finally {
+      setSaving('');
+    }
+  }, [locked, rows, onRefresh, load]);
+
+  const regradeEssay = useCallback(async (submissionId: string) => {
+    if (locked) return;
+    setSaving(`regrade-${submissionId}`);
+    setError('');
+    try {
+      await gradingApi.patch(`/api/grading/submissions/${submissionId}`, { regrade: 'essay' });
+      onRefresh();
+      void load(true);
+    } catch (err) {
+      setError(err instanceof GradingApiError ? err.message : 'Không gửi chấm lại AI được.');
+    } finally {
+      setSaving('');
+    }
+  }, [locked, onRefresh, load]);
+
+  const confirm = useCallback(async (submissionId: string, advanceNext = false) => {
+    if (locked) return;
     setSaving(submissionId);
     try {
       await gradingApi.patch(`/api/grading/submissions/${submissionId}`, { confirm: true });
       onRefresh();
-      void load();
-      if (advanceNext && activeIndex >= 0 && activeIndex + 1 < submissions.length) {
-        setActiveId(submissions[activeIndex + 1].id);
+      void load(true);
+      if (advanceNext && activeIndex >= 0) {
+        const nextUn = findNextUnconfirmedId(activeIndex);
+        if (nextUn && nextUn !== submissionId) setActiveId(nextUn);
+        else if (activeIndex + 1 < submissions.length) setActiveId(submissions[activeIndex + 1].id);
       }
     } catch (err) {
       setError(err instanceof GradingApiError ? err.message : 'Không xác nhận được bài.');
     } finally {
       setSaving('');
     }
-  }
+  }, [locked, onRefresh, load, activeIndex, findNextUnconfirmedId, submissions]);
+
+  const orderedStepEntries = useMemo(() => {
+    if (!active) return [];
+    const list: Array<{ id: string; maxPoints: number; row: EssayRow }> = [];
+    for (const q of essayQuestions) {
+      if (q.type !== 'essay') continue;
+      for (const step of q.steps) {
+        const found = rows.find(
+          (r) => r.submissionId === active.id && r.questionNo === q.no && r.criterionKey === step.key,
+        );
+        list.push({
+          id: `${q.no}:${step.key}`,
+          maxPoints: step.points,
+          row: found ?? {
+            submissionId: active.id,
+            questionNo: q.no,
+            criterionKey: step.key,
+            maxPoints: step.points,
+            aiPoints: null,
+            finalPoints: null,
+            evidence: null,
+            confidence: null,
+            flags: [],
+            source: 'teacher',
+          },
+        });
+      }
+    }
+    return list;
+  }, [active, essayQuestions, rows]);
+
+  useEffect(() => {
+    if (view !== 'paper' || !active || lightbox || locked) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inEditable =
+        target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA' || target?.tagName === 'SELECT';
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        void confirm(active.id, true);
+        return;
+      }
+      if (inEditable || e.ctrlKey || e.metaKey || e.altKey) return;
+      const key = e.key.toLowerCase();
+      if (key === 'j' || key === 'k') {
+        if (orderedStepEntries.length === 0) return;
+        e.preventDefault();
+        const curIdx = orderedStepEntries.findIndex((s) => s.id === focusedStep);
+        const nextIdx =
+          key === 'j'
+            ? curIdx < 0
+              ? 0
+              : Math.min(orderedStepEntries.length - 1, curIdx + 1)
+            : curIdx <= 0
+              ? 0
+              : curIdx - 1;
+        setFocusedStep(orderedStepEntries[nextIdx].id);
+        return;
+      }
+      if (key === '0' || key === 'h' || key === 'f') {
+        const current =
+          orderedStepEntries.find((s) => s.id === focusedStep) ?? orderedStepEntries[0];
+        if (!current) return;
+        e.preventDefault();
+        const pts = key === '0' ? 0 : key === 'h' ? halfMark(current.maxPoints) : current.maxPoints;
+        void saveMark(current.row, String(pts));
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [view, active, lightbox, locked, orderedStepEntries, focusedStep, confirm, saveMark]);
+
+  const openPagesLightbox = (sub: SubmissionSummary, startIndex: number) => {
+    const base = sub.studentName || sub.label || 'Bài';
+    setLightbox({
+      pages: sub.pages.map((p, idx) => ({
+        id: p.id,
+        url: pageUrl(p.id),
+        title: `${base} · Trang ${idx + 1}/${sub.pages.length}`,
+      })),
+      index: Math.max(0, Math.min(startIndex, sub.pages.length - 1)),
+      zoom: 1,
+    });
+  };
 
   if (loading) {
     return (
@@ -231,6 +394,17 @@ export function EssayTab({
             ))}
           </span>
         ) : null}
+
+        <div className="ml-auto flex flex-wrap items-center gap-2 text-[12px] text-ink-3">
+          <span className="rounded-sm border border-line bg-surface px-2 py-1 font-medium tabular-nums text-ink-2">
+            {confirmedCount}/{submissions.length} đã duyệt
+          </span>
+          {view === 'paper' && !locked ? (
+            <span className="hidden text-[11px] text-ink-4 lg:inline" title="Phím tắt chấm nhanh">
+              J/K chọn ý · 0/H/F cho điểm · Ctrl+Enter duyệt &amp; tiếp
+            </span>
+          ) : null}
+        </div>
       </div>
 
       {/* Student Selector Strip */}
@@ -261,15 +435,14 @@ export function EssayTab({
       </div>
 
       {view === 'paper' && active ? (
-        <div className="mt-3 grid gap-4 xl:grid-cols-[290px_minmax(0,1fr)]">
+        <div className="mt-3 grid gap-4 xl:grid-cols-[minmax(380px,46%)_minmax(0,1fr)]">
           <div>
-            <div className="max-h-[520px] space-y-2.5 overflow-y-auto rounded-lg border border-line bg-surface-2 p-2">
+            <div className="max-h-[68vh] space-y-2.5 overflow-y-auto rounded-lg border border-line bg-surface-2 p-2">
               {active.pages.length === 0 ? (
                 <p className="py-12 text-center text-[12px] text-ink-4">Bài này chưa có ảnh trang làm bài.</p>
               ) : (
-                active.pages.map((page) => {
+                active.pages.map((page, pIdx) => {
                   const deg = rotations[page.id] ?? 0;
-                  const title = `${active.studentName || active.label || 'Bài'} · Trang ${page.pageIndex + 1}`;
                   return (
                     <div key={page.id} className="overflow-hidden rounded-sm border border-line bg-surface">
                       <div className="flex items-center justify-between border-b border-line bg-surface-2 px-2 py-1 text-[11px] text-ink-3">
@@ -287,9 +460,7 @@ export function EssayTab({
                           </button>
                           <button
                             type="button"
-                            onClick={() =>
-                              setLightbox({ url: pageUrl(page.id), title, pageId: page.id, zoom: 1 })
-                            }
+                            onClick={() => openPagesLightbox(active, pIdx)}
                             title="Phóng to toàn màn hình"
                             aria-label={`Phóng to trang ${page.pageIndex + 1}`}
                             className="inline-flex h-6 items-center gap-1 rounded-sm px-1.5 text-accent hover:bg-accent-soft"
@@ -301,16 +472,20 @@ export function EssayTab({
                       </div>
                       <button
                         type="button"
-                        onClick={() =>
-                          setLightbox({ url: pageUrl(page.id), title, pageId: page.id, zoom: 1 })
-                        }
+                        onClick={() => openPagesLightbox(active, pIdx)}
                         className="block w-full overflow-hidden p-1 text-left"
                       >
                         {/* eslint-disable-next-line @next/next/no-img-element */}
                         <img
                           src={pageUrl(page.id)}
                           alt={`Trang ${page.pageIndex + 1}`}
-                          style={deg ? { transform: `rotate(${deg}deg)` } : undefined}
+                          style={{
+                            transform: deg ? `rotate(${deg}deg)` : undefined,
+                            filter:
+                              brightness !== 100 || contrast !== 100
+                                ? `brightness(${brightness}%) contrast(${contrast}%)`
+                                : undefined,
+                          }}
                           className="w-full rounded-sm transition-transform"
                         />
                       </button>
@@ -319,6 +494,47 @@ export function EssayTab({
                 })
               )}
             </div>
+
+            {active.pages.length > 0 ? (
+              <div className="mt-2 flex flex-wrap items-center gap-3 rounded-md border border-line bg-surface px-2.5 py-1.5 text-[11px] text-ink-3">
+                <label className="flex flex-1 items-center gap-1.5">
+                  Sáng
+                  <input
+                    type="range"
+                    min={70}
+                    max={150}
+                    step={5}
+                    value={brightness}
+                    onChange={(e) => setBrightness(Number(e.target.value))}
+                    className="w-full min-w-16 accent-accent"
+                  />
+                </label>
+                <label className="flex flex-1 items-center gap-1.5">
+                  Tương phản
+                  <input
+                    type="range"
+                    min={70}
+                    max={180}
+                    step={5}
+                    value={contrast}
+                    onChange={(e) => setContrast(Number(e.target.value))}
+                    className="w-full min-w-16 accent-accent"
+                  />
+                </label>
+                {brightness !== 100 || contrast !== 100 ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBrightness(100);
+                      setContrast(100);
+                    }}
+                    className="text-accent hover:underline"
+                  >
+                    Đặt lại
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
 
             <div className="mt-2.5 space-y-1.5">
               {error ? (
@@ -334,7 +550,7 @@ export function EssayTab({
                 variant={active.status === 'confirmed' ? 'outline' : 'blue'}
                 className="w-full"
                 onClick={() => void confirm(active.id, false)}
-                disabled={saving === active.id || active.status === 'confirmed'}
+                disabled={locked || saving === active.id || active.status === 'confirmed'}
               >
                 {saving === active.id ? <Loader2 className="size-4 animate-spin" /> : <Check className="size-4" />}
                 {active.status === 'confirmed' ? 'Đã xác nhận bài này' : 'Xác nhận bài này'}
@@ -352,18 +568,32 @@ export function EssayTab({
                     }}
                   >
                     <ArrowLeft className="size-3.5" />
-                    Bài trước
+                    Trước
                   </Button>
                   <Button
                     variant="outline"
                     size="sm"
                     className="flex-1"
-                    disabled={activeIndex >= submissions.length - 1 || saving === active.id}
-                    onClick={() => void confirm(active.id, true)}
+                    disabled={activeIndex >= submissions.length - 1}
+                    onClick={() => {
+                      if (activeIndex + 1 < submissions.length) setActiveId(submissions[activeIndex + 1].id);
+                    }}
                   >
-                    Duyệt &amp; tiếp
+                    Bài tiếp
                     <ArrowRight className="size-3.5" />
                   </Button>
+                  {!locked ? (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="flex-1"
+                      disabled={saving === active.id}
+                      onClick={() => void confirm(active.id, true)}
+                    >
+                      Duyệt &amp; tiếp
+                      <ArrowRight className="size-3.5" />
+                    </Button>
+                  ) : null}
                 </div>
               ) : null}
             </div>
@@ -371,14 +601,49 @@ export function EssayTab({
 
           <div className="space-y-3">
             {active.essayStatus === 'failed' || extractFailureReasons(active.flags).length > 0 ? (
-              <div className="flex items-start gap-2 rounded-md border border-danger/35 bg-danger-soft px-3.5 py-2.5 text-[12.5px] text-danger">
-                <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden />
-                <div className="space-y-0.5">
-                  <p className="font-semibold">AI không chấm tự động được bài này — thầy/cô có thể nhập điểm thủ công ngay bên dưới:</p>
-                  {extractFailureReasons(active.flags).map((reason) => (
-                    <p key={reason}>{reason}</p>
-                  ))}
+              <div className="flex flex-wrap items-start justify-between gap-2 rounded-md border border-danger/35 bg-danger-soft px-3.5 py-2.5 text-[12.5px] text-danger">
+                <div className="flex min-w-0 flex-1 items-start gap-2">
+                  <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden />
+                  <div className="space-y-0.5">
+                    <p className="font-semibold">AI không chấm tự động được bài này — thầy/cô có thể nhập điểm thủ công ngay bên dưới:</p>
+                    {extractFailureReasons(active.flags).map((reason) => (
+                      <p key={reason}>{reason}</p>
+                    ))}
+                  </div>
                 </div>
+                {!locked ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={saving === `regrade-${active.id}`}
+                    onClick={() => void regradeEssay(active.id)}
+                  >
+                    {saving === `regrade-${active.id}` ? (
+                      <Loader2 className="size-3.5 animate-spin" />
+                    ) : (
+                      <RefreshCcw className="size-3.5" />
+                    )}
+                    Chấm lại AI
+                  </Button>
+                ) : null}
+              </div>
+            ) : null}
+            {!locked && rows.some((r) => r.submissionId === active.id && r.aiPoints !== null && r.finalPoints === null) ? (
+              <div className="flex items-center justify-between gap-2 rounded-md border border-accent/30 bg-accent-soft px-3 py-2 text-[12px] text-ink">
+                <span>AI đã gợi ý điểm cho các ý chưa duyệt của bài này.</span>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={saving === `ai-${active.id}`}
+                  onClick={() => void acceptAiSuggestions(active.id)}
+                >
+                  {saving === `ai-${active.id}` ? (
+                    <Loader2 className="size-3.5 animate-spin" />
+                  ) : (
+                    <CheckCheck className="size-3.5 text-ok" />
+                  )}
+                  Chấp nhận gợi ý AI
+                </Button>
               </div>
             ) : null}
             {essayQuestions.map((question) => {
@@ -415,7 +680,14 @@ export function EssayTab({
                       };
 
                       return (
-                        <div key={step.key} className="rounded-md border border-surface-3 bg-surface-2 p-2.5">
+                        <div
+                          key={step.key}
+                          onClick={() => setFocusedStep(`${question.no}:${step.key}`)}
+                          className={cn(
+                            'rounded-md border bg-surface-2 p-2.5 transition-colors',
+                            focusedStep === `${question.no}:${step.key}` ? 'border-accent ring-1 ring-accent/30' : 'border-surface-3',
+                          )}
+                        >
                           <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-start sm:justify-between">
                             <div className="min-w-[180px] flex-1">
                               <p className="text-[13px] font-medium text-ink">
@@ -439,7 +711,7 @@ export function EssayTab({
                                 <button
                                   key={chip.label}
                                   type="button"
-                                  disabled={saving === key}
+                                  disabled={locked || saving === key}
                                   onClick={() => void saveMark(fallbackRow, String(chip.pts))}
                                   className={cn(
                                     'h-7 rounded-sm border px-1.5 text-[11px] font-medium transition-colors',
@@ -457,6 +729,7 @@ export function EssayTab({
                                 step="0.25"
                                 min={0}
                                 max={step.points}
+                                disabled={locked || saving === key}
                                 defaultValue={value ?? ''}
                                 onBlur={(event) => {
                                   if (event.target.value === String(value ?? '')) return;
@@ -508,22 +781,20 @@ export function EssayTab({
                       <span className="text-[12px] text-ink-3">
                         {formatMark(submission.essayScore)} điểm tự luận
                       </span>
-                      {submission.pages[0] ? (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setLightbox({
-                              url: pageUrl(submission.pages[0].id),
-                              title: `${submission.studentName || submission.label || 'Bài'} · Trang 1`,
-                              pageId: submission.pages[0].id,
-                              zoom: 1,
-                            })
-                          }
-                          className="ml-auto inline-flex items-center gap-1 text-[12px] font-medium text-accent hover:underline"
-                        >
-                          <Maximize2 className="size-3" />
-                          Xem ảnh bài làm
-                        </button>
+                      {submission.pages.length > 0 ? (
+                        <div className="ml-auto flex flex-wrap items-center gap-1">
+                          {submission.pages.map((p, pIdx) => (
+                            <button
+                              key={p.id}
+                              type="button"
+                              onClick={() => openPagesLightbox(submission, pIdx)}
+                              className="inline-flex items-center gap-1 rounded-sm border border-line bg-surface-2 px-2 py-0.5 text-[11.5px] font-medium text-accent hover:bg-accent-soft"
+                            >
+                              <Maximize2 className="size-3" />
+                              {submission.pages.length === 1 ? 'Xem ảnh bài làm' : `Tr. ${pIdx + 1}`}
+                            </button>
+                          ))}
+                        </div>
                       ) : null}
                     </div>
 
@@ -571,7 +842,7 @@ export function EssayTab({
                                 <button
                                   key={chip.label}
                                   type="button"
-                                  disabled={saving === key}
+                                  disabled={locked || saving === key}
                                   onClick={() => void saveMark(fallbackRow, String(chip.pts))}
                                   className={cn(
                                     'h-7 rounded-sm border px-1.5 text-[11px] font-medium transition-colors',
@@ -589,6 +860,7 @@ export function EssayTab({
                                 step="0.25"
                                 min={0}
                                 max={step.points}
+                                disabled={locked || saving === key}
                                 defaultValue={value ?? ''}
                                 onBlur={(event) => {
                                   if (event.target.value === String(value ?? '')) return;
@@ -612,75 +884,109 @@ export function EssayTab({
         : null}
 
       {/* Inline Zoom & Rotate Lightbox for scanned essay pages */}
-      {lightbox ? (
-        <div
-          className="fixed inset-0 z-50 flex flex-col bg-ink/80 p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label={lightbox.title}
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-t-lg border border-line bg-surface px-4 py-2.5">
-            <span className="text-[13.5px] font-semibold text-ink">{lightbox.title}</span>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => rotatePage(lightbox.pageId)}
-                className="inline-flex h-8 items-center gap-1 rounded-sm border border-line bg-surface-2 px-2.5 text-[12px] font-medium text-ink hover:bg-surface-3"
+      {lightbox
+        ? (() => {
+            const currentPage = lightbox.pages[lightbox.index] ?? lightbox.pages[0];
+            if (!currentPage) return null;
+            const deg = rotations[currentPage.id] ?? 0;
+            return (
+              <div
+                className="fixed inset-0 z-50 flex flex-col bg-ink/80 p-4"
+                role="dialog"
+                aria-modal="true"
+                aria-label={currentPage.title}
               >
-                <RotateCw className="size-3.5" /> Xoay 90°
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  setLightbox((prev) => (prev ? { ...prev, zoom: Math.max(0.5, Number((prev.zoom - 0.25).toFixed(2))) } : null))
-                }
-                aria-label="Thu nhỏ"
-                className="grid size-8 place-items-center rounded-sm border border-line bg-surface-2 text-ink hover:bg-surface-3"
-              >
-                <ZoomOut className="size-4" />
-              </button>
-              <span className="w-12 text-center font-mono text-[12px] tabular-nums text-ink-2">
-                {Math.round(lightbox.zoom * 100)}%
-              </span>
-              <button
-                type="button"
-                onClick={() =>
-                  setLightbox((prev) => (prev ? { ...prev, zoom: Math.min(3, Number((prev.zoom + 0.25).toFixed(2))) } : null))
-                }
-                aria-label="Phóng to"
-                className="grid size-8 place-items-center rounded-sm border border-line bg-surface-2 text-ink hover:bg-surface-3"
-              >
-                <ZoomIn className="size-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setLightbox(null)}
-                aria-label="Đóng xem ảnh"
-                className="ml-1 grid size-8 place-items-center rounded-sm bg-surface-3 text-ink hover:bg-danger-soft hover:text-danger"
-              >
-                <X className="size-4" />
-              </button>
-            </div>
-          </div>
-          <div
-            className="flex min-h-0 flex-1 items-center justify-center overflow-auto rounded-b-lg border-x border-b border-line bg-surface-2 p-6"
-            onClick={(e) => {
-              if (e.target === e.currentTarget) setLightbox(null);
-            }}
-          >
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src={lightbox.url}
-              alt={lightbox.title}
-              style={{
-                transform: `scale(${lightbox.zoom}) rotate(${rotations[lightbox.pageId] ?? 0}deg)`,
-                transformOrigin: 'center center',
-              }}
-              className="max-h-full max-w-full rounded-sm border border-line bg-surface transition-transform"
-            />
-          </div>
-        </div>
-      ) : null}
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-t-lg border border-line bg-surface px-4 py-2.5">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[13.5px] font-semibold text-ink">{currentPage.title}</span>
+                    {lightbox.pages.length > 1 ? (
+                      <div className="flex items-center gap-1">
+                        {lightbox.pages.map((p, idx) => (
+                          <button
+                            key={p.id}
+                            type="button"
+                            onClick={() => setLightbox((prev) => (prev ? { ...prev, index: idx } : null))}
+                            className={cn(
+                              'rounded-sm px-2 py-0.5 text-[11.5px] font-medium',
+                              idx === lightbox.index
+                                ? 'bg-accent text-white'
+                                : 'border border-line bg-surface-2 text-ink-2 hover:bg-surface-3',
+                            )}
+                          >
+                            Tr. {idx + 1}
+                          </button>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => rotatePage(currentPage.id)}
+                      className="inline-flex h-8 items-center gap-1 rounded-sm border border-line bg-surface-2 px-2.5 text-[12px] font-medium text-ink hover:bg-surface-3"
+                    >
+                      <RotateCw className="size-3.5" /> Xoay 90°
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setLightbox((prev) => (prev ? { ...prev, zoom: Math.max(0.5, Number((prev.zoom - 0.25).toFixed(2))) } : null))
+                      }
+                      aria-label="Thu nhỏ"
+                      className="grid size-8 place-items-center rounded-sm border border-line bg-surface-2 text-ink hover:bg-surface-3"
+                    >
+                      <ZoomOut className="size-4" />
+                    </button>
+                    <span className="w-12 text-center font-mono text-[12px] tabular-nums text-ink-2">
+                      {Math.round(lightbox.zoom * 100)}%
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setLightbox((prev) => (prev ? { ...prev, zoom: Math.min(3, Number((prev.zoom + 0.25).toFixed(2))) } : null))
+                      }
+                      aria-label="Phóng to"
+                      className="grid size-8 place-items-center rounded-sm border border-line bg-surface-2 text-ink hover:bg-surface-3"
+                    >
+                      <ZoomIn className="size-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setLightbox(null)}
+                      aria-label="Đóng xem ảnh"
+                      className="ml-1 grid size-8 place-items-center rounded-sm bg-surface-3 text-ink hover:bg-danger-soft hover:text-danger"
+                    >
+                      <X className="size-4" />
+                    </button>
+                  </div>
+                </div>
+                <div
+                  className="flex min-h-0 flex-1 overflow-auto rounded-b-lg border-x border-b border-line bg-surface-2 p-6"
+                  onClick={(e) => {
+                    if (e.target === e.currentTarget) setLightbox(null);
+                  }}
+                >
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={currentPage.url}
+                    alt={currentPage.title}
+                    style={{
+                      height: `${Math.round(74 * lightbox.zoom)}vh`,
+                      width: 'auto',
+                      maxWidth: 'none',
+                      transform: deg ? `rotate(${deg}deg)` : undefined,
+                      filter:
+                        brightness !== 100 || contrast !== 100
+                          ? `brightness(${brightness}%) contrast(${contrast}%)`
+                          : undefined,
+                    }}
+                    className="m-auto shrink-0 rounded-sm border border-line bg-surface transition-transform"
+                  />
+                </div>
+              </div>
+            );
+          })()
+        : null}
     </div>
   );
 }

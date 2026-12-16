@@ -45,8 +45,8 @@ async function reclaimStaleJobs(): Promise<void> {
   }
 }
 
-/** Takes one queued job, or returns null when the queue is empty. */
-async function claimJob(): Promise<JobRow | null> {
+/** Takes one queued job (optionally scoped to a single owner), or returns null when empty. */
+async function claimJob(ownerId?: string): Promise<JobRow | null> {
   const row = await queryOne<JobRow>(
     `with next as (
        select j.id from jobs j join grading_sessions s on s.id = j.session_id
@@ -54,10 +54,12 @@ async function claimJob(): Promise<JobRow | null> {
        where j.status = 'queued' and j.run_after <= now() and s.status = 'active'
          and sub.status <> 'confirmed' and j.input_revision = sub.input_revision
          and j.section_revision = case when j.kind = 'grade-mc' then sub.mc_revision else sub.essay_revision end
+         ${ownerId ? 'and s.owner_id = $1' : ''}
        order by (case when j.kind = 'grade-mc' then 0 else 1 end), j.run_after
        limit 1 for update of j skip locked
      ) update jobs j set status = 'running', started_at = now(), attempts = j.attempts + 1,
          lease_token = gen_random_uuid() from next where j.id = next.id returning j.*`,
+    ownerId ? [ownerId] : [],
   );
   return row;
 }
@@ -74,7 +76,15 @@ async function executeClaimedJob(job: JobRow): Promise<{ ran: boolean; jobId?: s
     const code = (error as { code?: string })?.code;
     const exhausted =
       job.attempts >= job.max_attempts ||
-      ['too_many_pages', 'no_pages', 'insufficient_credits', 'account_suspended'].includes(code ?? '');
+      [
+        'too_many_pages',
+        'no_pages',
+        'insufficient_credits',
+        'account_suspended',
+        'session_locked',
+        'stale_grading_result',
+        'no_vision_provider',
+      ].includes(code ?? '');
     try {
       await withTransaction(async client => {
         if (!job.submission_id) throw error;
@@ -102,23 +112,34 @@ export async function runOneJob(): Promise<{ ran: boolean; jobId?: string; error
   return executeClaimedJob(job);
 }
 
-/** Drains up to `limit` queued jobs using bounded concurrency. */
-export async function drainJobs(limit = 10): Promise<number> {
-  let processed = 0;
-  while (processed < limit) {
-    const batch: JobRow[] = [];
-    const take = Math.min(WORKER_CONCURRENCY, limit - processed);
-    for (let i = 0; i < take; i += 1) {
-      const job = await claimJob();
-      if (!job) break;
-      batch.push(job);
+const activeDrainOwners = new Set<string>();
+
+/** Drains up to `limit` queued jobs using bounded concurrency, optionally scoped to `ownerId`. */
+export async function drainJobs(limit = 10, ownerId?: string): Promise<number> {
+  const lockKey = ownerId ?? '__global__';
+  if (activeDrainOwners.has(lockKey)) return 0;
+  activeDrainOwners.add(lockKey);
+  try {
+    let processed = 0;
+    while (processed < limit) {
+      const batch: JobRow[] = [];
+      const take = Math.min(WORKER_CONCURRENCY, limit - processed);
+      for (let i = 0; i < take; i += 1) {
+        const job = await claimJob(ownerId);
+        if (!job) break;
+        batch.push(job);
+      }
+      if (batch.length === 0) break;
+      await Promise.all(batch.map((job) => executeClaimedJob(job)));
+      processed += batch.length;
     }
-    if (batch.length === 0) break;
-    await Promise.all(batch.map((job) => executeClaimedJob(job)));
-    processed += batch.length;
+    return processed;
+  } finally {
+    activeDrainOwners.delete(lockKey);
   }
-  return processed;
 }
+
+export { reclaimStaleJobs };
 
 async function tick(): Promise<void> {
   if (running) return;

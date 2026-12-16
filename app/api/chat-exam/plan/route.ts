@@ -1,3 +1,4 @@
+import { enforceRateLimit } from '@/lib/server/rate-limit';
 import { requireUser } from '@/lib/server/auth';
 import { ownedConversationHistory, assertConversationTurnRunning, patchConversationTurn } from '@/lib/server/conversations';
 import { HttpError, jsonError } from '@/lib/server/http';
@@ -11,7 +12,7 @@ export const runtime = 'nodejs';
 
 export async function POST(req: NextRequest) {
   let user;
-  try { user = await requireUser(); } catch (error) { return jsonError(error); }
+  try { user = await requireUser(); enforceRateLimit('chat-exam-plan', user.id, 60, 60_000); } catch (error) { return jsonError(error); }
   const requestId = newRequestId();
   let body: ChatExamPlanRequest;
   try {

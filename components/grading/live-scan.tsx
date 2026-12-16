@@ -9,7 +9,7 @@
  * as the previous one is lifted away.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Camera, Check, Loader2 } from 'lucide-react';
+import { AlertTriangle, Camera, Check, Loader2, RefreshCw } from 'lucide-react';
 import { gradingApi, GradingApiError, type SubmissionSummary } from '@/lib/grading-client';
 import { describeOmr } from '@/lib/grading/omr-browser';
 import { readSheet } from '@/lib/grading/omr';
@@ -29,6 +29,8 @@ type Row = {
   studentName: string | null;
   score: number | null;
   note: string;
+  retryBlob?: Blob;
+  retryResult?: ReturnType<typeof readSheet>;
 };
 
 type Props = {
@@ -46,6 +48,7 @@ export function LiveScan({ sessionId, template, onAccepted, onFallback }: Props)
   const streamRef = useRef<MediaStream | null>(null);
   const armedRef = useRef(true);
   const heldRef = useRef(0);
+  const absentRef = useRef(0);
   const lastShotRef = useRef(Number.NEGATIVE_INFINITY);
   const chainRef = useRef<Promise<void>>(Promise.resolve());
   const aliveRef = useRef(true);
@@ -66,36 +69,16 @@ export function LiveScan({ sessionId, template, onAccepted, onFallback }: Props)
     setRows((prev) => prev.map((row) => (row.key === key ? { ...row, ...changes } : row)));
   }, []);
 
-  const capture = useCallback(
-    async (video: HTMLVideoElement) => {
-      const grabber = grabberRef.current ?? new FrameGrabber();
-      grabberRef.current = grabber;
-
-      const shot = await grabber.grabShot(video, CAPTURE_EDGE);
-      if (!shot) return;
-
-      const key = keyRef.current++;
-      setRows((prev) =>
-        [{ key, status: 'reading' as const, sbd: null, studentName: null, score: null, note: '' }, ...prev].slice(0, MAX_ROWS),
-      );
-      // The confirmation is shown before anything is sent, so the teacher gets
-      // feedback in the time it takes to lift the phone away.
-      setFlash(true);
-      window.setTimeout(() => setFlash(false), 420);
-
-      // Reading happens on this thread (~60 ms) and the queue does the talking.
-      const result = readSheet(shot.frame, template);
-      patch(key, { sbd: result.sbd?.code ?? null, status: 'saving', note: describeOmr(result) });
-
+  const enqueueUpload = useCallback(
+    (key: number, blob: Blob, result: ReturnType<typeof readSheet>) => {
       chainRef.current = chainRef.current.then(async () => {
         try {
-          if (!shot.blob) throw new Error('Không tạo được ảnh để tải lên.');
           const created = await gradingApi.post<{ submission: { id: string } }>(
             `/api/grading/sessions/${sessionId}/submissions`,
             {},
           );
           const form = new FormData();
-          form.append('file', shot.blob, 'phieu.jpg');
+          form.append('file', blob, 'phieu.jpg');
           const uploaded = await gradingApi.postForm<{ warnings: string[] }>(
             `/api/grading/submissions/${created.submission.id}/pages`,
             form,
@@ -110,8 +93,6 @@ export function LiveScan({ sessionId, template, onAccepted, onFallback }: Props)
             });
           }
 
-          // One sheet is one paper here: finish it so grading starts without
-          // another tap, which is what keeps the queue moving while scanning.
           const done = await gradingApi.post<{ submission: SubmissionSummary }>(
             `/api/grading/submissions/${created.submission.id}/complete`,
           );
@@ -122,17 +103,47 @@ export function LiveScan({ sessionId, template, onAccepted, onFallback }: Props)
             studentName: stored.studentName,
             score: stored.totalScore,
             note: [...(uploaded.warnings ?? []), result.quality.warnings.join(' ')].filter(Boolean).join(' '),
+            retryBlob: undefined,
+            retryResult: undefined,
           });
           acceptedRef.current();
         } catch (err) {
           patch(key, {
             status: 'error',
             note: err instanceof GradingApiError ? err.message : 'Không gửi được tờ này lên máy chủ.',
+            retryBlob: blob,
+            retryResult: result,
           });
         }
       });
     },
-    [patch, sessionId, template],
+    [patch, sessionId],
+  );
+
+  const capture = useCallback(
+    async (video: HTMLVideoElement) => {
+      const grabber = grabberRef.current ?? new FrameGrabber();
+      grabberRef.current = grabber;
+
+      const shot = await grabber.grabShot(video, CAPTURE_EDGE);
+      if (!shot) return;
+
+      const key = keyRef.current++;
+      setRows((prev) =>
+        [{ key, status: 'reading' as const, sbd: null, studentName: null, score: null, note: '' }, ...prev].slice(0, MAX_ROWS),
+      );
+      setFlash(true);
+      window.setTimeout(() => setFlash(false), 420);
+
+      const result = readSheet(shot.frame, template);
+      if (!shot.blob) {
+        patch(key, { status: 'error', note: 'Không tạo được ảnh để tải lên.' });
+        return;
+      }
+      patch(key, { sbd: result.sbd?.code ?? null, status: 'saving', note: describeOmr(result) });
+      enqueueUpload(key, shot.blob, result);
+    },
+    [enqueueUpload, patch, template],
   );
 
   // ---- camera
@@ -199,9 +210,14 @@ export function LiveScan({ sessionId, template, onAccepted, onFallback }: Props)
           heldRef.current = good ? heldRef.current + 1 : 0;
           setPreview(seen);
 
-          // The sheet leaving the frame is what re-arms the next shot, so the
-          // same paper cannot be filed twice by accident.
-          if (!seen.found) armedRef.current = true;
+          // Require 2 consecutive frames without the sheet to re-arm, avoiding
+          // duplicate shots when a single frame briefly blurs.
+          if (!seen.found) {
+            absentRef.current += 1;
+            if (absentRef.current >= 2) armedRef.current = true;
+          } else {
+            absentRef.current = 0;
+          }
 
           if (
             shouldFire({
@@ -291,7 +307,7 @@ export function LiveScan({ sessionId, template, onAccepted, onFallback }: Props)
           void capture(video);
         }}
         disabled={!ready}
-        className="mt-3 flex w-full items-center justify-center gap-2 rounded-md border border-line-strong bg-white py-3 text-[14px] font-medium text-ink disabled:opacity-50"
+        className="mt-3 flex w-full items-center justify-center gap-2 rounded-md border border-line-strong bg-surface py-3 text-[14px] font-medium text-ink disabled:opacity-50"
       >
         <Camera className="size-4" />
         Chụp tay tờ đang đưa vào
@@ -322,9 +338,22 @@ export function LiveScan({ sessionId, template, onAccepted, onFallback }: Props)
                     <span className="text-ink-3"> · {row.score} điểm</span>
                   ) : null}
                 </span>
-                {row.note ? (
-                  // A filed sheet can still carry a warning — a repeated student,
-                  // an unreadable mark — so it stays on screen, in amber.
+                {row.status === 'error' && row.retryBlob && row.retryResult ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const blob = row.retryBlob;
+                      const res = row.retryResult;
+                      if (!blob || !res) return;
+                      patch(row.key, { status: 'saving', note: 'Đang gửi lại…', retryBlob: undefined, retryResult: undefined });
+                      enqueueUpload(row.key, blob, res);
+                    }}
+                    className="ml-auto inline-flex h-6 shrink-0 items-center gap-1 rounded-sm border border-danger/40 bg-danger-soft px-2 text-[11px] font-medium text-danger hover:bg-danger hover:text-white"
+                  >
+                    <RefreshCw className="size-3" />
+                    Gửi lại
+                  </button>
+                ) : row.note ? (
                   <span
                     title={row.note}
                     className={`ml-auto max-w-[46%] truncate text-[11.5px] ${

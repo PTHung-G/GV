@@ -61,8 +61,14 @@ export function confirmationProblems(input: ScoreInput & {
   if (input.activeJobs > 0) problems.push('Bài vẫn đang chờ hoặc đang xử lý');
   if (input.flags.some(flag => /missing.page|needs.retake|unreadable/i.test(flag))) problems.push('Cần xử lý trang thiếu hoặc ảnh không đọc được');
   for (const type of ['mc', 'essay'] as const) {
-    if ((type === 'mc' ? input.mcStatus : input.essayStatus) !== 'not-applicable' && input.rubric.questions.some(q => q.type === type) && !['needs-review', 'confirmed'].includes(
-      type === 'mc' ? input.mcStatus : input.essayStatus)) problems.push(`Phần ${type} chưa chấm xong`);
+    const status = type === 'mc' ? input.mcStatus : input.essayStatus;
+    const hasQuestions =
+      type === 'mc'
+        ? input.rubric.questions.some(q => q.type === 'mc' || q.type === 'tf' || q.type === 'short')
+        : input.rubric.questions.some(q => q.type === 'essay');
+    if (status !== 'not-applicable' && hasQuestions && !['needs-review', 'confirmed'].includes(status)) {
+      problems.push(type === 'mc' ? 'Phần trắc nghiệm chưa chấm xong' : 'Phần tự luận chưa chấm xong');
+    }
   }
   const scores = computeSectionScores(input);
   if (scores.total === null) problems.push(...scores.missing, 'Chưa đủ điểm cho tất cả câu/ý');

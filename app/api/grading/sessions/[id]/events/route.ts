@@ -22,21 +22,52 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
 
     const encoder = new TextEncoder();
     let timer: ReturnType<typeof setInterval> | null = null;
+    let closed = false;
+    let cleanup: () => void = () => {};
 
     const stream = new ReadableStream<Uint8Array>({
       async start(controller) {
         let lastPayload = '';
 
-        const send = (event: string, data: unknown) => {
-          controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+        const close = () => {
+          if (closed) return;
+          closed = true;
+          if (timer) clearInterval(timer);
+          timer = null;
+          req.signal.removeEventListener('abort', close);
+          try {
+            controller.close();
+          } catch {
+            /* already closed */
+          }
+        };
+        cleanup = close;
+
+        const send = (event: string, data: unknown): boolean => {
+          if (closed || req.signal.aborted) {
+            close();
+            return false;
+          }
+          try {
+            controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+            return true;
+          } catch {
+            close();
+            return false;
+          }
         };
 
         const tick = async () => {
+          if (closed || req.signal.aborted) {
+            close();
+            return;
+          }
           try {
             const counts = await sessionProgress(id);
             const changed = await queryOne<{ revision: string }>(
               `select concat(s.updated_at::text, ':', coalesce((select max(sub.updated_at)::text from submissions sub where sub.session_id = s.id), '')) as revision from grading_sessions s where s.id = $1`, [id],
             );
+            if (closed || req.signal.aborted) return;
             const progress = { ...counts, revision: changed?.revision ?? '' };
             const payload = JSON.stringify(progress);
             // Only push when something actually changed.
@@ -49,25 +80,16 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
           }
         };
 
-        const close = () => {
-          if (timer) clearInterval(timer);
-          timer = null;
-          try {
-            controller.close();
-          } catch {
-            /* already closed */
-          }
-        };
-
         req.signal.addEventListener('abort', close);
 
-        send('hello', { sessionId: id });
+        if (!send('hello', { sessionId: id })) return;
         await tick();
-        timer = setInterval(tick, POLL_MS);
+        if (!closed && !req.signal.aborted) {
+          timer = setInterval(tick, POLL_MS);
+        }
       },
       cancel() {
-        if (timer) clearInterval(timer);
-        timer = null;
+        cleanup();
       },
     });
 

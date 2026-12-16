@@ -70,7 +70,8 @@ export async function publishRelease(ownerId:string,input:ReleaseInput,idempoten
    const examHtml=releaseArtifact(input.title,variant.code,releaseId,variant.examHtml);
    const keyBody='<h1>HƯỚNG DẪN CHẤM VÀ THANG ĐIỂM</h1><table><thead><tr><th>Câu</th><th>Đáp án / hướng dẫn</th><th>Điểm</th></tr></thead><tbody>'+variant.answerKey.map(q=>{const displayLabel=q.sectionNo?`Phần ${q.sectionNo} · Câu ${q.displayNo??q.label}`:/^\d+$/.test(q.label.trim())?`Câu ${q.label.trim()}`:q.label;return `<tr><td><b>${escapeHtml(displayLabel)}</b></td><td>${escapeHtml(q.answer)}${(q.steps??[]).map(step=>`<p>${escapeHtml(step.text)} <b>(${escapeHtml(step.points??'')}đ)</b></p>`).join('')}</td><td>${escapeHtml(q.points??'')}</td></tr>`;}).join('')+'</tbody></table>';
    const keyHtml=releaseArtifact(input.title,variant.code,releaseId,keyBody);
-   const options={title:input.title,examCode:variant.code,className,sessionId,publishedIdentity:{variantId,token},...(classStudents.length?{students:classStudents}:{}),note:`Bộ in ${releaseId}. Mã đề ${variant.code}. Không dùng phiếu của mã khác.`};
+   const embedRoster = classStudents.length > 0 && build.variants.length * classStudents.length <= 60;
+   const options={title:input.title,examCode:variant.code,className,sessionId,publishedIdentity:{variantId,token},...(embedRoster?{students:classStudents}:{}),note:`Bộ in ${releaseId}. Mã đề ${variant.code}. Không dùng phiếu của mã khác.`};
    const objectiveQuestions=rubric.questions.filter((q)=>q.type!=='essay');
    const sheetRubric:Rubric=objectiveQuestions.length>0?{...rubric,questions:objectiveQuestions}:rubric;
    const template=buildSheetTemplate(sheetRubric,options);const sheetHtml=await renderSheetHtml(sheetRubric,options);

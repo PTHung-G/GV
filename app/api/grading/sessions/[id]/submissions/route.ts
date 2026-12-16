@@ -23,7 +23,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
     await authorizeTeacher(id);
 
     const [submissions, progress] = await Promise.all([listSubmissions(id), sessionProgress(id)]);
-    return NextResponse.json({ success: true, submissions, progress });
+    return NextResponse.json({ success: true, submissions, progress }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
     return jsonError(error);
   }

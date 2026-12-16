@@ -6,13 +6,26 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:
 
 export const ENV_KEY_SENTINEL = '__ENV__';
 
-function vaultKey(): Buffer {
-  const seed =
-    process.env.AI_KEY_ENCRYPTION_SECRET ||
-    process.env.SESSION_SECRET ||
-    process.env.AI_API_KEY ||
-    'giaovien-local-ai-key-vault-v1';
-  return createHash('sha256').update(seed).digest();
+let warnedFallbackVault = false;
+
+function vaultKey(forEncrypt = false): Buffer {
+  const configured =
+    process.env.AI_KEY_ENCRYPTION_SECRET?.trim() ||
+    process.env.SESSION_SECRET?.trim();
+  if (configured) {
+    return createHash('sha256').update(configured).digest();
+  }
+  const legacySeed = process.env.AI_API_KEY?.trim() || 'giaovien-local-ai-key-vault-v1';
+  if (process.env.NODE_ENV === 'production') {
+    if (forEncrypt) {
+      throw new Error('Thiếu AI_KEY_ENCRYPTION_SECRET hoặc SESSION_SECRET trong môi trường production.');
+    }
+    if (!warnedFallbackVault) {
+      warnedFallbackVault = true;
+      console.warn('[secrets] Thiếu AI_KEY_ENCRYPTION_SECRET/SESSION_SECRET; hãy cấu hình ngay để bảo vệ khóa API.');
+    }
+  }
+  return createHash('sha256').update(legacySeed).digest();
 }
 
 export function encryptSecret(plain: string): string {
@@ -20,7 +33,7 @@ export function encryptSecret(plain: string): string {
   if (!trimmed) return '';
   if (trimmed === ENV_KEY_SENTINEL) return ENV_KEY_SENTINEL;
   const iv = randomBytes(12);
-  const cipher = createCipheriv('aes-256-gcm', vaultKey(), iv);
+  const cipher = createCipheriv('aes-256-gcm', vaultKey(true), iv);
   const encrypted = Buffer.concat([cipher.update(trimmed, 'utf8'), cipher.final()]);
   const tag = cipher.getAuthTag();
   return `v1:${iv.toString('base64')}:${tag.toString('base64')}:${encrypted.toString('base64')}`;

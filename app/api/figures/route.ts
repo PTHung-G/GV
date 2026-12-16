@@ -74,8 +74,9 @@ export async function POST(req: NextRequest) {
       if (err instanceof LatexUnavailableError) {
         rawSvg = sceneToSvg(scene);
       } else if (err instanceof LatexError) {
+        console.error('[figures] latex compile failed:', err.log?.slice(0, 1000));
         return NextResponse.json(
-          { error: err.message, reason: 'latex_failed', detail: err.log },
+          { error: 'Không biên dịch được hình vẽ TikZ/LaTeX. Vui lòng kiểm tra lại tham số.', reason: 'latex_failed' },
           { status: 500 },
         );
       } else {

@@ -5,27 +5,44 @@ import { HttpError } from './http';
  */
 export class Semaphore {
   private active = 0;
-  private readonly waiters: Array<() => void> = [];
+  private readonly waiters: Array<{ resolve: (release: () => void) => void; reject: (err: Error) => void; timer?: ReturnType<typeof setTimeout> }> = [];
 
-  constructor(private readonly maxConcurrent: number) {}
+  constructor(
+    private readonly maxConcurrent: number,
+    private readonly options: { maxQueue?: number; timeoutMs?: number } = {},
+  ) {}
 
   async acquire(): Promise<() => void> {
     if (this.active < this.maxConcurrent) {
       this.active += 1;
       return () => this.release();
     }
-    return new Promise((resolve) => {
-      this.waiters.push(() => {
-        this.active += 1;
-        resolve(() => this.release());
-      });
+    const maxQueue = this.options.maxQueue ?? 32;
+    if (this.waiters.length >= maxQueue) {
+      throw new HttpError(503, 'Hệ thống đang bận xử lý. Vui lòng thử lại sau giây lát.', 'queue_full');
+    }
+    return new Promise((resolve, reject) => {
+      const entry: (typeof this.waiters)[number] = { resolve, reject };
+      if (this.options.timeoutMs && this.options.timeoutMs > 0) {
+        entry.timer = setTimeout(() => {
+          const idx = this.waiters.indexOf(entry);
+          if (idx >= 0) this.waiters.splice(idx, 1);
+          reject(new HttpError(504, 'Hết thời gian chờ hàng đợi xử lý. Vui lòng thử lại.', 'queue_timeout'));
+        }, this.options.timeoutMs);
+        entry.timer.unref?.();
+      }
+      this.waiters.push(entry);
     });
   }
 
   private release(): void {
     this.active = Math.max(0, this.active - 1);
     const next = this.waiters.shift();
-    if (next) next();
+    if (next) {
+      if (next.timer) clearTimeout(next.timer);
+      this.active += 1;
+      next.resolve(() => this.release());
+    }
   }
 
   async run<T>(fn: () => Promise<T>): Promise<T> {

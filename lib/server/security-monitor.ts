@@ -63,6 +63,8 @@ export function extractRequestMeta(req: Request): {
   path: string;
 } {
   const ip =
+    req.headers.get('cf-connecting-ip')?.trim() ||
+    req.headers.get('x-real-ip')?.trim() ||
     req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
     req.headers.get('x-real-ip')?.trim() ||
     'unknown';

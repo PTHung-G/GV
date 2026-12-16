@@ -51,7 +51,7 @@ import { AnswerKeyReview } from '@/components/editor/answer-key-review';
 
 type EditableStep = { key: string; text: string; points: string };
 
-type EditableQuestion = { reviewNotes?: string[] } & (
+type EditableQuestion = { uid?: string; reviewNotes?: string[] } & (
   | {
       no: number;
       type: 'mc';
@@ -108,6 +108,89 @@ function numberFromLabel(label: string | undefined, fallback: number): number {
   return match ? Number(match[1]) : fallback;
 }
 
+let wizardQuestionSeq = 0;
+function nextQuestionUid(): string {
+  wizardQuestionSeq += 1;
+  return `wq-${wizardQuestionSeq}`;
+}
+
+function buildPresetQuestions(presetId: 'thpt-toan' | 'thpt-khtn' | 'mc-20' | 'mc-40' | 'mc-50'): EditableQuestion[] {
+  const out: EditableQuestion[] = [];
+  const pushMc = (count: number, pts: string, sectionNo?: number) => {
+    for (let i = 1; i <= count; i += 1) {
+      out.push({
+        uid: nextQuestionUid(),
+        no: out.length + 1,
+        type: 'mc',
+        points: pts,
+        answer: 'A',
+        ...(sectionNo ? { sectionNo, displayNo: i } : {}),
+      });
+    }
+  };
+  const pushTf = (count: number, pts: string, sectionNo: number) => {
+    for (let i = 1; i <= count; i += 1) {
+      out.push({
+        uid: nextQuestionUid(),
+        no: out.length + 1,
+        type: 'tf',
+        points: pts,
+        statements: { a: true, b: false, c: true, d: false },
+        scoringRule: 'moet-2025',
+        sectionNo,
+        displayNo: i,
+      });
+    }
+  };
+  const pushShort = (count: number, pts: string, sectionNo: number) => {
+    for (let i = 1; i <= count; i += 1) {
+      out.push({
+        uid: nextQuestionUid(),
+        no: out.length + 1,
+        type: 'short',
+        points: pts,
+        answer: '',
+        sectionNo,
+        displayNo: i,
+      });
+    }
+  };
+  if (presetId === 'thpt-toan') {
+    pushMc(12, '0,25', 1);
+    pushTf(4, '1', 2);
+    pushShort(6, '0,5', 3);
+  } else if (presetId === 'thpt-khtn') {
+    pushMc(18, '0,25', 1);
+    pushTf(4, '1', 2);
+    pushShort(6, '0,25', 3);
+  } else if (presetId === 'mc-20') {
+    pushMc(20, '0,5');
+  } else if (presetId === 'mc-40') {
+    pushMc(40, '0,25');
+  } else {
+    pushMc(50, '0,2');
+  }
+  return out;
+}
+
+function parseQuickAnswerString(raw: string): Map<number, string> {
+  const map = new Map<number, string>();
+  const trimmed = raw.trim().toUpperCase();
+  if (!trimmed) return map;
+  const pairRe = /(\d+)\s*[.):\-]?\s*([ABCD])(?![A-Z])/g;
+  let m: RegExpExecArray | null;
+  while ((m = pairRe.exec(trimmed)) !== null) {
+    const no = Number(m[1]);
+    if (no >= 1 && no <= 200) map.set(no, m[2]);
+  }
+  if (map.size > 0) return map;
+  const letters = trimmed.replace(/[^ABCD]/g, '');
+  for (let i = 0; i < Math.min(letters.length, 200); i += 1) {
+    map.set(i + 1, letters[i]);
+  }
+  return map;
+}
+
 /** Converts AnswerKeyQuestion[] into editable rows while preserving all 4 THPT 2025 question types. */
 function toEditable(questions: AnswerKeyQuestion[]): EditableQuestion[] {
   return questions.map((question, index) => {
@@ -117,6 +200,7 @@ function toEditable(questions: AnswerKeyQuestion[]): EditableQuestion[] {
     const answer = String(question.answer ?? '').trim();
     const points = (question.points ?? '').replace('.', ',');
     const meta = {
+      uid: nextQuestionUid(),
       reviewNotes: question.reviewNotes,
       label: question.label,
       ...(question.sectionNo ? { sectionNo: question.sectionNo } : {}),
@@ -258,6 +342,7 @@ export function NewSessionWizard() {
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const [expectedTotal, setExpectedTotal] = useState('');
+  const [quickPaste, setQuickPaste] = useState('');
   const [reviewed, setReviewed] = useState(false);
   const [keyWarning, setKeyWarning] = useState('');
   const generation = useRef(0);
@@ -309,7 +394,7 @@ export function NewSessionWizard() {
       };
     }
     const title = extTitle.trim();
-    if (!title || !extContent.trim()) return null;
+    if (!title) return null;
     return {
       title,
       subject: extSubject.trim() || null,
@@ -534,7 +619,7 @@ export function NewSessionWizard() {
     setQuestions((current) =>
       current.map((q, i) => {
         if (i !== index) return q;
-        const base = { reviewNotes: q.reviewNotes, no: q.no, points: q.points, label: q.label, sectionNo: q.sectionNo, displayNo: q.displayNo };
+        const base = { uid: q.uid ?? nextQuestionUid(), reviewNotes: q.reviewNotes, no: q.no, points: q.points, label: q.label, sectionNo: q.sectionNo, displayNo: q.displayNo };
         if (nextType === 'mc') return { ...base, type: 'mc', answer: 'A' };
         if (nextType === 'tf') {
           return {
@@ -553,9 +638,11 @@ export function NewSessionWizard() {
   function addQuestion(type: EditableQuestion['type']) {
     const no = questions.reduce((max, question) => Math.max(max, question.no), 0) + 1;
     setQuestions((current) => {
-      if (type === 'mc') return current.concat({ no, type: 'mc', points: '', answer: '' });
+      const uid = nextQuestionUid();
+      if (type === 'mc') return current.concat({ uid, no, type: 'mc', points: '', answer: '' });
       if (type === 'tf') {
         return current.concat({
+          uid,
           no,
           type: 'tf',
           points: '1',
@@ -563,8 +650,9 @@ export function NewSessionWizard() {
           scoringRule: 'moet-2025',
         });
       }
-      if (type === 'short') return current.concat({ no, type: 'short', points: '', answer: '' });
+      if (type === 'short') return current.concat({ uid, no, type: 'short', points: '', answer: '' });
       return current.concat({
+        uid,
         no,
         type: 'essay',
         points: '',
@@ -825,7 +913,9 @@ export function NewSessionWizard() {
 
                   <div>
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-[12px] font-medium text-ink-2">Nội dung đề</span>
+                      <span className="text-[12px] font-medium text-ink-2">
+                        Nội dung đề <span className="font-normal text-ink-4">(tuỳ chọn nếu chỉ nhập bảng đáp án)</span>
+                      </span>
                       <div className="flex flex-wrap items-center gap-3">
                         <label className="inline-flex cursor-pointer items-center gap-1 text-[12px] font-medium text-accent hover:underline">
                           <FileUp className="size-3.5" aria-hidden />
@@ -946,7 +1036,12 @@ export function NewSessionWizard() {
                     Thang điểm này sẽ được đóng băng cho cả đợt chấm. Sửa trực tiếp đáp án hoặc chia điểm nhanh bên dưới.
                   </p>
                 </div>
-                <Button variant="outline" onClick={() => void generateRubric()} disabled={generating}>
+                <Button
+                  variant="outline"
+                  onClick={() => void generateRubric()}
+                  disabled={generating || !draft?.content?.trim()}
+                  title={!draft?.content?.trim() ? 'Cần có nội dung đề để AI trích đáp án' : undefined}
+                >
                   {generating ? <Loader2 className="size-4 animate-spin" /> : <Sparkles className="size-4 text-accent" />}
                   Tạo bằng AI
                 </Button>
@@ -1006,6 +1101,74 @@ export function NewSessionWizard() {
                     </button>
                   ) : null}
                 </div>
+                <div className="mt-2 flex w-full flex-wrap items-center gap-1.5 border-t border-line pt-2.5">
+                  <span className="mr-1 text-[11.5px] font-medium text-ink-3">Mẫu nhanh:</span>
+                  {(
+                    [
+                      ['thpt-toan', 'THPT 2025 Toán (22 câu)'],
+                      ['thpt-khtn', 'THPT 2025 KHTN (28 câu)'],
+                      ['mc-40', 'Tiếng Anh / 40 TN'],
+                      ['mc-20', '20 TN'],
+                      ['mc-50', '50 TN'],
+                    ] as const
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => {
+                        setQuestions(buildPresetQuestions(id));
+                        setExpectedTotal('10');
+                        setReviewed(false);
+                      }}
+                      className="rounded-sm border border-line bg-surface-2 px-2 py-1 text-[11.5px] font-medium text-ink-2 hover:border-accent hover:bg-accent-soft hover:text-accent"
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <div className="mt-1 flex w-full flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    value={quickPaste}
+                    onChange={(e) => setQuickPaste(e.target.value)}
+                    placeholder="Dán nhanh đáp án trắc nghiệm (VD: 1A 2B 3C 4D hoặc ABCDABCD)…"
+                    aria-label="Dán nhanh chuỗi đáp án trắc nghiệm"
+                    className="h-8 min-w-[220px] flex-1 rounded-md border border-line bg-surface-2 px-2.5 text-[12px] text-ink outline-none focus:border-accent focus:bg-surface"
+                  />
+                  <button
+                    type="button"
+                    disabled={!quickPaste.trim()}
+                    onClick={() => {
+                      const parsed = parseQuickAnswerString(quickPaste);
+                      if (parsed.size === 0) {
+                        setError('Không đọc được chuỗi đáp án A/B/C/D.');
+                        return;
+                      }
+                      setError('');
+                      setReviewed(false);
+                      setQuestions((prev) => {
+                        const next = [...prev];
+                        const existingByNo = new Map(next.map((q, idx) => [q.no, idx]));
+                        const maxNo = Math.max(0, ...parsed.keys());
+                        const defaultPts = formatPointsInput(10 / Math.max(1, maxNo));
+                        for (const [no, ans] of parsed.entries()) {
+                          const idx = existingByNo.get(no);
+                          if (idx !== undefined && next[idx].type === 'mc') {
+                            next[idx] = { ...next[idx], answer: ans };
+                          } else if (idx === undefined) {
+                            next.push({ uid: nextQuestionUid(), no, type: 'mc', points: defaultPts, answer: ans });
+                          }
+                        }
+                        next.sort((a, b) => a.no - b.no);
+                        return next;
+                      });
+                      setQuickPaste('');
+                    }}
+                    className="h-8 rounded-md border border-line bg-surface px-2.5 text-[12px] font-medium text-ink hover:bg-surface-2 disabled:opacity-40"
+                  >
+                    Áp dụng đáp án
+                  </button>
+                </div>
               </div>
 
               {questions.length === 0 ? (
@@ -1017,7 +1180,7 @@ export function NewSessionWizard() {
               ) : (
                 <div className="mt-4 space-y-2">
                   {questions.map((question, index) => (
-                    <div key={`${question.no}-${index}`} className="rounded-lg border border-line bg-surface p-3">
+                    <div key={question.uid ?? index} className="rounded-lg border border-line bg-surface p-3">
                       <AnswerKeyReview notes={question.reviewNotes} onReviewed={() => updateQuestion(index, { reviewNotes: undefined })} />
                       {/* IMPORTANT: Preserve exact DOM sibling order: points Input is last <input> in this header div */}
                       <div className="flex items-center gap-2">

@@ -13,18 +13,9 @@ import { useRouter } from 'next/navigation';
 import { Loader2, Sparkles } from 'lucide-react';
 import { useDocs } from '@/lib/docs-store';
 import { formatMark, gradingApi, GradingApiError, type SessionDetail } from '@/lib/grading-client';
+import type { ScoreStatistics } from '@/lib/grading/scores';
 
-type Stats = {
-  count: number;
-  average: number | null;
-  median: number | null;
-  highest: number | null;
-  lowest: number | null;
-  distribution: number[];
-  belowAverageCount: number;
-  perQuestion: Array<{ questionNo: number; correctRate: number; answered: number; blank: number }>;
-  distractors: Array<{ questionNo: number; counts: Record<string, number> }>;
-};
+type Stats = ScoreStatistics;
 
 function StatCard({ label, value, hint }: { label: string; value: string; hint?: string }) {
   return (
@@ -97,18 +88,67 @@ export function StatsTab({ session }: { session: SessionDetail }) {
 
   return (
     <div className="space-y-5">
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-7">
         <StatCard label="Số bài có điểm" value={String(stats.count)} />
-        <StatCard label="Trung bình" value={formatMark(stats.average)} />
+        <StatCard
+          label="Trung bình"
+          value={formatMark(stats.average)}
+          hint={stats.stdDev !== null ? `ĐLC ±${formatMark(stats.stdDev)}` : undefined}
+        />
         <StatCard label="Trung vị" value={formatMark(stats.median)} />
         <StatCard label="Cao nhất" value={formatMark(stats.highest)} />
         <StatCard label="Thấp nhất" value={formatMark(stats.lowest)} />
+        <StatCard
+          label="Tỉ lệ đạt"
+          value={stats.passRate !== null ? `${String(stats.passRate).replace('.', ',')}%` : '—'}
+          hint={`từ ${formatBucketEdge(passMark)}đ trở lên`}
+        />
         <StatCard
           label={`Dưới ${formatBucketEdge(passMark)}`}
           value={String(stats.belowAverageCount)}
           hint="dưới 50% tổng điểm"
         />
       </div>
+
+      {stats.ranks ? (
+        <div className="rounded-md border border-line bg-surface p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-[13.5px] font-medium text-ink">Phân loại học lực</h3>
+            <span className="text-[11.5px] text-ink-4">Theo tỉ lệ % thang {formatBucketEdge(totalScale)}</span>
+          </div>
+          <div className="mt-2.5 flex h-3 w-full overflow-hidden rounded-full bg-surface-3">
+            {[
+              { key: 'gioi', count: stats.ranks.gioi, cls: 'bg-ok' },
+              { key: 'kha', count: stats.ranks.kha, cls: 'bg-accent' },
+              { key: 'dat', count: stats.ranks.dat, cls: 'bg-warn' },
+              { key: 'chuaDat', count: stats.ranks.chuaDat, cls: 'bg-danger' },
+            ].map((seg) =>
+              seg.count > 0 ? (
+                <div
+                  key={seg.key}
+                  className={seg.cls}
+                  style={{ width: `${(seg.count / stats.count) * 100}%` }}
+                />
+              ) : null,
+            )}
+          </div>
+          <div className="mt-2.5 grid grid-cols-2 gap-2 text-[12px] sm:grid-cols-4">
+            {[
+              { label: 'Giỏi (≥80%)', count: stats.ranks.gioi, tone: 'text-ok' },
+              { label: 'Khá (65–79%)', count: stats.ranks.kha, tone: 'text-accent' },
+              { label: 'Đạt (50–64%)', count: stats.ranks.dat, tone: 'text-warn' },
+              { label: 'Chưa đạt (<50%)', count: stats.ranks.chuaDat, tone: 'text-danger' },
+            ].map((item) => (
+              <div key={item.label} className="flex items-baseline justify-between rounded-sm bg-surface-2 px-2.5 py-1.5">
+                <span className="text-ink-3">{item.label}</span>
+                <span className={`font-semibold tabular-nums ${item.tone}`}>
+                  {item.count} ({Math.round((item.count / stats.count) * 100)}%)
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
 
       <div className="rounded-md border border-line bg-surface p-4">
         <h3 className="text-[13.5px] font-medium text-ink">Phổ điểm (thang {formatBucketEdge(totalScale)})</h3>
@@ -140,25 +180,55 @@ export function StatsTab({ session }: { session: SessionDetail }) {
       {stats.perQuestion.length > 0 ? (
         <div className="rounded-md border border-line bg-surface p-4">
           <h3 className="text-[13.5px] font-medium text-ink">Tỉ lệ đúng từng câu</h3>
-          <div className="mt-3 space-y-1.5">
+          <div className="mt-3 space-y-2">
             {stats.perQuestion.map((question) => {
               const percent = Math.round(question.correctRate * 100);
               const isHard = percent < 50;
+              const qLabel = `Câu ${question.displayNo ?? question.questionNo}${question.type === 'tf' ? ' Đ/S' : question.type === 'short' ? ' TLN' : ''}`;
+              const d = question.discrimination;
+              const dTone =
+                d === null || d === undefined
+                  ? 'text-ink-4'
+                  : d >= 0.3
+                    ? 'text-ok'
+                    : d >= 0.15
+                      ? 'text-ink-3'
+                      : 'text-danger';
               return (
-                <div key={question.questionNo} className="flex items-center gap-2">
-                  <span className="w-12 shrink-0 text-[12px] text-ink-2">Câu {question.questionNo}</span>
-                  <div className="h-4 flex-1 overflow-hidden rounded-sm bg-surface-3">
-                    <div
-                      className={`h-full rounded-sm ${isHard ? 'bg-warn' : 'bg-ok'}`}
-                      style={{ width: `${Math.max(1, percent)}%` }}
-                    />
+                <div key={question.questionNo} className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <span className="w-20 shrink-0 text-[12px] text-ink-2">{qLabel}</span>
+                    <div className="h-4 flex-1 overflow-hidden rounded-sm bg-surface-3">
+                      <div
+                        className={`h-full rounded-sm ${isHard ? 'bg-warn' : 'bg-ok'}`}
+                        style={{ width: `${Math.max(1, percent)}%` }}
+                      />
+                    </div>
+                    <span className={`w-10 shrink-0 text-right text-[12px] tabular-nums ${isHard ? 'text-warn' : 'text-ink-2'}`}>
+                      {percent}%
+                    </span>
+                    <span
+                      className={`w-14 shrink-0 text-right font-mono text-[11px] tabular-nums ${dTone}`}
+                      title="Độ phân cách D (top 27% − bottom 27%): ≥ 0,30 tốt; < 0,15 kém/dễ nhiễu"
+                    >
+                      {d !== null && d !== undefined ? `D=${d.toFixed(2).replace('.', ',')}` : ''}
+                    </span>
+                    <span className="w-16 shrink-0 text-right text-[11px] text-ink-4">
+                      {question.blank > 0 ? `${question.blank} trống` : ''}
+                    </span>
                   </div>
-                  <span className={`w-10 shrink-0 text-right text-[12px] ${isHard ? 'text-warn' : 'text-ink-2'}`}>
-                    {percent}%
-                  </span>
-                  <span className="w-16 shrink-0 text-right text-[11px] text-ink-4">
-                    {question.blank > 0 ? `${question.blank} bỏ trống` : ''}
-                  </span>
+                  {question.tfSubRates ? (
+                    <div className="flex flex-wrap gap-2 pl-22 text-[11px] text-ink-3">
+                      {(['a', 'b', 'c', 'd'] as const).map((letter, idx) => {
+                        const subPct = Math.round((question.tfSubRates?.[idx] ?? 0) * 100);
+                        return (
+                          <span key={letter} className="rounded-sm bg-surface-2 px-1.5 py-0.5 tabular-nums">
+                            {letter}) <strong className={subPct < 50 ? 'text-warn' : 'text-ink-2'}>{subPct}%</strong>
+                          </span>
+                        );
+                      })}
+                    </div>
+                  ) : null}
                 </div>
               );
             })}
@@ -211,7 +281,12 @@ export function StatsTab({ session }: { session: SessionDetail }) {
                     grade: sourceDoc?.grade ?? null,
                     folder: 'Ôn tập khắc phục',
                   });
-                  router.push(`/doc/${newId}?initialPrompt=${encodeURIComponent(remedialPrompt)}`);
+                  try {
+                    sessionStorage.setItem(`sdt.initialPrompt.${newId}`, remedialPrompt);
+                    router.push(`/doc/${newId}`);
+                  } catch {
+                    router.push(`/doc/${newId}?initialPrompt=${encodeURIComponent(remedialPrompt.slice(0, 1200))}`);
+                  }
                 }}
                 className="inline-flex h-8 items-center gap-1.5 rounded-md border border-accent/40 bg-accent-soft px-3 text-[12px] font-semibold text-accent transition-colors hover:bg-accent hover:text-white"
               >

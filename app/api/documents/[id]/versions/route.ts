@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { requireUser } from '@/lib/server/auth';
 import { query, queryOne } from '@/lib/server/db';
 import { HttpError, jsonError, readJson, requireDatabase } from '@/lib/server/http';
+import { enforceRateLimit } from '@/lib/server/rate-limit';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -21,13 +22,15 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
     requireDatabase();
     const user = await requireUser();
     const { id } = await params;
+    const docId = id.trim().slice(0, 128);
+    if (!docId) throw new HttpError(400, 'Thiếu mã tài liệu.', 'missing_doc_id');
     const rows = await query<VersionRow>(
       `select id, title, content, label, created_at
        from document_versions
        where owner_id = $1 and doc_id = $2
        order by created_at desc
-       limit 30`,
-      [user.id, id],
+       limit 20`,
+      [user.id, docId],
     );
     return NextResponse.json(
       {
@@ -50,7 +53,9 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   try {
     requireDatabase();
     const user = await requireUser();
+    enforceRateLimit('doc-versions', user.id, 30, 60_000);
     const { id } = await params;
+    if (!id.trim() || id.length > 128) throw new HttpError(400, 'Mã tài liệu không hợp lệ.', 'invalid_doc_id');
     const body = await readJson<{ title?: unknown; content?: unknown; label?: unknown }>(req);
     const title = typeof body?.title === 'string' ? body.title.trim().slice(0, 240) : 'Đề thi';
     const content = typeof body?.content === 'string' ? body.content : '';

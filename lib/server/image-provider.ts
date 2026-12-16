@@ -55,9 +55,22 @@ export async function requestProviderImage(input: {
   } else if (imageUrl?.startsWith('data:image/')) {
     image = Buffer.from(imageUrl.split(',', 2)[1] ?? '', 'base64');
   } else if (imageUrl && /^https?:\/\//i.test(imageUrl)) {
+    const parsedUrl = new URL(imageUrl);
+    const host = parsedUrl.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      /^(?:127\.|10\.|192\.168\.|169\.254\.|0\.|172\.(?:1[6-9]|2\d|3[01])\.|::1|fc|fd)/i.test(host)
+    ) {
+      throw new Error('Địa chỉ ảnh trả về không hợp lệ.');
+    }
     const imageResponse = await fetch(imageUrl, { signal: input.signal });
     if (!imageResponse.ok) throw new Error(`Không tải được ảnh trả về (${imageResponse.status}).`);
+    const len = Number(imageResponse.headers.get('content-length') ?? '0');
+    if (len > 15 * 1024 * 1024) throw new Error('Ảnh trả về vượt quá dung lượng cho phép.');
     image = Buffer.from(await imageResponse.arrayBuffer());
+    if (image.byteLength > 15 * 1024 * 1024) throw new Error('Ảnh trả về vượt quá dung lượng cho phép.');
   } else {
     throw new Error('Nhà cung cấp không trả về dữ liệu ảnh.');
   }

@@ -10,31 +10,61 @@
  * is exactly the bubble that earned the point.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Loader2, X } from 'lucide-react';
+import { Loader2, RotateCw, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { inspectSheet, type SheetInspection } from '@/lib/grading/omr';
 import type { SheetTemplate } from '@/lib/grading/sheet-template';
+
+export type OmrInspectorPage = {
+  id: string;
+  url: string;
+  label: string;
+};
 
 type Props = {
   imageUrl: string;
   template: SheetTemplate;
   title: string;
   onClose: () => void;
+  pages?: OmrInspectorPage[];
+  activePageIndex?: number;
+  onSelectPage?: (index: number) => void;
+  onChangeAnswer?: (questionNo: number, next: string) => void;
 };
 
-/* Overlay colours come from the same tokens as the rest of the app, so the
-   inspector never drifts from the palette. */
+const MAX_EDGE = 3000;
 const GREEN = 'var(--color-ok)';
-const BLUE = 'var(--color-accent)';
 const RED = 'var(--color-danger)';
 
-export function OmrInspector({ imageUrl, template, title, onClose }: Props) {
+export function OmrInspector({
+  imageUrl,
+  template,
+  title,
+  onClose,
+  pages,
+  activePageIndex = 0,
+  onSelectPage,
+  onChangeAnswer,
+}: Props) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [result, setResult] = useState<SheetInspection | null>(null);
   const [error, setError] = useState('');
   const [showMarks, setShowMarks] = useState(true);
+  const [zoom, setZoom] = useState(1);
+  const [rotation, setRotation] = useState(0);
+  const [contrast, setContrast] = useState(100);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
 
   useEffect(() => {
     let cancelled = false;
+    setResult(null);
+    setError('');
     const image = new Image();
     image.decoding = 'async';
     image.src = imageUrl;
@@ -45,11 +75,13 @@ export function OmrInspector({ imageUrl, template, title, onClose }: Props) {
         if (cancelled) return;
         const canvas = canvasRef.current;
         if (!canvas) return;
-        canvas.width = image.naturalWidth;
-        canvas.height = image.naturalHeight;
+        const longest = Math.max(image.naturalWidth, image.naturalHeight, 1);
+        const scale = longest > MAX_EDGE ? MAX_EDGE / longest : 1;
+        canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+        canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
         const context = canvas.getContext('2d', { willReadFrequently: true });
         if (!context) throw new Error('no 2d context');
-        context.drawImage(image, 0, 0);
+        context.drawImage(image, 0, 0, canvas.width, canvas.height);
         const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
         const inspection = inspectSheet(
           { width: pixels.width, height: pixels.height, data: pixels.data },
@@ -95,11 +127,83 @@ export function OmrInspector({ imageUrl, template, title, onClose }: Props) {
           </button>
         </div>
 
-        <div className="grid flex-1 grid-cols-1 gap-4 overflow-hidden p-4 md:grid-cols-[minmax(0,1fr)_300px]">
-          <div className="relative flex min-h-0 items-start justify-center overflow-auto rounded-md bg-surface-3 p-2">
-            <div className="relative inline-block">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={imageUrl} alt="Trang bài làm" className="block max-h-[70vh] w-auto" />
+        <div className="grid flex-1 grid-cols-1 gap-4 overflow-hidden p-4 md:grid-cols-[minmax(0,1fr)_320px]">
+          <div className="flex min-h-0 flex-col gap-2">
+            <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-line bg-surface-2 px-2.5 py-1.5 text-[12px]">
+              {pages && pages.length > 1 && onSelectPage ? (
+                <div className="mr-2 flex items-center gap-1">
+                  {pages.map((p, idx) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => onSelectPage(idx)}
+                      className={
+                        idx === activePageIndex
+                          ? 'rounded-sm bg-accent px-2 py-0.5 font-medium text-white'
+                          : 'rounded-sm border border-line bg-surface px-2 py-0.5 text-ink-2 hover:bg-surface-3'
+                      }
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+              <button
+                type="button"
+                aria-label="Thu nhỏ"
+                onClick={() => setZoom((z) => Math.max(0.75, Number((z - 0.25).toFixed(2))))}
+                className="grid size-7 place-items-center rounded-sm border border-line bg-surface text-ink hover:bg-surface-3"
+              >
+                <ZoomOut className="size-3.5" />
+              </button>
+              <span className="w-11 text-center font-mono text-[11.5px] tabular-nums text-ink-2">
+                {Math.round(zoom * 100)}%
+              </span>
+              <button
+                type="button"
+                aria-label="Phóng to"
+                onClick={() => setZoom((z) => Math.min(3, Number((z + 0.25).toFixed(2))))}
+                className="grid size-7 place-items-center rounded-sm border border-line bg-surface text-ink hover:bg-surface-3"
+              >
+                <ZoomIn className="size-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setRotation((r) => (r + 90) % 360)}
+                className="inline-flex h-7 items-center gap-1 rounded-sm border border-line bg-surface px-2 text-ink hover:bg-surface-3"
+              >
+                <RotateCw className="size-3" />
+                Xoay
+              </button>
+              <label className="ml-auto flex items-center gap-1.5 text-[11.5px] text-ink-3">
+                Tương phản
+                <input
+                  type="range"
+                  min={80}
+                  max={200}
+                  step={10}
+                  value={contrast}
+                  onChange={(e) => setContrast(Number(e.target.value))}
+                  className="w-20 accent-accent"
+                />
+                <span className="w-9 font-mono tabular-nums">{contrast}%</span>
+              </label>
+            </div>
+            <div className="relative flex min-h-0 flex-1 overflow-auto rounded-md bg-surface-3 p-3">
+              <div
+                className="relative m-auto inline-block shrink-0 transition-transform"
+                style={{
+                  transform: rotation ? `rotate(${rotation}deg)` : undefined,
+                  filter: contrast !== 100 ? `contrast(${contrast}%)` : undefined,
+                }}
+              >
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={imageUrl}
+                  alt="Trang bài làm"
+                  style={{ height: `${Math.round(64 * zoom)}vh`, width: 'auto', maxWidth: 'none' }}
+                  className="block rounded-sm"
+                />
               {result && showMarks ? (
                 <svg
                   className="pointer-events-none absolute inset-0 h-full w-full"
@@ -144,7 +248,10 @@ export function OmrInspector({ imageUrl, template, title, onClose }: Props) {
                   {result.marks.map((mark) => {
                     const choice = picked.get(mark.q) ?? null;
                     let isPicked = choice === mark.label;
-                    let ambiguous = choice === null && mark.fill > 18;
+                    let ambiguous =
+                      (choice === null && mark.fill > 18) ||
+                      (choice !== null && choice.length > 1 && choice.includes(mark.label)) ||
+                      (choice !== null && choice !== mark.label && mark.fill > 24);
                     if (mark.label.includes(':')) {
                       const [prefix, sym] = mark.label.split(':');
                       const subIdx = 'abcd'.indexOf(prefix);
@@ -173,10 +280,11 @@ export function OmrInspector({ imageUrl, template, title, onClose }: Props) {
               ) : null}
               <canvas ref={canvasRef} className="hidden" />
               {!result && !error ? (
-                <div className="absolute inset-0 flex items-center justify-center bg-white/60">
+                <div className="absolute inset-0 flex items-center justify-center bg-surface/70">
                   <Loader2 className="size-5 animate-spin text-ink-3" />
                 </div>
               ) : null}
+              </div>
             </div>
           </div>
 
@@ -268,38 +376,74 @@ export function OmrInspector({ imageUrl, template, title, onClose }: Props) {
             {result && result.answers.length > 0 ? (
               <div className="min-h-0 flex-1">
                 <p className="mb-1 text-[12px] text-ink-4">Từng câu</p>
-                <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[12px]">
+                <div className="space-y-1.5 text-[12px]">
                   {result.answers.map((answer) => {
                     const fills = result.marks.filter((mark) => mark.q === answer.q);
-                    const darkest = fills.reduce(
-                      (best, mark) => (mark.fill > (best?.fill ?? -Infinity) ? mark : best),
-                      fills[0],
-                    );
+                    const sorted = [...fills].sort((a, b) => b.fill - a.fill);
+                    const darkest = sorted[0];
+                    const gap = sorted.length >= 2 ? Math.round(sorted[0].fill - sorted[1].fill) : null;
+                    const isMc = fills.length > 0 && fills.every((m) => !m.label.includes(':'));
                     return (
-                      <div key={answer.q} className="flex items-baseline justify-between gap-2">
-                        <span className="text-ink-3">Câu {answer.q}</span>
-                        <span
-                          className={
-                            answer.picked
-                              ? 'font-semibold text-ok'
-                              : answer.flags.length
-                                ? 'font-semibold text-danger'
-                                : 'text-ink-4'
-                          }
-                        >
-                          {answer.picked ?? 'trống'}
-                        </span>
-                        <span className="text-[11px] text-ink-4">
-                          {darkest ? Math.round(darkest.fill) : 0}
-                        </span>
+                      <div key={answer.q} className="rounded-sm border border-line/70 bg-surface-2 px-2 py-1">
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="font-medium text-ink-2">Câu {answer.q}</span>
+                          <span
+                            className={
+                              answer.picked && !answer.flags.includes('double-mark')
+                                ? 'font-semibold text-ok'
+                                : answer.flags.length
+                                  ? 'font-semibold text-danger'
+                                  : 'text-ink-4'
+                            }
+                          >
+                            {answer.picked ?? 'trống'}
+                            {answer.flags.includes('double-mark') ? ' (2 ô)' : ''}
+                          </span>
+                          <span className="font-mono text-[10.5px] text-ink-4 tabular-nums" title="Độ đậm tối đa / chênh lệch với ô kế">
+                            {darkest ? Math.round(darkest.fill) : 0}
+                            {gap !== null ? ` Δ${gap}` : ''}
+                          </span>
+                        </div>
+                        {isMc ? (
+                          <div className="mt-1 grid grid-cols-4 gap-1">
+                            {fills.map((mark) => {
+                              const pct = Math.max(0, Math.min(100, Math.round((mark.fill / 180) * 100)));
+                              const selected = answer.picked === mark.label;
+                              return (
+                                <button
+                                  key={mark.label}
+                                  type="button"
+                                  disabled={!onChangeAnswer}
+                                  onClick={() => onChangeAnswer?.(answer.q, mark.label)}
+                                  title={`${mark.label}: độ đậm ${Math.round(mark.fill)}`}
+                                  className={
+                                    selected
+                                      ? 'rounded-sm border border-ok bg-ok-soft px-1 py-0.5 text-left text-[10px]'
+                                      : 'rounded-sm border border-line bg-surface px-1 py-0.5 text-left text-[10px] hover:border-line-strong disabled:cursor-default'
+                                  }
+                                >
+                                  <div className="flex justify-between font-mono text-[10px]">
+                                    <span className={selected ? 'font-semibold text-ok' : 'text-ink-2'}>{mark.label}</span>
+                                    <span className="text-ink-4">{Math.round(mark.fill)}</span>
+                                  </div>
+                                  <div className="mt-0.5 h-1 w-full overflow-hidden rounded-full bg-surface-3">
+                                    <div
+                                      className={selected ? 'h-full bg-ok' : mark.fill > 24 ? 'h-full bg-danger' : 'h-full bg-accent/60'}
+                                      style={{ width: `${pct}%` }}
+                                    />
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        ) : null}
                       </div>
                     );
                   })}
                 </div>
                 <p className="mt-2 text-[11px] leading-relaxed text-ink-4">
-                  Số bên phải là độ chênh sáng giữa ô và nền giấy (0–255): càng lớn càng chắc là có tô. Ô
-                  viền xanh là ô máy chọn; viền đỏ là ô đậm nhưng không được chọn (có thể tô hai ô). Khung
-                  cam nét đứt là mã QR máy dùng để định vị tờ; góc cam là góc bị mất, đã suy ra từ mã QR.
+                  Số bên phải là độ chênh sáng giữa ô và nền giấy (0–255) và khoảng cách Δ tới ô đậm thứ hai. Ô
+                  viền xanh là ô máy chọn; viền đỏ là ô đậm nhưng không được chọn (có thể tô hai ô).
                 </p>
               </div>
             ) : null}

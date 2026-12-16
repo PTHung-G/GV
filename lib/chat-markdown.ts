@@ -4,10 +4,15 @@ import { renderMathInHtml } from '@/lib/math';
 export function formatInlineMarkdown(escaped: string): string {
   return escaped
     .replace(
-      /\[([^\]\n]+)\]\(((?:\/(?!\/)|https?:\/\/)[^)\s]+)\)/g,
+      /\[([^\]\n]+)\]\(((?:\/(?!\/)|https?:\/\/)[^)\s"'<>]+)\)/g,
       (_match, label: string, url: string) => {
         const isInternal = url.startsWith('/');
-        const href = isInternal ? basePath(url) : url;
+        const rawHref = isInternal ? basePath(url) : url;
+        const href = rawHref
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;');
         const attrs = isInternal ? '' : ' target="_blank" rel="noopener noreferrer"';
         return `<a href="${href}"${attrs} class="font-medium text-accent underline underline-offset-2 hover:text-accent/80">${label}</a>`;
       },
@@ -29,7 +34,9 @@ export function formatAssistantMessageHtml(raw: string): string {
   const escaped = normalizedMath
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 
   const lines = escaped.split(/\r?\n/);
   const out: string[] = [];
@@ -239,6 +246,67 @@ export function describePageContext(pathname: string): {
         'Cách trộn mã đề và in phiếu tô OMR?',
         'Quét phiếu OMR ở mục nào?',
       ],
+    };
+  }
+  if (pathname.startsWith('/chuyen-doi')) {
+    return {
+      label: 'Chuyển PDF / Ảnh sang Word',
+      isEditor: false,
+      suggestions: [
+        'Cách chuyển PDF nhiều trang thành đề thi Word?',
+        'Làm sao cắt hình vẽ sau khi OCR?',
+      ],
+    };
+  }
+  if (pathname.startsWith('/ma-tran')) {
+    return {
+      label: 'Ma trận & Đặc tả đề thi',
+      isEditor: false,
+      suggestions: [
+        'Cách lập ma trận chuẩn CV 7991 40-30-30?',
+        'Tạo ma trận Tiếng Anh THPT 2025 (40 câu) thế nào?',
+      ],
+    };
+  }
+  if (pathname.startsWith('/hub')) {
+    return {
+      label: 'Sảnh tính năng',
+      isEditor: false,
+      suggestions: [
+        'Bắt đầu soạn đề thi AI như thế nào?',
+        'Hướng dẫn chấm phiếu OMR bằng điện thoại',
+      ],
+    };
+  }
+  if (pathname.startsWith('/exams')) {
+    return {
+      label: 'Đề thi cộng đồng',
+      isEditor: false,
+      suggestions: [
+        'Cách sao chép đề mẫu về chỉnh sửa và trộn mã?',
+        'Làm sao chia sẻ đề của tôi lên kho cộng đồng?',
+      ],
+    };
+  }
+  if (pathname.startsWith('/library')) {
+    return {
+      label: 'Kho tài liệu',
+      isEditor: false,
+      suggestions: ['Tải đề mẫu/ma trận lên để AI tham khảo thế nào?'],
+    };
+  }
+  if (pathname.startsWith('/memory')) {
+    return {
+      label: 'Trí nhớ trợ lý',
+      isEditor: false,
+      suggestions: ['Tôi nên lưu quy ước gì để AI soạn đề đúng ý?'],
+    };
+  }
+  if (pathname.startsWith('/share/')) {
+    return {
+      label: 'Đề thi được chia sẻ',
+      isEditor: false,
+      suggestions: ['Cách để lại góp ý hoặc sao đề này về tài khoản?'],
     };
   }
   return {

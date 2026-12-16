@@ -22,6 +22,7 @@ export type SessionStatus = 'active' | 'finalized' | 'archived';
 export type SessionSummary = {
   id: string;
   title: string;
+  releaseId?: string | null;
   className: string | null;
   mode: RubricMode;
   sheetMode: SheetMode;
@@ -71,6 +72,7 @@ export type CreateSessionInput = {
 type SessionRow = {
   id: string;
   title: string;
+  release_id: string | null;
   class_name: string | null;
   mode: RubricMode;
   sheet_mode: SheetMode;
@@ -88,6 +90,7 @@ type SessionRow = {
 const SUMMARY_COLUMNS = `
   s.id,
   s.title,
+  s.release_id,
   s.class_name,
   s.mode,
   s.sheet_mode,
@@ -108,6 +111,7 @@ function toSummary(row: SessionRow): SessionSummary {
   return {
     id: row.id,
     title: row.title,
+    releaseId: row.release_id ?? null,
     className: row.class_name,
     mode: row.mode,
     sheetMode: row.sheet_mode,
@@ -549,6 +553,15 @@ export async function updateStudentInClass(
     }
     if (patch.code !== undefined) {
       const c = patch.code?.trim() || null;
+      if (c) {
+        const dup = await client.query(
+          `select id from students where class_id = $1 and id <> $2 and lower(code) = lower($3) limit 1`,
+          [classId, studentId, c],
+        );
+        if (dup.rowCount) {
+          throw new HttpError(409, `Số báo danh "${c}" đã tồn tại trong lớp này.`, 'duplicate_student_code');
+        }
+      }
       await client.query('update students set code = $2 where id = $1', [studentId, c]);
     }
   });

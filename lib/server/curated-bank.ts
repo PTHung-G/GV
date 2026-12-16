@@ -481,7 +481,10 @@ export async function generateExamFromCuratedMatrix(
   const subjectMeta = catalog.subjects.find((s) => s.slug === input.subjectSlug);
   const shard = loadSubjectShard(input.subjectSlug);
   if (!subjectMeta || !shard) {
-    throw new Error('Không tìm thấy môn học trong Kho hệ thống.');
+    const err = new Error('Không tìm thấy môn học trong Kho hệ thống.') as Error & { status?: number; code?: string };
+    err.status = 404;
+    err.code = 'subject_not_found';
+    throw err;
   }
 
   const picked: CuratedQuestion[] = [];
@@ -539,18 +542,22 @@ export async function generateExamFromCuratedMatrix(
   }
 
   if (picked.length === 0) {
-    throw new Error('Không tìm thấy câu hỏi phù hợp với ma trận đã chọn.');
+    const err = new Error('Không tìm thấy câu hỏi phù hợp với ma trận đã chọn.') as Error & { status?: number; code?: string };
+    err.status = 400;
+    err.code = 'no_matching_questions';
+    throw err;
   }
 
   const title = (input.title || `Đề kiểm tra ${subjectMeta.name} (từ Kho hệ thống)`).trim().slice(0, 200);
+  const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   const mc = picked.filter((q) => q.type === 'mc');
   const ds = picked.filter((q) => q.type === 'ds');
   const p3 = picked.filter((q) => q.type === 'p3');
   const essay = picked.filter((q) => q.type === 'essay');
 
   const htmlParts: string[] = [
-    `<div class="doc-header"><div class="doc-header-col"><p><b>ĐỀ KIỂM TRA THEO MA TRẬN</b></p><p><b>Môn: ${subjectMeta.name}</b></p></div><div class="doc-header-col"><p><b>${title}</b></p><p><i>Tổng số: ${picked.length} câu hỏi</i></p></div></div>`,
-    `<h1>${title}</h1>`,
+    `<div class="doc-header"><div class="doc-header-col"><p><b>ĐỀ KIỂM TRA THEO MA TRẬN</b></p><p><b>Môn: ${esc(subjectMeta.name)}</b></p></div><div class="doc-header-col"><p><b>${esc(title)}</b></p><p><i>Tổng số: ${picked.length} câu hỏi</i></p></div></div>`,
+    `<h1>${esc(title)}</h1>`,
   ];
 
   const keyQuestions: AnswerKeyQuestion[] = [];
@@ -635,7 +642,12 @@ export async function generateExamFromCuratedMatrix(
 export function resolveCuratedFigureAsset(segments: string[]): string | null {
   if (!segments.length) return null;
   const figuresRoot = path.join(DATA_ROOT, 'figures');
-  const decoded = segments.map((s) => decodeURIComponent(s));
+  let decoded: string[];
+  try {
+    decoded = segments.map((s) => decodeURIComponent(s));
+  } catch {
+    return null;
+  }
   if (decoded.some((seg) => !seg || seg === '.' || seg === '..' || seg.includes('\\') || seg.includes('/'))) {
     return null;
   }

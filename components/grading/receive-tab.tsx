@@ -8,6 +8,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, ArrowRight, ImagePlus, Loader2, RefreshCcw, Trash2, Upload } from 'lucide-react';
+import { basePath } from '@/lib/api-url';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import {
@@ -43,14 +44,56 @@ function extractFailureReasons(flags: string[] | undefined): string[] {
   return reasons;
 }
 
+const MAX_PDF_UPLOAD_PAGES = 60;
+
+async function expandInputFiles(rawFiles: File[]): Promise<{ images: File[]; notes: string[] }> {
+  const images: File[] = [];
+  const notes: string[] = [];
+  for (const file of rawFiles) {
+    const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+    if (isPdf) {
+      const pdfjs = await import('pdfjs-dist');
+      pdfjs.GlobalWorkerOptions.workerSrc = basePath('/pdf.worker.min.mjs');
+      const ab = await file.arrayBuffer();
+      const pdf = await pdfjs.getDocument({ data: new Uint8Array(ab) }).promise;
+      const total = Math.min(pdf.numPages, MAX_PDF_UPLOAD_PAGES);
+      if (pdf.numPages > MAX_PDF_UPLOAD_PAGES) {
+        notes.push(`Tệp "${file.name}" có ${pdf.numPages} trang — chỉ xử lý ${MAX_PDF_UPLOAD_PAGES} trang đầu.`);
+      }
+      const stem = file.name.replace(/\.pdf$/i, '') || 'scan';
+      for (let i = 1; i <= total; i += 1) {
+        const page = await pdf.getPage(i);
+        const viewport = page.getViewport({ scale: 2.0 });
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(viewport.width));
+        canvas.height = Math.max(1, Math.round(viewport.height));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) continue;
+        await page.render({ canvasContext: ctx, viewport, canvas }).promise;
+        const blob = await new Promise<Blob | null>((resolve) =>
+          canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.9),
+        );
+        if (blob) {
+          images.push(new File([blob], `${stem}-tr${i}.jpg`, { type: 'image/jpeg' }));
+        }
+      }
+    } else if (file.type.startsWith('image/') || /\.(jpe?g|png|webp)$/i.test(file.name)) {
+      images.push(file);
+    }
+  }
+  return { images, notes };
+}
+
 export function ReceiveTab({
   session,
   submissions,
+  locked = false,
   onRefresh,
   onOpenTab,
 }: {
   session: SessionDetail;
   submissions: SubmissionSummary[];
+  locked?: boolean;
   onRefresh: () => void;
   onOpenTab?: (tab: GradingTabId) => void;
 }) {
@@ -59,6 +102,12 @@ export function ReceiveTab({
   const [warnings, setWarnings] = useState<string[]>([]);
   const [dragging, setDragging] = useState(false);
   const [filter, setFilter] = useState<PaperFilter>('all');
+  const [uploadMode, setUploadMode] = useState<'single' | 'split'>(() =>
+    session.mode === 'mc-only' && session.sheetMode === 'template' ? 'split' : 'single',
+  );
+  const [uploadProgress, setUploadProgress] = useState<{ done: number; total: number; label: string } | null>(null);
+  const [failedUploads, setFailedUploads] = useState<Array<{ id: string; label: string; files: File[]; reason: string }>>([]);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const batchInput = useRef<HTMLInputElement>(null);
   const [inspect, setInspect] = useState<{ url: string; title: string } | null>(null);
   const [roster, setRoster] = useState<Array<{ id: string; code: string | null; name: string }>>([]);
@@ -98,59 +147,93 @@ export function ReceiveTab({
     }
   }
 
-  async function uploadBatch(files: FileList | File[]) {
-    const fileList = Array.from(files).filter((f) => f.type.startsWith('image/') || /\.(jpe?g|png|webp)$/i.test(f.name));
-    if (fileList.length === 0) return;
+  async function uploadSingleGroup(fileList: File[], collected: string[]) {
+    const created = await gradingApi.post<{ submission: SubmissionSummary }>(
+      `/api/grading/sessions/${session.id}/submissions`,
+      {},
+    );
+    for (const file of fileList) {
+      const prepared =
+        session.sheetTemplate && session.mode !== 'essay-only'
+          ? await warpSheetFileIfDetected(file, session.sheetTemplate)
+          : file;
+      const form = new FormData();
+      form.append('file', await shrinkForUpload(prepared));
+      const result = await gradingApi.postForm<{ warnings: string[] }>(
+        `/api/grading/submissions/${created.submission.id}/pages`,
+        form,
+      );
+      collected.push(...(result.warnings ?? []));
+    }
+
+    if (session.sheetTemplate && session.mode !== 'essay-only' && fileList.length > 0) {
+      const result = await readBestSheetFromFiles(fileList, session.sheetTemplate);
+      if (result) {
+        if (result.quality.anchorsFound && result.answers.length > 0) {
+          await gradingApi.post(`/api/grading/submissions/${created.submission.id}/omr`, {
+            answers: result.answers,
+            qr: result.qr,
+            sbd: result.sbd?.code ?? null,
+            warnings: result.quality.warnings,
+          });
+        }
+        const omrNote = describeOmr(result);
+        if (omrNote) collected.push(omrNote);
+      } else {
+        collected.push('Không đọc được phiếu trên thiết bị.');
+      }
+    }
+
+    await gradingApi.post(`/api/grading/submissions/${created.submission.id}/complete`);
+  }
+
+  async function uploadBatch(files: FileList | File[], modeOverride?: 'single' | 'split') {
+    if (locked) return;
+    const rawList = Array.from(files);
+    if (rawList.length === 0) return;
     setBusy('new');
     setError('');
     setWarnings([]);
+    const collected: string[] = [];
+    const failed: Array<{ id: string; label: string; files: File[]; reason: string }> = [];
     try {
-      const created = await gradingApi.post<{ submission: SubmissionSummary }>(
-        `/api/grading/sessions/${session.id}/submissions`,
-        {},
-      );
-      const collected: string[] = [];
-
-      for (const file of fileList) {
-        const prepared =
-          session.sheetTemplate && session.mode !== 'essay-only'
-            ? await warpSheetFileIfDetected(file, session.sheetTemplate)
-            : file;
-        const form = new FormData();
-        form.append('file', await shrinkForUpload(prepared));
-        const result = await gradingApi.postForm<{ warnings: string[] }>(
-          `/api/grading/submissions/${created.submission.id}/pages`,
-          form,
-        );
-        collected.push(...(result.warnings ?? []));
+      setUploadProgress({ done: 0, total: rawList.length, label: 'Đang chuẩn bị tệp…' });
+      const { images, notes } = await expandInputFiles(rawList);
+      collected.push(...notes);
+      if (images.length === 0) {
+        setError('Vui lòng chọn tệp ảnh (JPG, PNG, WebP) hoặc PDF.');
+        return;
       }
-
-      let omrNote = '';
-      if (session.sheetTemplate && session.mode !== 'essay-only' && fileList.length > 0) {
-        const result = await readBestSheetFromFiles(fileList, session.sheetTemplate);
-        if (result) {
-          if (result.quality.anchorsFound && result.answers.length > 0) {
-            await gradingApi.post(`/api/grading/submissions/${created.submission.id}/omr`, {
-              answers: result.answers,
-              qr: result.qr,
-              sbd: result.sbd?.code ?? null,
-              warnings: result.quality.warnings,
-            });
-          }
-          omrNote = describeOmr(result);
-        } else {
-          omrNote = 'Không đọc được phiếu trên thiết bị.';
+      const mode = modeOverride ?? uploadMode;
+      const groups = mode === 'split' ? images.map((f) => [f]) : [images];
+      setUploadProgress({ done: 0, total: groups.length, label: `0/${groups.length} bài` });
+      for (let i = 0; i < groups.length; i += 1) {
+        const group = groups[i];
+        const label = group.length === 1 ? group[0].name : `${group.length} trang (${group[0].name})`;
+        setUploadProgress({ done: i, total: groups.length, label: `Đang tải ${i + 1}/${groups.length}: ${label}` });
+        try {
+          await uploadSingleGroup(group, collected);
+        } catch (err) {
+          failed.push({
+            id: `${Date.now()}-${i}-${Math.random().toString(36).slice(2, 7)}`,
+            label,
+            files: group,
+            reason: err instanceof GradingApiError ? err.message : 'Không tải được bài này.',
+          });
         }
       }
-      if (omrNote) collected.push(omrNote);
-
-      await gradingApi.post(`/api/grading/submissions/${created.submission.id}/complete`);
-      setWarnings(collected);
+      setUploadProgress({ done: groups.length, total: groups.length, label: 'Hoàn tất' });
+      if (collected.length > 0) setWarnings(collected.slice(0, 12));
+      if (failed.length > 0) {
+        setFailedUploads((prev) => [...prev, ...failed]);
+        setError(`Có ${failed.length}/${groups.length} mục tải lên bị lỗi. Bạn có thể bấm “Thử lại” bên dưới.`);
+      }
       onRefresh();
     } catch (err) {
-      setError(err instanceof GradingApiError ? err.message : 'Không tải được ảnh lên.');
+      setError(err instanceof Error ? err.message : 'Không tải được tệp lên.');
     } finally {
       setBusy('');
+      setUploadProgress(null);
       if (batchInput.current) batchInput.current.value = '';
     }
   }
@@ -219,26 +302,39 @@ export function ReceiveTab({
     }
   }
 
-  async function regrade(submissionId: string) {
+  async function regrade(submission: SubmissionSummary) {
+    if (locked) return;
+    const submissionId = submission.id;
     setBusy(submissionId);
     setError('');
     try {
-      try {
-        await gradingApi.post(`/api/grading/submissions/${submissionId}/complete`);
-      } catch (err) {
-        if (!(err instanceof GradingApiError) || err.status !== 409) throw err;
-      }
-      if (session.mode !== 'essay-only') {
+      if (session.mode !== 'essay-only' && session.sheetMode === 'template' && session.sheetTemplate && submission.pages.length > 0) {
+        const urls = submission.pages.map((p) => pageUrl(p.id));
+        const result = await readBestSheetFromSources(urls, session.sheetTemplate);
+        if (result && result.quality.anchorsFound && result.answers.length > 0) {
+          await gradingApi.post(`/api/grading/submissions/${submissionId}/omr`, {
+            answers: result.answers,
+            qr: result.qr,
+            sbd: result.sbd?.code ?? null,
+            warnings: result.quality.warnings,
+          });
+          setWarnings([describeOmr(result)].filter(Boolean));
+        } else {
+          setWarnings([result ? describeOmr(result) : 'Không đọc lại được phiếu OMR trên thiết bị — hãy kiểm tra 4 góc neo.']);
+        }
         try {
-          await gradingApi.patch(`/api/grading/submissions/${submissionId}`, { regrade: 'mc' });
+          await gradingApi.post(`/api/grading/submissions/${submissionId}/complete`);
         } catch (err) {
-          if (
-            !(err instanceof GradingApiError) ||
-            err.code !== 'published_omr_required' ||
-            session.mode !== 'mixed'
-          ) {
-            throw err;
-          }
+          if (!(err instanceof GradingApiError) || err.status !== 409) throw err;
+        }
+      } else {
+        try {
+          await gradingApi.post(`/api/grading/submissions/${submissionId}/complete`);
+        } catch (err) {
+          if (!(err instanceof GradingApiError) || err.status !== 409) throw err;
+        }
+        if (session.mode !== 'essay-only') {
+          await gradingApi.patch(`/api/grading/submissions/${submissionId}`, { regrade: 'mc' });
         }
       }
       if (session.mode !== 'mc-only') {
@@ -286,28 +382,53 @@ export function ReceiveTab({
         onDrop={(e) => {
           e.preventDefault();
           setDragging(false);
-          if (e.dataTransfer.files?.length) void uploadBatch(e.dataTransfer.files);
+          if (!locked && e.dataTransfer.files?.length) void uploadBatch(e.dataTransfer.files);
         }}
         className={cn(
           'flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3.5 transition-colors',
-          dragging ? 'border-accent bg-accent-soft' : 'border-line bg-surface',
+          dragging && !locked ? 'border-accent bg-accent-soft' : 'border-line bg-surface',
         )}
       >
         <div className="flex flex-wrap items-center gap-2.5">
           <input
             ref={batchInput}
             type="file"
-            accept="image/*"
+            accept="image/*,application/pdf,.pdf"
             multiple
+            disabled={locked}
             className="hidden"
             onChange={(event) => event.target.files && void uploadBatch(event.target.files)}
           />
-          <Button variant="blue" onClick={() => batchInput.current?.click()} disabled={busy === 'new'}>
+          <Button variant="blue" onClick={() => batchInput.current?.click()} disabled={locked || busy === 'new'}>
             {busy === 'new' ? <Loader2 className="size-4 animate-spin" /> : <Upload className="size-4" />}
-            Tải ảnh bài mới
+            Tải ảnh / PDF
           </Button>
-          <span className="text-[12.5px] text-ink-3">
-            Kéo thả hoặc chọn nhiều ảnh của cùng 1 học sinh để ghép thành một bài nhiều trang.
+          <div className="inline-flex rounded-md border border-line bg-surface-2 p-0.5 text-[11.5px]">
+            <button
+              type="button"
+              disabled={locked || busy === 'new'}
+              onClick={() => setUploadMode('split')}
+              className={cn(
+                'rounded-sm px-2 py-1 font-medium transition-colors',
+                uploadMode === 'split' ? 'bg-surface text-ink shadow-[var(--shadow-xs)]' : 'text-ink-3 hover:text-ink',
+              )}
+            >
+              Mỗi ảnh/trang = 1 bài
+            </button>
+            <button
+              type="button"
+              disabled={locked || busy === 'new'}
+              onClick={() => setUploadMode('single')}
+              className={cn(
+                'rounded-sm px-2 py-1 font-medium transition-colors',
+                uploadMode === 'single' ? 'bg-surface text-ink shadow-[var(--shadow-xs)]' : 'text-ink-3 hover:text-ink',
+              )}
+            >
+              Gộp thành 1 bài
+            </button>
+          </div>
+          <span className="text-[12px] text-ink-3">
+            Hỗ trợ kéo thả ảnh hoặc tệp PDF máy scan nhiều trang.
           </span>
         </div>
 
@@ -336,9 +457,59 @@ export function ReceiveTab({
         ) : null}
       </div>
 
+      {uploadProgress ? (
+        <div className="mt-3 rounded-md border border-line bg-surface px-3.5 py-2.5">
+          <div className="flex items-center justify-between text-[12px] text-ink-2">
+            <span className="truncate">{uploadProgress.label}</span>
+            <span className="ml-2 font-mono tabular-nums text-ink-4">
+              {uploadProgress.done}/{uploadProgress.total}
+            </span>
+          </div>
+          <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-surface-3">
+            <div
+              className="h-full rounded-full bg-accent transition-[width]"
+              style={{ width: `${uploadProgress.total > 0 ? Math.round((uploadProgress.done / uploadProgress.total) * 100) : 0}%` }}
+            />
+          </div>
+        </div>
+      ) : null}
+
       {error ? (
         <div className="mt-4 rounded-md border border-warn-line bg-warn-soft px-3 py-2 text-[13px] text-warn">
           {error}
+        </div>
+      ) : null}
+
+      {failedUploads.length > 0 ? (
+        <div className="mt-3 space-y-1.5 rounded-md border border-danger/35 bg-danger-soft px-3 py-2 text-[12px] text-danger">
+          <div className="flex items-center justify-between">
+            <span className="font-semibold">Mục tải lên lỗi ({failedUploads.length})</span>
+            <button
+              type="button"
+              onClick={() => setFailedUploads([])}
+              className="text-[11px] underline"
+            >
+              Ẩn
+            </button>
+          </div>
+          {failedUploads.map((item) => (
+            <div key={item.id} className="flex items-center justify-between gap-2">
+              <span className="truncate">
+                {item.label}: {item.reason}
+              </span>
+              <button
+                type="button"
+                disabled={busy === 'new'}
+                onClick={() => {
+                  setFailedUploads((prev) => prev.filter((x) => x.id !== item.id));
+                  void uploadBatch(item.files, 'single');
+                }}
+                className="shrink-0 rounded-sm border border-danger/40 bg-surface px-2 py-0.5 text-[11px] font-medium text-danger hover:bg-danger hover:text-white"
+              >
+                Thử lại
+              </button>
+            </div>
+          ))}
         </div>
       ) : null}
 
@@ -426,7 +597,7 @@ export function ReceiveTab({
                   <select
                     aria-label={`Gán học sinh cho ${submission.label || 'bài'}`}
                     value={submission.studentId ?? ''}
-                    disabled={busy === submission.id}
+                    disabled={locked || busy === submission.id}
                     onChange={(e) => {
                       const studentId = e.target.value;
                       if (studentId) void assignStudent(submission.id, { studentId });
@@ -460,11 +631,12 @@ export function ReceiveTab({
                       <ArrowRight className="size-3" />
                     </button>
                   ) : null}
-                  <label className="cursor-pointer">
+                  <label className={locked ? 'pointer-events-none opacity-50' : 'cursor-pointer'}>
                     <input
                       type="file"
                       accept="image/*"
                       multiple
+                      disabled={locked}
                       className="hidden"
                       onChange={(event) => event.target.files && void addPages(submission, event.target.files)}
                     />
@@ -476,8 +648,8 @@ export function ReceiveTab({
                   <Button
                     variant="ghost"
                     size="sm"
-                    onClick={() => void regrade(submission.id)}
-                    disabled={busy === submission.id}
+                    onClick={() => void regrade(submission)}
+                    disabled={locked || busy === submission.id}
                   >
                     {busy === submission.id ? (
                       <Loader2 className="size-3.5 animate-spin" />
@@ -486,15 +658,39 @@ export function ReceiveTab({
                     )}
                     Chấm lại
                   </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => void remove(submission.id)}
-                    aria-label="Xoá bài"
-                    className="ml-1"
-                  >
-                    <Trash2 className="size-3.5 text-danger" />
-                  </Button>
+                  {confirmDeleteId === submission.id ? (
+                    <span className="ml-1 inline-flex items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={busy === submission.id}
+                        onClick={() => {
+                          setConfirmDeleteId(null);
+                          void remove(submission.id);
+                        }}
+                        className="inline-flex h-7 items-center rounded-sm bg-danger px-2 text-[11.5px] font-medium text-white hover:opacity-90"
+                      >
+                        Xoá
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="inline-flex h-7 items-center rounded-sm border border-line bg-surface px-2 text-[11.5px] text-ink-2 hover:bg-surface-2"
+                      >
+                        Huỷ
+                      </button>
+                    </span>
+                  ) : (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={locked || busy === submission.id}
+                      onClick={() => setConfirmDeleteId(submission.id)}
+                      aria-label="Xoá bài"
+                      className="ml-1"
+                    >
+                      <Trash2 className="size-3.5 text-danger" />
+                    </Button>
+                  )}
                 </div>
               </div>
 

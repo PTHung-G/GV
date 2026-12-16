@@ -8,6 +8,7 @@
  * `codes` always has at least one entry so callers can read `codes[0]`.
  */
 import { NextRequest, NextResponse } from 'next/server';
+import { enforceRateLimit } from '@/lib/server/rate-limit';
 import { splitEmbeddedAnswerKey } from '@/lib/exam-answer-split';
 import { auditAnswerKey, indexAnswers, readScorePlan, slotKey, sourceLines } from '@/lib/server/answer-key-audit';
 import { solveAndCompareKey } from '@/lib/server/answer-key-solvers';
@@ -116,6 +117,7 @@ export async function POST(req: NextRequest) {
   let user;
   try {
     user = await requireUser();
+    enforceRateLimit('exam-answer-key', user.id, 30, 60_000);
     await assertSufficientCredits(user.id, 'answer-key', '/api/exam-answer-key');
   } catch (error) {
     return jsonError(error);

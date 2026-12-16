@@ -193,7 +193,7 @@ async function reserveCredits(ctx: AiUsageContext) {
   const rule = FEATURE_PRICING[ctx.feature];
   const userId = ctx.userId;
   if (!userId || !isDatabaseConfigured() || rule.freeOnSuccess ||
-      !await hasActiveLiveProvider({ requiresImage: ctx.feature === 'image-gen', requiresVision: ctx.feature === 'exam-image' })) return null;
+      !await hasActiveLiveProvider({ requiresImage: ctx.feature === 'image-gen', requiresVision: ctx.feature === 'exam-image' || ctx.feature === 'grading' })) return null;
   const reservation = await withTransaction(async client => {
     const wallet = await lockCreditWallet(client, userId);
     if (wallet.status === 'suspended') throw new HttpError(403, 'Tài khoản đang bị tạm khóa.', 'account_suspended');
@@ -405,7 +405,7 @@ export async function assertSufficientCredits(
   }
   const hasLive = await hasActiveLiveProvider({
     requiresImage: feature === 'image-gen',
-    requiresVision: feature === 'exam-image',
+    requiresVision: feature === 'exam-image' || feature === 'grading',
   });
   if (!hasLive || rule.freeOnSuccess || rule.minCredits <= 0) return;
 

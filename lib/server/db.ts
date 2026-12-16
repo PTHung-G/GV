@@ -7,7 +7,7 @@
  */
 import { Pool, type PoolClient, type QueryResultRow } from 'pg';
 
-let pool: Pool | null = null;
+const globalForDb = globalThis as unknown as { __sdtPgPool?: Pool };
 
 export function databaseUrl(): string | null {
   const url = process.env.DATABASE_URL?.trim();
@@ -21,12 +21,12 @@ export function isDatabaseConfigured(): boolean {
 export function getPool(): Pool {
   const url = databaseUrl();
   if (!url) throw new Error('DATABASE_URL chưa được cấu hình.');
-  if (!pool) {
+  if (!globalForDb.__sdtPgPool) {
     const forceSsl =
       process.env.DB_SSL?.trim().toLowerCase() === 'true' ||
       /[?&]sslmode=(require|verify-ca|verify-full)/i.test(url) ||
       /\.(supabase\.co|neon\.tech)\b/i.test(url);
-    pool = new Pool({
+    const created = new Pool({
       connectionString: url,
       ...(forceSsl
         ? { ssl: { rejectUnauthorized: process.env.DB_SSL_REJECT_UNAUTHORIZED?.trim().toLowerCase() !== 'false' } }
@@ -35,11 +35,12 @@ export function getPool(): Pool {
       idleTimeoutMillis: 30_000,
       connectionTimeoutMillis: 15_000,
     });
-    pool.on('error', (error) => {
+    created.on('error', (error) => {
       console.error('[db] kết nối rảnh gặp lỗi:', error.message);
     });
+    globalForDb.__sdtPgPool = created;
   }
-  return pool;
+  return globalForDb.__sdtPgPool;
 }
 
 export async function query<T extends QueryResultRow = QueryResultRow>(
@@ -79,8 +80,8 @@ export async function withTransaction<T>(fn: (client: PoolClient) => Promise<T>)
 
 /** Used by scripts and tests; the web process keeps its pool for its lifetime. */
 export async function closePool(): Promise<void> {
-  if (!pool) return;
-  const current = pool;
-  pool = null;
+  const current = globalForDb.__sdtPgPool;
+  if (!current) return;
+  globalForDb.__sdtPgPool = undefined;
   await current.end();
 }

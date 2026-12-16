@@ -76,9 +76,32 @@ export async function POST(req: NextRequest) {
     // Ad-hoc test before saving
     const baseUrl = String(body.baseUrl ?? '').trim();
     const modelId = String(body.modelId ?? '').trim();
-    const apiKey = body.useEnvKey
-      ? decryptApiKey(ENV_KEY_SENTINEL)
-      : String(body.apiKey ?? '').trim() || (row ? decryptApiKey(row.api_key_enc) : '');
+    let parsedHost = '';
+    try {
+      const u = new URL(baseUrl);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error('bad');
+      parsedHost = u.hostname.toLowerCase();
+    } catch {
+      throw new HttpError(400, 'Base URL không hợp lệ.', 'invalid_base_url');
+    }
+    if (
+      parsedHost === 'localhost' ||
+      parsedHost.endsWith('.local') ||
+      parsedHost.endsWith('.internal') ||
+      /^(?:127\.|10\.|192\.168\.|169\.254\.|0\.|172\.(?:1[6-9]|2\d|3[01])\.|::1|fc|fd)/i.test(parsedHost)
+    ) {
+      throw new HttpError(400, 'Base URL không được trỏ tới địa chỉ nội bộ.', 'forbidden_base_url');
+    }
+    const explicitKey = String(body.apiKey ?? '').trim();
+    const rowHost = row ? (() => { try { return new URL(row.base_url).hostname.toLowerCase(); } catch { return ''; } })() : '';
+    const canReuseStoredKey = Boolean(row && rowHost && rowHost === parsedHost);
+    const apiKey = explicitKey
+      ? explicitKey
+      : body.useEnvKey
+        ? decryptApiKey(ENV_KEY_SENTINEL)
+        : canReuseStoredKey && row
+          ? decryptApiKey(row.api_key_enc)
+          : '';
 
     if (!baseUrl || !modelId || !apiKey) {
       throw new HttpError(400, 'Cần nhập đủ Base URL, Model ID và API Key để kiểm tra.', 'missing_fields');

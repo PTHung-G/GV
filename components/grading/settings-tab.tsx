@@ -10,8 +10,9 @@ import Link from 'next/link';
 import { subjectLabel } from '@/lib/site';
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { Loader2, Printer, Trash2 } from 'lucide-react';
+import { Download, Loader2, Trash2 } from 'lucide-react';
 import { gradingApi, GradingApiError } from '@/lib/grading-client';
+import { downloadPdf } from '@/lib/pdf-download';
 import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
 import { basePath } from '@/lib/api-url';
@@ -21,8 +22,28 @@ import { formatTfStatements } from '@/lib/grading/rubric';
 export function SettingsTab({ session }: { session: SessionDetail }) {
   const router = useRouter();
   const [deleting, setDeleting] = useState(false);
+  const [downloadingSheet, setDownloadingSheet] = useState<null | 'single' | 'class'>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [error, setError] = useState('');
+
+  async function handleDownloadSheet(perStudent: boolean) {
+    setDownloadingSheet(perStudent ? 'class' : 'single');
+    setError('');
+    try {
+      const url = basePath(`/api/grading/sessions/${session.id}/sheet${perStudent ? '?perStudent=1' : ''}`);
+      const res = await fetch(url, { cache: 'no-store' });
+      if (!res.ok) throw new Error('Không tải được mẫu phiếu OMR.');
+      const html = await res.text();
+      await downloadPdf({
+        title: `${session.title} — ${perStudent ? 'Phieu-OMR-theo-lop' : 'Phieu-OMR-mau'}`,
+        html,
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Không xuất được tệp PDF phiếu OMR.');
+    } finally {
+      setDownloadingSheet(null);
+    }
+  }
 
   async function remove() {
     setDeleting(true);
@@ -64,40 +85,34 @@ export function SettingsTab({ session }: { session: SessionDetail }) {
 
         <p className="mt-2 text-xs text-ink-3">Bản đề lưu lúc {new Date(session.snapshotCreatedAt ?? session.createdAt).toLocaleString('vi-VN')}</p>
         {session.sourceExamId ? <Link className="mt-2 inline-block text-sm underline" href={`/doc/${encodeURIComponent(session.sourceExamId)}`}>Mở đề nguồn hiện tại (có thể đã thay đổi)</Link> : null}
-        {session.examHtml ? <details className="mt-3"><summary className="cursor-pointer text-sm">Xem đề đã dùng cho đợt chấm</summary><iframe title="Đề đã đóng băng" sandbox="allow-same-origin" className="mt-2 h-96 w-full border border-line" srcDoc={`<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:;"><style>body{font-family:serif;padding:16px}img{max-width:100%}</style></head><body>${session.examHtml}</body></html>`} /></details> : null}
-        {session.answerKeyHtml ? <details className="mt-3"><summary className="cursor-pointer text-sm">Xem bản đáp án đã lưu kèm</summary><iframe title="Đáp án đã đóng băng" sandbox="allow-same-origin" className="mt-2 h-80 w-full border border-line" srcDoc={`<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:;"></head><body>${session.answerKeyHtml}</body></html>`} /><p className="mt-1 text-xs text-ink-3">Điểm được tính theo barem có cấu trúc ở bên cạnh; bản HTML lưu kèm có thể khác nếu barem đã được sửa riêng khi tạo đợt.</p></details> : null}
+        {session.examHtml ? <details className="mt-3"><summary className="cursor-pointer text-sm">Xem đề đã dùng cho đợt chấm</summary><iframe title="Đề đã đóng băng" sandbox="" className="mt-2 h-96 w-full border border-line" srcDoc={`<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:;"><style>body{font-family:serif;padding:16px;background:#fff;color:#111}img{max-width:100%}</style></head><body>${session.examHtml}</body></html>`} /></details> : null}
+        {session.answerKeyHtml ? <details className="mt-3"><summary className="cursor-pointer text-sm">Xem bản đáp án đã lưu kèm</summary><iframe title="Đáp án đã đóng băng" sandbox="" className="mt-2 h-80 w-full border border-line" srcDoc={`<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:;"><style>body{font-family:serif;padding:16px;background:#fff;color:#111}</style></head><body>${session.answerKeyHtml}</body></html>`} /><p className="mt-1 text-xs text-ink-3">Điểm được tính theo barem có cấu trúc ở bên cạnh; bản HTML lưu kèm có thể khác nếu barem đã được sửa riêng khi tạo đợt.</p></details> : null}
         {session.sheetMode === 'template' ? (
           <div className="mt-3 border-t border-surface-3 pt-3">
             <p className="text-[12.5px] text-ink-2">
               {session.studentCount > 0
-                ? 'Chọn in 1 mẫu phiếu chung (học sinh tự tô SBD) hoặc in riêng từng phiếu có mã QR gắn sẵn tên học sinh.'
+                ? 'Chọn tải PDF 1 mẫu phiếu chung (học sinh tự tô SBD) hoặc tải riêng từng phiếu có mã QR gắn sẵn tên học sinh.'
                 : 'Phiếu trả lời OMR đã sinh sẵn theo đúng thang điểm đợt chấm (học sinh điền tên và tô SBD).'}
             </p>
             <div className="mt-2 flex flex-wrap gap-2">
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() =>
-                  window.open(basePath(`/api/grading/sessions/${session.id}/sheet`), '_blank', 'noopener')
-                }
+                disabled={downloadingSheet !== null}
+                onClick={() => void handleDownloadSheet(false)}
               >
-                <Printer className="size-3.5" />
-                In 1 phiếu chung (HS tự tô SBD)
+                {downloadingSheet === 'single' ? <Loader2 className="size-3.5 animate-spin" /> : <Download className="size-3.5" />}
+                Tải PDF 1 phiếu chung (HS tự tô SBD)
               </Button>
               {session.studentCount > 0 ? (
                 <Button
                   variant="blue"
                   size="sm"
-                  onClick={() =>
-                    window.open(
-                      basePath(`/api/grading/sessions/${session.id}/sheet?perStudent=1`),
-                      '_blank',
-                      'noopener',
-                    )
-                  }
+                  disabled={downloadingSheet !== null}
+                  onClick={() => void handleDownloadSheet(true)}
                 >
-                  <Printer className="size-3.5" />
-                  In riêng theo lớp ({session.studentCount} phiếu có QR)
+                  {downloadingSheet === 'class' ? <Loader2 className="size-3.5 animate-spin" /> : <Download className="size-3.5" />}
+                  Tải PDF theo lớp ({session.studentCount} phiếu có QR)
                 </Button>
               ) : null}
             </div>

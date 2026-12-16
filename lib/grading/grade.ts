@@ -185,8 +185,14 @@ export async function runMcGrading(submissionId: string, fence: GradeFence): Pro
         [submissionId, reading.questionNo, picked, reading.confidence, flags],
       );
     }
-    await client.query('update submissions set mc_status = $2, updated_at = now() where id = $1',
-      [submissionId, needsReview ? 'needs-review' : 'confirmed']);
+    await client.query(
+      `update submissions
+          set mc_status = $2,
+              flags = coalesce((select array_agg(x) from unnest(coalesce(flags, '{}')) x where x not like 'grading-failed:%'), '{}'),
+              updated_at = now()
+        where id = $1`,
+      [submissionId, needsReview ? 'needs-review' : 'confirmed'],
+    );
     await refreshTotals(submissionId, client);
   });
   const status: SectionStatus = needsReview ? 'needs-review' : 'confirmed';
@@ -344,14 +350,23 @@ export async function refreshTotals(submissionId: string, client?: PoolClient): 
     essayStatus: row.essay_status,
   });
 
-  const needsReview = row.mc_status === 'needs-review' || row.essay_status === 'needs-review' || row.mc_status === 'failed' || row.essay_status === 'failed';
-  const stillProcessing = row.mc_status === 'processing' || row.essay_status === 'processing' || row.mc_status === 'pending' || row.essay_status === 'pending';
+  const isProcessing = row.mc_status === 'processing' || row.essay_status === 'processing';
+  const hasFailed = row.mc_status === 'failed' || row.essay_status === 'failed';
+  const needsReview = row.mc_status === 'needs-review' || row.essay_status === 'needs-review' || hasFailed;
+  const hasPending = row.mc_status === 'pending' || row.essay_status === 'pending';
 
   // A confirmed paper stays confirmed; grading never silently un-confirms it.
-  // When both applicable sections finished without review flags, surface `graded`
-  // until the teacher confirms the paper.
+  // Keep papers actively grading as `processing` so they are never misfiled as abandoned drafts.
   const hasAnyScore = result.total !== null;
-  const status = stillProcessing ? (hasAnyScore ? 'processing' : 'draft') : needsReview ? 'needs-review' : hasAnyScore ? 'graded' : 'draft';
+  const status = isProcessing
+    ? 'processing'
+    : needsReview
+      ? 'needs-review'
+      : hasPending
+        ? 'draft'
+        : hasAnyScore
+          ? 'graded'
+          : 'draft';
 
   await many(
     `update submissions

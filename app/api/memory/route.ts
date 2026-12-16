@@ -9,7 +9,7 @@ export const dynamic = 'force-dynamic';
 export async function GET() {
   try {
     const user = await requireUser();
-    return NextResponse.json({ memory: await readMemory(user.id) });
+    return NextResponse.json({ memory: await readMemory(user.id) }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) { return jsonError(error); }
 }
 export async function POST(req: NextRequest) {

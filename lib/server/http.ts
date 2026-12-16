@@ -56,6 +56,17 @@ export function jsonError(error: unknown): NextResponse {
     );
   }
 
+  const pgCode =
+    error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
+      ? (error as { code: string }).code
+      : '';
+  if (pgCode === '22P02' || pgCode === '22003') {
+    return NextResponse.json(
+      errorBody(400, 'Mã định danh hoặc giá trị gửi lên không hợp lệ.', 'invalid_input', requestId),
+      { status: 400 },
+    );
+  }
+
   const message = error instanceof Error ? error.message : 'Lỗi không xác định.';
   console.error('[api] lỗi không mong đợi:', message);
   return NextResponse.json(

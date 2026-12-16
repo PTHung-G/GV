@@ -4,6 +4,9 @@ import { requireAdmin, requireUser } from '@/lib/server/auth';
 import { queryOne } from '@/lib/server/db';
 import { getOwnerDocument } from '@/lib/server/documents-store';
 import { HttpError, jsonError, readJson, requireDatabase } from '@/lib/server/http';
+import { enforceRateLimit } from '@/lib/server/rate-limit';
+import { AVATAR_SWATCHES } from '@/lib/avatar-colors';
+import { SUBJECTS } from '@/lib/site';
 import { sanitizeExamHtml } from '@/lib/html-sanitize';
 import { splitEmbeddedAnswerKey } from '@/lib/exam-answer-split';
 import {
@@ -45,6 +48,7 @@ export async function POST(req: NextRequest) {
   try {
     requireDatabase();
     const user = await requireUser();
+    enforceRateLimit('community-exams-publish', user.id, 15, 60_000);
     const body = await readJson<{
       docId?: string;
       title?: string;
@@ -74,7 +78,8 @@ export async function POST(req: NextRequest) {
     }
 
     const title = String(body.title ?? doc.title ?? '').trim().slice(0, 180) || 'Đề thi chia sẻ';
-    const subject = String(body.subject ?? doc.subject ?? 'khac').trim().slice(0, 60) || 'khac';
+    const rawSubject = String(body.subject ?? doc.subject ?? 'khac').trim().slice(0, 60) || 'khac';
+    const subject = SUBJECTS.some((s) => s.id === rawSubject) ? rawSubject : 'khac';
     const gradeRaw = body.grade ?? doc.grade ?? 0;
     const grade = Number.isInteger(Number(gradeRaw)) && Number(gradeRaw) >= 0 && Number(gradeRaw) <= 12
       ? Number(gradeRaw)
@@ -139,7 +144,7 @@ export async function POST(req: NextRequest) {
         user.id,
         docId,
         user.name || 'Giáo viên',
-        user.avatarColor || '#2383e2',
+        user.avatarColor || AVATAR_SWATCHES[0].hex,
         title,
         subject,
         grade,

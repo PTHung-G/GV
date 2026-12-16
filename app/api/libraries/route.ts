@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireUser } from '@/lib/server/auth';
-import { jsonError, requireDatabase } from '@/lib/server/http';
+import { jsonError, readJson, requireDatabase } from '@/lib/server/http';
 import {
   createUserLibraryFile,
   extractTextFromUploadedFile,
@@ -64,6 +64,9 @@ export async function POST(req: NextRequest) {
       if (!(file instanceof File)) {
         return NextResponse.json({ error: 'Thiếu tệp tải lên.' }, { status: 400 });
       }
+      if (file.size > 20 * 1024 * 1024) {
+        return NextResponse.json({ error: 'Tệp quá lớn (tối đa 20MB).' }, { status: 413 });
+      }
       const buf = Buffer.from(await file.arrayBuffer());
       const { text, needsOcrFallback } = await extractTextFromUploadedFile(buf, file.name, file.type);
       if (!text.trim()) {
@@ -92,13 +95,13 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ file: created }, { status: 201 });
     }
 
-    const body = (await req.json()) as {
+    const body = await readJson<{
       title?: string;
       content?: string;
       folder?: string;
       subject?: string;
       fileName?: string;
-    };
+    }>(req);
     const content = (body.content ?? '').trim();
     if (!content) {
       return NextResponse.json({ error: 'Nội dung tài liệu không được rỗng.' }, { status: 400 });

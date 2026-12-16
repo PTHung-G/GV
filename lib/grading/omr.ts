@@ -298,9 +298,19 @@ export function checkAnchors(
   const scale = (top + bottom + left + right) / (templateTop * 2 + templateLeft * 2) || 1;
   const inkRadius = Math.max(2, ANCHOR_FRACTION * ((top + bottom) / 2) * 0.45);
   const skip = new Set(options.skipInk ?? []);
-  const faded = anchors
-    .map((anchor, index) => ({ index, ink: meanInDisc(gray, anchor.x, anchor.y, inkRadius) }))
-    .filter((spot) => spot.ink > INK_LIMIT)
+  const spots = anchors.map((anchor, index) => ({
+    index,
+    ink: meanInDisc(gray, anchor.x, anchor.y, inkRadius),
+    paper: meanInRing(gray, anchor.x, anchor.y, inkRadius * 1.5, inkRadius * 2.5),
+  }));
+  const minInk = Math.min(...spots.map((s) => s.ink));
+  const faded = spots
+    .filter(
+      (spot) =>
+        spot.ink > 175 ||
+        (spot.ink > INK_LIMIT &&
+          (spot.paper >= 230 || spot.paper - spot.ink < 65 || spot.ink - minInk > 55)),
+    )
     .filter((spot) => !skip.has(spot.index))
     .map((spot) => CORNER_NAMES[spot.index]);
 
@@ -617,9 +627,15 @@ export function readBubbles(
     byQuestion.set(readout.q, list);
   }
 
+  const allQuestions = new Set<number>(template.bubbles.map((b) => b.q));
   const answers: QuestionReadout[] = [];
-  for (const [q, list] of [...byQuestion.entries()].sort((a, b) => a[0] - b[0])) {
-    const filled = list.filter((readout) => readout.fill > FILL_THRESHOLD);
+  for (const q of [...allQuestions].sort((a, b) => a - b)) {
+    const list = byQuestion.get(q) ?? [];
+    if (list.length === 0) {
+      answers.push({ q, picked: null, confidence: 0, flags: ['blank', 'out-of-bounds'] });
+      continue;
+    }
+    const filled = list.filter((readout) => readout.fill > FILL_THRESHOLD).sort((a, b) => b.fill - a.fill);
 
     if (filled.length === 0) {
       answers.push({ q, picked: null, confidence: 0, flags: ['blank'] });
@@ -627,9 +643,24 @@ export function readBubbles(
     }
 
     if (filled.length > 1) {
+      // Tolerate a faint eraser smudge when a single primary mark is overwhelmingly darker.
+      if (filled[0].fill - filled[1].fill > 45 && filled[1].fill < 55) {
+        const winner = filled[0];
+        const confidence = Math.min(1, Math.max(0, winner.confidence * 0.85));
+        answers.push({
+          q,
+          picked: winner.label,
+          confidence,
+          flags: confidence < CONFIDENT ? ['low-confidence'] : [],
+        });
+        continue;
+      }
       answers.push({
         q,
-        picked: filled.map((readout) => readout.label).join(''),
+        picked: filled
+          .map((readout) => readout.label)
+          .sort()
+          .join(''),
         confidence: 0.2,
         flags: ['double-mark'],
       });
@@ -780,7 +811,7 @@ export function readBubbles(
             anyFilled = true;
             minConf = Math.min(minConf, filled[0].confidence * 0.8);
           } else {
-            colStr += '?';
+            colStr += '!';
             anyFilled = true;
             anyDouble = true;
             minConf = Math.min(minConf, 0.2);
@@ -1154,6 +1185,11 @@ function readSbdGrid(
       continue;
     }
     const runnerUp = list[1]?.fill ?? 0;
+    if (runnerUp > FILL_THRESHOLD && best.fill - runnerUp < 15) {
+      digits += '?';
+      confidence = 0;
+      continue;
+    }
     digits += String(best.digit);
     confidence = Math.min(confidence, Math.min(1, Math.max(0, (best.fill - runnerUp) / 40)));
   }
@@ -1250,13 +1286,35 @@ export function placeSheet(image: RgbaImage, gray: Gray, template: SheetTemplate
     : { ok: false, reasons: ['Không tìm thấy 4 điểm neo của phiếu.'] };
 
   if (found && direct.ok) {
+    // Check QR region to catch sheets photographed upside-down (180°).
+    let chosen = found;
+    let qrText: string | null = null;
+    const warnings: string[] = [];
+    if (template.qr) {
+      const h = computeHomography(template.anchors, found);
+      const uprightCrop = h ? cropQrRegion(image, h, template.qr) : null;
+      const uprightQr = uprightCrop ? decodeQrPixels(uprightCrop) : null;
+      if (uprightQr) {
+        qrText = uprightQr;
+      } else {
+        const rotated: [Point, Point, Point, Point] = [found[2], found[3], found[0], found[1]];
+        const hRot = computeHomography(template.anchors, rotated);
+        const rotCrop = hRot ? cropQrRegion(image, hRot, template.qr) : null;
+        const rotQr = rotCrop ? decodeQrPixels(rotCrop) : null;
+        if (rotQr) {
+          chosen = rotated;
+          qrText = rotQr;
+          warnings.push('Đã tự động xoay lại phiếu bị chụp ngược 180°.');
+        }
+      }
+    }
     return {
-      anchors: found,
+      anchors: chosen,
       source: 'corners',
       substituted: [],
       qrCorners: null,
-      qrText: null,
-      warnings: [],
+      qrText,
+      warnings,
       reasons: [],
     };
   }

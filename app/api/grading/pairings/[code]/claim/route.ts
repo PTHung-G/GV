@@ -8,15 +8,25 @@ import { NextResponse } from 'next/server';
 import { createSession, setSessionCookie } from '@/lib/server/auth';
 import { withTransaction } from '@/lib/server/db';
 import { HttpError, jsonError, requireDatabase } from '@/lib/server/http';
+import { enforceRateLimit } from '@/lib/server/rate-limit';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-export async function POST(_req: Request, { params }: { params: Promise<{ code: string }> }) {
+export async function POST(req: Request, { params }: { params: Promise<{ code: string }> }) {
   try {
     requireDatabase();
+    const ip =
+      req.headers.get('cf-connecting-ip')?.trim() ||
+      req.headers.get('x-real-ip')?.trim() ||
+      req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
+      'unknown';
+    enforceRateLimit('grading-pair-claim', `ip:${ip}`, 20, 60_000);
     const { code } = await params;
     const normalized = code.trim().toUpperCase();
+    if (!normalized || normalized.length > 32) {
+      throw new HttpError(410, 'Mã ghép không hợp lệ hoặc đã hết hạn.', 'pairing_invalid');
+    }
 
     const claimed = await withTransaction(async (client) => {
       // Locking the row makes a double claim impossible even on a flaky network.
@@ -36,11 +46,8 @@ export async function POST(_req: Request, { params }: { params: Promise<{ code: 
       );
 
       const pairing = found.rows[0];
-      if (!pairing) throw new HttpError(404, 'Mã ghép không đúng.', 'pairing_not_found');
-      if (pairing.revoked_at) throw new HttpError(410, 'Mã ghép đã bị thu hồi.', 'pairing_revoked');
-      if (pairing.consumed_at) throw new HttpError(409, 'Mã ghép đã được dùng.', 'pairing_used');
-      if (pairing.expires_at.getTime() < Date.now()) {
-        throw new HttpError(410, 'Mã ghép đã hết hạn.', 'pairing_expired');
+      if (!pairing || pairing.revoked_at || pairing.consumed_at || pairing.expires_at.getTime() < Date.now()) {
+        throw new HttpError(410, 'Mã ghép không hợp lệ, đã dùng hoặc đã hết hạn.', 'pairing_invalid');
       }
 
       await client.query(`update capture_pairings set consumed_at = now() where id = $1`, [

@@ -56,11 +56,11 @@ export function CaptureScreen() {
       }>("/api/grading/capture");
       setSession(data.session);
       setStudents(data.students);
-      // A standard sheet is read on the device, so it can be scanned in a stream.
-      // Essays and plain paper still need one photo at a time.
+      // Only auto-stream pure MC template sheets: mixed exams usually have essay
+      // pages that must be attached before calling /complete.
       setLive(
         Boolean(data.session.sheetTemplate) &&
-          data.session.mode !== "essay-only",
+          data.session.mode === "mc-only",
       );
     } catch (err) {
       setError(
@@ -190,7 +190,7 @@ export function CaptureScreen() {
         </p>
         <Link
           href="/grading/pair"
-          className="mt-3 inline-flex h-8 items-center rounded-md border border-line-strong bg-white px-3 text-[13px] font-medium text-ink hover:bg-surface-2"
+          className="mt-3 inline-flex h-8 items-center rounded-md border border-line-strong bg-surface px-3 text-[13px] font-medium text-ink hover:bg-surface-2"
         >
           Nhập mã ghép
         </Link>
@@ -208,7 +208,7 @@ export function CaptureScreen() {
 
   return (
     <div className="mx-auto max-w-md px-4 py-6">
-      <div className="rounded-md border border-line bg-white p-3">
+      <div className="rounded-md border border-line bg-surface p-3">
         <p className="text-[12px] text-ink-4">Đang quét cho</p>
         <h1 className="text-[15px] font-medium text-ink">
           {session.title}

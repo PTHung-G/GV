@@ -1,3 +1,4 @@
+import { enforceRateLimit } from '@/lib/server/rate-limit';
 import { NextRequest } from 'next/server';
 import { examContentHash } from '@/lib/exam-revision';
 import { hasEditableCanvasContent } from '@/lib/canvas-content';
@@ -18,7 +19,7 @@ export async function POST(req: NextRequest) {
   let body: ChatExamRequest;
   let user;
   try {
-    user = await requireUser();
+    user = await requireUser(); enforceRateLimit('chat-exam-canvas', user.id, 40, 60_000);
     body = await readJson<ChatExamRequest>(req);
     if (!body || typeof body.conversationId !== 'string' || typeof body.turnId !== 'string' ||
       typeof body.prompt !== 'string' || !body.prompt.trim() || body.prompt.length > 24_000 ||

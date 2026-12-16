@@ -177,7 +177,7 @@ export function ClassesManager() {
   const gradebookMatrix = useMemo(() => {
     if (!detail || !gradebook) return null;
     const sessions = gradebook.sessions;
-    const byStudent = new Map<string, Map<string, number>>();
+    const byStudent = new Map<string, Map<string, { score: number; status: string }>>();
     const byCode = new Map<string, string>();
     const byName = new Map<string, string>();
     for (const st of detail.students) {
@@ -192,24 +192,36 @@ export function ClassesManager() {
         (sc.studentCode ? byCode.get(sc.studentCode.trim().toLowerCase()) ?? null : null) ??
         (sc.studentName ? byName.get(sc.studentName.trim().toLowerCase()) ?? null : null);
       if (targetStudentId) {
-        byStudent.get(targetStudentId)!.set(sc.sessionId, sc.totalScore);
+        const existing = byStudent.get(targetStudentId)!.get(sc.sessionId);
+        // Prefer confirmed marks over provisional ones if a student has multiple rows.
+        if (!existing || (existing.status !== 'confirmed' && sc.status === 'confirmed')) {
+          byStudent.get(targetStudentId)!.set(sc.sessionId, { score: sc.totalScore, status: sc.status });
+        }
       }
     }
 
+    const hasMixedScales = sessions.some((s) => s.totalPoints > 0 && Math.abs(s.totalPoints - 10) > 0.001);
+    const hasDraft = gradebook.scores.some((sc) => sc.totalScore !== null && sc.status !== 'confirmed');
+
     const rows = detail.students.map((st) => {
-      const scoreMap = byStudent.get(st.id) ?? new Map<string, number>();
-      const values = sessions
-        .map((s) => scoreMap.get(s.id))
+      const scoreMap = byStudent.get(st.id) ?? new Map<string, { score: number; status: string }>();
+      const normalized = sessions
+        .map((s) => {
+          const entry = scoreMap.get(s.id);
+          if (!entry) return undefined;
+          const scale = s.totalPoints > 0 ? s.totalPoints : 10;
+          return (entry.score / scale) * 10;
+        })
         .filter((v): v is number => v !== undefined);
-      const avg = values.length
-        ? Math.round((values.reduce((a, b) => a + b, 0) / values.length) * 100) / 100
+      const avg = normalized.length
+        ? Math.round((normalized.reduce((a, b) => a + b, 0) / normalized.length) * 100) / 100
         : null;
       return { student: st, scoreMap, avg };
     });
 
     const sessionAverages = sessions.map((s) => {
       const vals = rows
-        .map((r) => r.scoreMap.get(s.id))
+        .map((r) => r.scoreMap.get(s.id)?.score)
         .filter((v): v is number => v !== undefined);
       return vals.length ? Math.round((vals.reduce((a, b) => a + b, 0) / vals.length) * 100) / 100 : null;
     });
@@ -219,7 +231,7 @@ export function ClassesManager() {
       ? Math.round((overallVals.reduce((a, b) => a + b, 0) / overallVals.length) * 100) / 100
       : null;
 
-    return { sessions, rows, sessionAverages, overallAvg };
+    return { sessions, rows, sessionAverages, overallAvg, hasMixedScales, hasDraft };
   }, [detail, gradebook]);
 
   const exportGradebookXlsx = () => {
@@ -238,7 +250,7 @@ export function ClassesManager() {
       String(idx + 1),
       r.student.code ?? '',
       r.student.name,
-      ...gradebookMatrix.sessions.map((s) => fmt(r.scoreMap.get(s.id))),
+      ...gradebookMatrix.sessions.map((s) => fmt(r.scoreMap.get(s.id)?.score)),
       fmt(r.avg),
       classifyScoreRank(r.avg, 10),
     ]);
@@ -570,8 +582,11 @@ export function ClassesManager() {
                                         </span>
                                       </th>
                                     ))}
-                                    <th className="w-20 border-b border-line px-2.5 py-2 text-right font-semibold text-ink">
+                                    <th className="w-24 border-b border-line px-2.5 py-2 text-right font-semibold text-ink">
                                       Điểm TB
+                                      {gradebookMatrix.hasMixedScales ? (
+                                        <span className="block text-[10px] font-normal text-ink-4">quy đổi /10</span>
+                                      ) : null}
                                     </th>
                                     <th className="w-24 border-b border-line px-2.5 py-2 text-right">Xếp loại</th>
                                   </tr>
@@ -591,13 +606,17 @@ export function ClassesManager() {
                                           {row.student.name}
                                         </td>
                                         {gradebookMatrix.sessions.map((s) => {
-                                          const val = row.scoreMap.get(s.id);
+                                          const entry = row.scoreMap.get(s.id);
+                                          const isDraft = entry !== undefined && entry.status !== 'confirmed';
                                           return (
                                             <td
                                               key={s.id}
-                                              className="border-b border-surface-3 px-2.5 py-2 text-right tabular-nums text-ink-2"
+                                              title={isDraft ? 'Điểm dự kiến (chưa duyệt)' : undefined}
+                                              className={`border-b border-surface-3 px-2.5 py-2 text-right tabular-nums ${
+                                                isDraft ? 'text-ink-3 italic' : 'text-ink-2'
+                                              }`}
                                             >
-                                              {val !== undefined ? String(val).replace('.', ',') : '—'}
+                                              {entry !== undefined ? `${String(entry.score).replace('.', ',')}${isDraft ? '*' : ''}` : '—'}
                                             </td>
                                           );
                                         })}
@@ -723,6 +742,7 @@ export function ClassesManager() {
                                       <button
                                         type="button"
                                         onClick={() => {
+                                          setError('');
                                           void fetch(basePath(`/api/classes/${detail.id}/students`), {
                                             method: 'PATCH',
                                             headers: { 'content-type': 'application/json' },
@@ -732,11 +752,16 @@ export function ClassesManager() {
                                               name: editingStudent.name.trim(),
                                             }),
                                           })
-                                            .then((r) => r.json())
-                                            .then((d: { class?: ClassDetail }) => {
-                                              if (d.class) setDetail(d.class);
+                                            .then(async (r) => {
+                                              const d = (await r.json().catch(() => null)) as { class?: ClassDetail; error?: string } | null;
+                                              if (!r.ok) {
+                                                setError(d?.error || 'Không cập nhật được thông tin học sinh.');
+                                                return;
+                                              }
+                                              if (d?.class) setDetail(d.class);
                                               setEditingStudent(null);
-                                            });
+                                            })
+                                            .catch(() => setError('Không kết nối được máy chủ.'));
                                         }}
                                         className="text-xs font-medium text-accent hover:underline"
                                       >
@@ -758,15 +783,21 @@ export function ClassesManager() {
                                           type="button"
                                           aria-label={`Xoá ${st.name}`}
                                           onClick={() => {
+                                            setError('');
                                             void fetch(
                                               basePath(`/api/classes/${detail.id}/students?studentId=${encodeURIComponent(st.id)}`),
                                               { method: 'DELETE' },
                                             )
-                                              .then((r) => r.json())
-                                              .then((d: { class?: ClassDetail }) => {
-                                                if (d.class) setDetail(d.class);
+                                              .then(async (r) => {
+                                                const d = (await r.json().catch(() => null)) as { class?: ClassDetail; error?: string } | null;
+                                                if (!r.ok) {
+                                                  setError(d?.error || 'Không xoá được học sinh.');
+                                                  return;
+                                                }
+                                                if (d?.class) setDetail(d.class);
                                                 void loadList();
-                                              });
+                                              })
+                                              .catch(() => setError('Không kết nối được máy chủ.'));
                                           }}
                                           className="rounded-sm p-1 text-ink-4 hover:text-danger"
                                         >
@@ -989,17 +1020,23 @@ export function ClassesManager() {
             disabled={busy || !renameVal.trim()}
             onClick={() => {
               if (!detail) return;
+              setError('');
               void fetch(basePath(`/api/classes/${detail.id}`), {
                 method: 'PATCH',
                 headers: { 'content-type': 'application/json' },
                 body: JSON.stringify({ name: renameVal.trim() }),
               })
-                .then((r) => r.json())
-                .then((d: { class?: ClassDetail }) => {
-                  if (d.class) setDetail(d.class);
+                .then(async (r) => {
+                  const d = (await r.json().catch(() => null)) as { class?: ClassDetail; error?: string } | null;
+                  if (!r.ok) {
+                    setError(d?.error || 'Không đổi được tên lớp.');
+                    return;
+                  }
+                  if (d?.class) setDetail(d.class);
                   setRenameOpen(false);
                   void loadList();
-                });
+                })
+                .catch(() => setError('Không kết nối được máy chủ.'));
             }}
           >
             Lưu
@@ -1023,11 +1060,20 @@ export function ClassesManager() {
             size="sm"
             onClick={() => {
               if (!detail) return;
-              void fetch(basePath(`/api/classes/${detail.id}`), { method: 'DELETE' }).then(() => {
-                setDeleteClassOpen(false);
-                setSelectedId(null);
-                void loadList();
-              });
+              setError('');
+              void fetch(basePath(`/api/classes/${detail.id}`), { method: 'DELETE' })
+                .then(async (r) => {
+                  const d = (await r.json().catch(() => null)) as { error?: string } | null;
+                  if (!r.ok) {
+                    setError(d?.error || 'Không xoá được lớp học.');
+                    setDeleteClassOpen(false);
+                    return;
+                  }
+                  setDeleteClassOpen(false);
+                  setSelectedId(null);
+                  void loadList();
+                })
+                .catch(() => setError('Không kết nối được máy chủ.'));
             }}
           >
             Xoá lớp

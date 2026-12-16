@@ -212,12 +212,19 @@ export function buildSheetTemplate(rubric: Rubric, options: SheetOptions): Sheet
     }
   }
 
-  // ---- multiple-choice grid
+  // ---- multiple-choice grid (shrink row height dynamically so TF/Short bands never overflow Page 1)
   const gridTop = CONTENT_TOP + HEADER_HEIGHT + reservedTop + 6 * MM;
   const columnWidth = CONTENT_WIDTH / columns;
   const rows = multichoice.length === 0 ? 0 : Math.ceil(multichoice.length / columns);
-  const mcRowH = hasObjectiveExt && rows > 8 ? 6.8 * MM : ROW_HEIGHT;
-  const mcBubbleR = hasObjectiveExt && rows > 8 ? 2.0 * MM : BUBBLE_R;
+  const tfReserved = tfs.length > 0 ? 7 * MM + Math.ceil(tfs.length / 4) * (7 * MM + 4 * TF_ROW_H) : 0;
+  const shortReserved = shorts.length > 0 ? 7 * MM + Math.ceil(shorts.length / 6) * (11 * MM + SHORT_MARKS.length * SHORT_ROW_H) : 0;
+  const extAvailableForMc = Math.max(24 * MM, CONTENT_BOTTOM - ANCHOR_SAFE - gridTop - tfReserved - shortReserved - 4 * MM);
+  const desiredRowH = hasObjectiveExt && rows > 8 ? 6.8 * MM : ROW_HEIGHT;
+  const mcRowH =
+    hasObjectiveExt && rows > 0 && rows * desiredRowH > extAvailableForMc
+      ? Math.max(5.4 * MM, extAvailableForMc / rows)
+      : desiredRowH;
+  const mcBubbleR = mcRowH < 6.4 * MM ? 1.85 * MM : hasObjectiveExt && rows > 8 ? 2.0 * MM : BUBBLE_R;
   const bubbles: SheetBubble[] = [];
 
   multichoice.forEach((question, index) => {
@@ -312,7 +319,7 @@ export function buildSheetTemplate(rubric: Rubric, options: SheetOptions): Sheet
     const totalWeight = essays.reduce((sum, question) => sum + Math.max(1, question.points), 0);
     const boxGap = 5 * MM;
     const minNeeded = essays.length * 24 * MM + boxGap * (essays.length - 1);
-    const putOnPage2 = essaySpace < Math.min(minNeeded, 32 * MM);
+    const putOnPage2 = essaySpace < minNeeded;
     if (putOnPage2) {
       essayOnSecondPage = true;
       const p2Top = CONTENT_TOP + 18 * MM;
@@ -379,7 +386,7 @@ function escapeHtml(value: string): string {
 
 /** Payload a scanner can read back to know which session (and student) it has. */
 export function qrPayload(options: SheetOptions, student?: SheetStudent): string {
-  if (options.publishedIdentity) return JSON.stringify({ v: 2, sid: options.sessionId, vid: options.publishedIdentity.variantId, t: options.publishedIdentity.token });
+  if (options.publishedIdentity) return JSON.stringify({ v: 2, sid: options.sessionId, vid: options.publishedIdentity.variantId, t: options.publishedIdentity.token, ...(student?.code ? { code: student.code } : {}) });
   return JSON.stringify({
     v: 1,
     sid: options.sessionId ?? null,
@@ -557,7 +564,9 @@ function sheetBody(
     const boxes = Array.from({ length: sbd.digits }, (_, column) => {
       const cell = sbd.cells.find((entry) => entry.column === column && entry.digit === 0);
       const x = (cell ? cell.cx : gridLeft + column * SBD_CELL + SBD_CELL / 2) - boxSize / 2;
-      const printed = student?.code ? (student.code.replace(/\D/g, '')[column] ?? '') : '';
+      const rawDigits = student?.code ? student.code.replace(/\D/g, '') : '';
+      const paddedDigits = rawDigits ? rawDigits.padStart(sbd.digits, '0').slice(-sbd.digits) : '';
+      const printed = paddedDigits[column] ?? '';
       return (
         `<div class="sbd-box" style="left:${mm(x)};top:${mm(boxTop)};width:${mm(boxSize)};height:${mm(boxSize)}">` +
         `${escapeHtml(printed)}</div>`
@@ -683,7 +692,7 @@ function sheetBody(
 
     ${sbdHeader}
 
-    <div class="cand" style="left:${mm(CONTENT_LEFT + SBD_LABEL_WIDTH + 6 * SBD_CELL + 9 * MM)};top:${mm(CONTENT_TOP + HEADER_HEIGHT + 2 * MM)}">
+    <div class="cand" style="left:${mm(CONTENT_LEFT + SBD_LABEL_WIDTH + (sbd?.digits ?? 6) * SBD_CELL + 9 * MM)};width:${mm(CONTENT_RIGHT - (CONTENT_LEFT + SBD_LABEL_WIDTH + (sbd?.digits ?? 6) * SBD_CELL + 9 * MM))};top:${mm(CONTENT_TOP + HEADER_HEIGHT + 2 * MM)}">
       <div class="cand-row"><span>Họ và tên thí sinh:</span>${
         student ? `<b>${escapeHtml(student.name)}</b>` : '<i></i>'
       }</div>
@@ -762,7 +771,7 @@ export async function renderSheetHtml(rubric: Rubric, options: SheetOptions): Pr
   .title { font-size: 14pt; font-weight: 700; margin-top: 1mm; letter-spacing: 0.04em; }
   .meta { font-size: 8.5pt; margin-top: 0.8mm; }
   .sbd-title { position: absolute; font-size: 7.5pt; font-weight: 700; letter-spacing: 0.08em; }
-  .sbd-box { position: absolute; border: 0.3mm solid #000; font-size: 10pt; font-weight: 700; text-align: center; line-height: 5.6mm; }
+  .sbd-box { position: absolute; border: 0.3mm solid #000; font-size: 9.5pt; font-weight: 700; text-align: center; line-height: 4mm; }
   .sbd-row { position: absolute; font-size: 7pt; text-align: right; line-height: 4mm; }
   .short-boxes { position: absolute; display: flex; gap: 0.4mm; }
   .short-boxes i { display: inline-block; width: ${mm(SHORT_CELL_W - 0.4 * MM)}; height: 4.4mm; border: 0.25mm solid #000; }

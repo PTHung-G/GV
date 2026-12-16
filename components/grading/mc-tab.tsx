@@ -31,16 +31,25 @@ const LETTERS = ['', 'A', 'B', 'C', 'D'];
 
 function needsAttention(row: McRow | undefined): boolean {
   if (!row) return true;
-  return row.flags.some((flag) => flag === 'blank' || flag === 'double-mark' || flag === 'low-confidence');
+  return row.flags.some(
+    (flag) =>
+      flag === 'blank' ||
+      flag === 'double-mark' ||
+      flag === 'low-confidence' ||
+      flag === 'unstable-anchors' ||
+      flag === 'out-of-bounds',
+  );
 }
 
 export function McTab({
   session,
   submissions,
+  locked = false,
   onRefresh,
 }: {
   session: SessionDetail;
   submissions: SubmissionSummary[];
+  locked?: boolean;
   onRefresh: () => void;
 }) {
   const [rows, setRows] = useState<McRow[]>([]);
@@ -48,7 +57,7 @@ export function McTab({
   const [error, setError] = useState('');
   const [saving, setSaving] = useState('');
   const [onlyFlagged, setOnlyFlagged] = useState(false);
-  const [inspect, setInspect] = useState<{ url: string; title: string } | null>(null);
+  const [inspect, setInspect] = useState<{ submissionId: string; pageIndex: number } | null>(null);
 
   const mcQuestions = useMemo(
     () =>
@@ -58,8 +67,8 @@ export function McTab({
     [session.rubric.questions],
   );
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async (quiet = false) => {
+    if (!quiet) setLoading(true);
     try {
       const data = await gradingApi.get<{ mc: McRow[] }>(`/api/grading/sessions/${session.id}/review`);
       setRows(data.mc);
@@ -67,7 +76,7 @@ export function McTab({
     } catch (err) {
       setError(err instanceof GradingApiError ? err.message : 'Không tải được đáp án.');
     } finally {
-      setLoading(false);
+      if (!quiet) setLoading(false);
     }
   }, [session.id]);
 
@@ -119,10 +128,10 @@ export function McTab({
         mc: [{ questionNo, picked: picked || null }],
       });
       onRefresh();
-      void load();
+      void load(true);
     } catch (err) {
       setError(err instanceof GradingApiError ? err.message : 'Không lưu được đáp án.');
-      void load();
+      void load(true);
     } finally {
       setSaving('');
     }
@@ -241,12 +250,7 @@ export function McTab({
                       {submission.pages.length > 0 && session.sheetTemplate ? (
                         <button
                           type="button"
-                          onClick={() =>
-                            setInspect({
-                              url: pageUrl(submission.pages[0].id),
-                              title: `${submission.studentName || submission.label || 'Bài chưa gán'} · trang 1`,
-                            })
-                          }
+                          onClick={() => setInspect({ submissionId: submission.id, pageIndex: 0 })}
                           title="Xem máy đọc tờ này"
                           aria-label={`Xem máy đọc bài của ${submission.studentName ?? submission.label}`}
                           className="text-ink-4 transition-colors hover:text-accent"
@@ -278,7 +282,7 @@ export function McTab({
                                 <button
                                   key={sub}
                                   type="button"
-                                  disabled={busy}
+                                  disabled={busy || locked}
                                   title={`Ý ${sub}) hiện là ${ch === '?' ? 'trống' : ch}`}
                                   aria-label={`Câu ${question.displayNo ?? question.no} ý ${sub} của ${studentLabel}`}
                                   onClick={() => {
@@ -317,7 +321,7 @@ export function McTab({
                             key={`${submission.id}:${question.no}:${pickedVal}`}
                             type="text"
                             defaultValue={pickedVal}
-                            disabled={busy}
+                            disabled={busy || locked}
                             placeholder="—"
                             aria-label={`Câu ${question.displayNo ?? question.no} của ${studentLabel}`}
                             onKeyDown={(event) => {
@@ -352,7 +356,7 @@ export function McTab({
                         <select
                           value={pickedLetter}
                           onChange={(event) => void change(submission.id, question.no, event.target.value)}
-                          disabled={busy}
+                          disabled={busy || locked}
                           aria-label={`Câu ${question.displayNo ?? question.no} của ${studentLabel}`}
                           className={cn(
                             'h-7 w-11 rounded-sm border text-center text-[12.5px] outline-none',
@@ -365,6 +369,11 @@ export function McTab({
                                   : 'border-transparent bg-transparent text-ink-3',
                           )}
                         >
+                          {pickedLetter && !LETTERS.includes(pickedLetter) ? (
+                            <option value={pickedLetter}>
+                              {pickedLetter.length > 1 ? `${pickedLetter} (nhiều ô)` : pickedLetter}
+                            </option>
+                          ) : null}
                           {LETTERS.map((letter) => (
                             <option key={letter || 'blank'} value={letter}>
                               {letter || '—'}
@@ -384,14 +393,26 @@ export function McTab({
         </div>
       )}
 
-      {inspect && session.sheetTemplate ? (
-        <OmrInspector
-          imageUrl={inspect.url}
-          template={session.sheetTemplate}
-          title={inspect.title}
-          onClose={() => setInspect(null)}
-        />
-      ) : null}
+      {inspect && session.sheetTemplate
+        ? (() => {
+            const sub = submissions.find((s) => s.id === inspect.submissionId);
+            const page = sub?.pages[inspect.pageIndex] ?? sub?.pages[0];
+            if (!sub || !page) return null;
+            const safeIdx = sub.pages.findIndex((p) => p.id === page.id);
+            return (
+              <OmrInspector
+                imageUrl={pageUrl(page.id)}
+                template={session.sheetTemplate}
+                title={`${sub.studentName || sub.label || 'Bài chưa gán'} · trang ${safeIdx + 1}`}
+                pages={sub.pages.map((p, idx) => ({ id: p.id, url: pageUrl(p.id), label: `Tr. ${idx + 1}` }))}
+                activePageIndex={safeIdx}
+                onSelectPage={(idx) => setInspect({ submissionId: sub.id, pageIndex: idx })}
+                onChangeAnswer={locked ? undefined : (q, next) => void change(sub.id, q, next)}
+                onClose={() => setInspect(null)}
+              />
+            );
+          })()
+        : null}
     </div>
   );
 }

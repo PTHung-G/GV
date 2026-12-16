@@ -54,7 +54,7 @@ export async function GET() {
         sheetTemplate: session.sheet_template ?? null,
       },
       students,
-    });
+    }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
     return jsonError(error);
   }

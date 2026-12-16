@@ -47,8 +47,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     requireDatabase();
     const { id } = await params;
 
-    const owner = await queryOne<{ session_id: string; payload: unknown }>(
-      `select sub.session_id, r.payload
+    const owner = await queryOne<{ session_id: string; status: string; payload: unknown }>(
+      `select sub.session_id, sub.status, r.payload
          from submissions sub
          join grading_sessions s on s.id = sub.session_id
          join rubric_revisions r on r.id = s.rubric_revision_id
@@ -56,7 +56,10 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       [id],
     );
     if (!owner) throw new HttpError(404, 'Không tìm thấy bài làm.', 'submission_not_found');
-    await authorizeSession(owner.session_id);
+    const actor = await authorizeSession(owner.session_id);
+    if (actor.via !== 'user' && owner.status !== 'draft') {
+      throw new HttpError(403, 'Thiết bị chụp chỉ được cập nhật bài đang nhận.', 'teacher_only');
+    }
 
     const body = await readJson<Body>(req);
     const answers = Array.isArray(body.answers) ? body.answers : [];
@@ -84,6 +87,12 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     }
 
     await withTransaction(async (client) => {
+      // Respect global lock order (session -> submission -> job) before any write.
+      await lockSession(client, owner.session_id);
+      const lockedSub = await lockSubmission(client, owner.session_id, id);
+      if (actor.via !== 'user' && lockedSub.status !== 'draft') {
+        throw new HttpError(403, 'Thiết bị chụp chỉ được cập nhật bài đang nhận.', 'teacher_only');
+      }
       const published = await verifyPublishedIdentity(client, owner.session_id, body.qr);
       if(published){
         const numbers=answers.map(answer=>answer.q);
@@ -91,8 +100,6 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
         await client.query('update submissions set published_omr_verified_at=now() where id=$1',[id]);
       }
       await assertPublishedProvenance(client, owner.session_id, id);
-      await lockSession(client, owner.session_id);
-      await lockSubmission(client, owner.session_id, id);
       await client.query("update submissions set mc_revision = mc_revision + 1, status = 'needs-review', confirmed_at = null where id = $1", [id]);
       await client.query("update jobs set status = 'failed', lease_token = null, last_error = 'Thay bằng kết quả OMR mới', finished_at = now() where submission_id = $1 and kind = 'grade-mc' and status in ('queued','running')", [id]);
       await client.query(`delete from mc_answers where submission_id = $1 and source <> 'teacher'`, [id]);
@@ -109,22 +116,14 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
         // A wrong answer is a fact; an unreadable or doubled mark is a question.
         if (evaluated.uncertain) needsReview = true;
 
+        // Preserve any answer previously overridden by a teacher.
         await client.query(
           `insert into mc_answers (submission_id, question_no, picked, confidence, source, flags)
            values ($1, $2, $3, $4, 'omr', $5)
-           on conflict (submission_id, question_no) do update
-             set picked = excluded.picked,
-                 confidence = excluded.confidence,
-                 flags = excluded.flags,
-                 source = case when mc_answers.source = 'teacher' then 'teacher' else 'omr' end`,
+           on conflict (submission_id, question_no) do nothing`,
           [id, answer.q, picked, confidence, evaluated.flags],
         );
       }
-
-      await client.query(
-        `update submissions set mc_status = $2, updated_at = now() where id = $1`,
-        [id, needsReview ? 'needs-review' : 'confirmed'],
-      );
 
       // Two ways a sheet identifies its student: the QR carries the code when the
       // teacher printed one sheet per student, otherwise the student bubbles their
@@ -145,7 +144,11 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
             where s.id = $1
               and (
                 lower(st.code) = lower($2)
-                or ($2 ~ '^[0-9]+$' and st.code ~ '^[0-9]+$' and st.code::bigint = $2::bigint)
+                or (
+                  $2 ~ '^[0-9]+$'
+                  and st.code ~ '^[0-9]+$'
+                  and coalesce(nullif(ltrim(st.code, '0'), ''), '0') = coalesce(nullif(ltrim($2, '0'), ''), '0')
+                )
               )
             order by (lower(st.code) = lower($2)) desc
             limit 1`,
@@ -187,6 +190,26 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
           );
         }
       }
+      if (qr.sessionId && qr.sessionId !== owner.session_id) {
+        needsReview = true;
+      }
+      const warningFlags = warnings.slice(0, 10).map((w) => `omr-warning: ${w.slice(0, 300)}`);
+      await client.query(
+        `update submissions
+            set mc_status = $2,
+                flags = (
+                  select coalesce(array_agg(distinct f), '{}')
+                    from unnest(
+                      array_cat(
+                        coalesce((select array_agg(x) from unnest(coalesce(flags, '{}')) x where x not like 'omr-warning:%' and x not like 'grading-failed:%'), '{}'),
+                        $3::text[]
+                      )
+                    ) f
+                ),
+                updated_at = now()
+          where id = $1`,
+        [id, needsReview ? 'needs-review' : 'confirmed', warningFlags],
+      );
       await refreshTotals(id, client);
     });
 

@@ -92,11 +92,45 @@ function looksLikeStudentCode(val: string): boolean {
  */
 export function parseRosterRows(rows: string[][]): Array<{ code?: string; name: string }> {
   const result: Array<{ code?: string; name: string }> = [];
+  type HeaderMap = { code?: number; fullName?: number; lastName?: number; firstName?: number };
+  let headerMap: HeaderMap | null = null;
 
   for (let idx = 0; idx < rows.length; idx += 1) {
-    const cells = rows[idx]!.map((c) => c.trim()).filter(Boolean);
+    const rawCells = rows[idx]!.map((c) => c.trim());
+    const cells = rawCells.filter(Boolean);
     if (!cells.length) continue;
-    if (idx === 0 && isHeaderRow(cells)) continue;
+    if (idx === 0 && isHeaderRow(cells)) {
+      const map: HeaderMap = {};
+      rawCells.forEach((h, colIdx) => {
+        const low = h.toLowerCase();
+        if (map.code === undefined && /\b(sbd|mã|msv|mssv|code|id)\b/i.test(low)) map.code = colIdx;
+        else if (map.fullName === undefined && /họ\s*(?:và\s*)?tên|full\s*name/i.test(low)) map.fullName = colIdx;
+        else if (map.lastName === undefined && /họ\s*(?:đệm)?|last\s*name/i.test(low)) map.lastName = colIdx;
+        else if (map.firstName === undefined && /^tên$|first\s*name/i.test(low)) map.firstName = colIdx;
+      });
+      if (map.fullName !== undefined || map.firstName !== undefined || map.lastName !== undefined) {
+        headerMap = map;
+      }
+      continue;
+    }
+
+    if (headerMap) {
+      const code = headerMap.code !== undefined ? rawCells[headerMap.code] || undefined : undefined;
+      const name =
+        headerMap.fullName !== undefined
+          ? rawCells[headerMap.fullName] ?? ''
+          : [
+              headerMap.lastName !== undefined ? rawCells[headerMap.lastName] ?? '' : '',
+              headerMap.firstName !== undefined ? rawCells[headerMap.firstName] ?? '' : '',
+            ]
+              .filter(Boolean)
+              .join(' ')
+              .trim();
+      if (name) {
+        result.push(code ? { code, name } : { name });
+        continue;
+      }
+    }
 
     if (cells.length >= 3) {
       // Case A: [STT, SBD/MSSV, Họ tên...]
@@ -267,82 +301,86 @@ function colLetter(colIndex: number): string {
   return out;
 }
 
-/** Builds a clean Excel .xlsx Blob from string rows (first row styled bold). */
-export function buildRosterXlsxBlob(
-  rows: string[][],
-  sheetName = 'DanhSach',
-  colWidths?: number[],
-): Blob {
-  const encoder = new TextEncoder();
-  const sheetRowsXml = rows
-    .map((cells, rowIdx) => {
-      const r = rowIdx + 1;
-      const styleAttr = rowIdx === 0 ? ' s="1"' : '';
-      const cellsXml = cells
-        .map(
-          (val, colIdx) =>
-            `<c r="${colLetter(colIdx)}${r}" t="inlineStr"${styleAttr}><is><t>${escapeXml(val)}</t></is></c>`,
-        )
-        .join('');
-      return `<row r="${r}">${cellsXml}</row>`;
-    })
-    .join('');
+export type XlsxCell = string | number | null | undefined;
+export type XlsxSheetInput = { name: string; rows: XlsxCell[][]; colWidths?: number[] };
 
-  const widths = colWidths?.length ? colWidths : [18, 34];
-  const colsXml = widths
-    .map((w, idx) => `<col min="${idx + 1}" max="${idx + 1}" width="${w}" customWidth="1"/>`)
-    .join('');
-
-  const files: Array<{ name: string; xml: string }> = [
-    {
-      name: '[Content_Types].xml',
-      xml: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`,
-    },
-    {
-      name: '_rels/.rels',
-      xml: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`,
-    },
-    {
-      name: 'xl/workbook.xml',
-      xml: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="${escapeXml(sheetName.slice(0, 31))}" sheetId="1" r:id="rId1"/></sheets></workbook>`,
-    },
-    {
-      name: 'xl/_rels/workbook.xml.rels',
-      xml: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`,
-    },
-    {
-      name: 'xl/styles.xml',
-      xml: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs></styleSheet>`,
-    },
-    {
-      name: 'xl/worksheets/sheet1.xml',
-      xml: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cols>${colsXml}</cols><sheetData>${sheetRowsXml}</sheetData></worksheet>`,
-    },
-  ];
-
-  const zipBytes = buildZipStore(files.map((f) => ({ name: f.name, data: encoder.encode(f.xml) })));
-  return new Blob([zipBytes as unknown as BlobPart], {
-    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  });
+function sanitizeSheetName(raw: string, fallback: string, used: Set<string>): string {
+  const cleaned = raw.replace(/[:\\/?*\[\]]/g, ' ').replace(/^'+|'+$/g, '').replace(/\s+/g, ' ').trim().slice(0, 31) || fallback;
+  let candidate = cleaned;
+  let n = 2;
+  while (used.has(candidate.toLowerCase())) {
+    const suffix = ` ${n}`;
+    candidate = `${cleaned.slice(0, 31 - suffix.length)}${suffix}`;
+    n += 1;
+  }
+  used.add(candidate.toLowerCase());
+  return candidate;
 }
 
-export function downloadXlsxSheet(opts: {
-  rows: string[][];
-  sheetName: string;
-  filename: string;
-  colWidths?: number[];
-}) {
+/** Builds a clean multi-sheet Excel .xlsx Blob supporting real numeric cells (`t="n"`). */
+export function buildMultiSheetXlsxBlob(sheets: XlsxSheetInput[]): Blob {
+  const encoder = new TextEncoder();
+  const usedNames = new Set<string>();
+  const normalized = (sheets.length ? sheets : [{ name: 'Sheet1', rows: [] }]).map((s, i) => ({
+    ...s,
+    safeName: sanitizeSheetName(s.name, `Sheet${i + 1}`, usedNames),
+  }));
+  const overrideXml = normalized.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('');
+  const sheetsXml = normalized.map((s, i) => `<sheet name="${escapeXml(s.safeName)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('');
+  const sheetRelsXml = normalized.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('');
+  const stylesRelId = `rId${normalized.length + 1}`;
+  const files: Array<{ name: string; xml: string }> = [
+    { name: '[Content_Types].xml', xml: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${overrideXml}<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>` },
+    { name: '_rels/.rels', xml: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>` },
+    { name: 'xl/workbook.xml', xml: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${sheetsXml}</sheets></workbook>` },
+    { name: 'xl/_rels/workbook.xml.rels', xml: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${sheetRelsXml}<Relationship Id="${stylesRelId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>` },
+    { name: 'xl/styles.xml', xml: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/><xf numFmtId="2" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs></styleSheet>` },
+  ];
+  normalized.forEach((sheet, idx) => {
+    const sheetRowsXml = sheet.rows.map((cells, rowIdx) => {
+      const r = rowIdx + 1;
+      const cellsXml = cells.map((val, colIdx) => {
+        const ref = `${colLetter(colIdx)}${r}`;
+        if (typeof val === 'number' && Number.isFinite(val)) {
+          const sAttr = rowIdx === 0 ? ' s="1"' : Number.isInteger(val) ? '' : ' s="2"';
+          return `<c r="${ref}" t="n"${sAttr}><v>${val}</v></c>`;
+        }
+        const str = val === null || val === undefined ? '' : String(val);
+        return `<c r="${ref}" t="inlineStr"${rowIdx === 0 ? ' s="1"' : ''}><is><t>${escapeXml(str)}</t></is></c>`;
+      }).join('');
+      return `<row r="${r}">${cellsXml}</row>`;
+    }).join('');
+    const widths = sheet.colWidths?.length ? sheet.colWidths : [18, 34];
+    const colsXml = widths.map((w, cIdx) => `<col min="${cIdx + 1}" max="${cIdx + 1}" width="${w}" customWidth="1"/>`).join('');
+    files.push({ name: `xl/worksheets/sheet${idx + 1}.xml`, xml: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cols>${colsXml}</cols><sheetData>${sheetRowsXml}</sheetData></worksheet>` });
+  });
+  const zipBytes = buildZipStore(files.map((f) => ({ name: f.name, data: encoder.encode(f.xml) })));
+  return new Blob([zipBytes as unknown as BlobPart], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+}
+
+/** Builds a clean single-sheet Excel .xlsx Blob (first row styled bold). */
+export function buildRosterXlsxBlob(rows: XlsxCell[][], sheetName = 'DanhSach', colWidths?: number[]): Blob {
+  return buildMultiSheetXlsxBlob([{ name: sheetName, rows, colWidths }]);
+}
+
+export function downloadXlsxSheet(opts: { rows: XlsxCell[][]; sheetName: string; filename: string; colWidths?: number[] }) {
   const blob = buildRosterXlsxBlob(opts.rows, opts.sheetName, opts.colWidths);
+  triggerDownload(blob, opts.filename.endsWith('.xlsx') ? opts.filename : `${opts.filename}.xlsx`);
+}
+
+export function downloadMultiSheetXlsx(opts: { sheets: XlsxSheetInput[]; filename: string }) {
+  const blob = buildMultiSheetXlsxBlob(opts.sheets);
   triggerDownload(blob, opts.filename.endsWith('.xlsx') ? opts.filename : `${opts.filename}.xlsx`);
 }
 
 export function classifyScoreRank(score: number | null | undefined, totalPoints = 10): string {
   if (score === null || score === undefined || !Number.isFinite(score)) return '';
-  const scale = totalPoints > 0 ? totalPoints : 10;
-  const pct = score / scale;
-  if (pct >= 0.8) return 'Giỏi';
-  if (pct >= 0.65) return 'Khá';
-  if (pct >= 0.5) return 'Đạt';
+  const scaleH = Math.round((totalPoints > 0 ? totalPoints : 10) * 100);
+  if (scaleH <= 0) return '';
+  const scoreH = Math.round(score * 100);
+  if (scoreH * 100 >= scaleH * 80) return 'Giỏi';
+  if (scoreH * 100 >= scaleH * 65) return 'Khá';
+  if (scoreH * 100 >= scaleH * 50) return 'Đạt';
   return 'Chưa đạt';
 }
 
@@ -354,7 +392,7 @@ function triggerDownload(blob: Blob, filename: string) {
   document.body.appendChild(a);
   a.click();
   a.remove();
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 const SAMPLE_ROSTER_ROWS: string[][] = [
