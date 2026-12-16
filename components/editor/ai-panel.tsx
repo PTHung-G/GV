@@ -151,6 +151,7 @@ const EXAM_SUGGESTIONS = [
 const START_SUGGESTIONS = [
   'Tạo đề thi cuối kỳ Toán lớp 9 chuẩn 10 điểm (90 phút)',
   'Tạo đề thi thử Tiếng Anh 12 chuẩn TN THPT 2025 (40 câu, 50 phút)',
+  'Tạo đề kiểm tra giữa kỳ Ngữ văn 11 (Đọc hiểu + Nghị luận, 90 phút)',
   'Lập ma trận cho một đề kiểm tra giữa kỳ',
   'Hướng dẫn tôi soạn đề từ một ma trận có sẵn',
 ];
@@ -1009,23 +1010,33 @@ export function AiPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingPrompt, user, loading, conversationId, busy]);
 
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => { resizeCleanupRef.current?.(); }, []);
+
   const startResize = (e: React.MouseEvent<HTMLDivElement>) => {
     e.preventDefault();
+    resizeCleanupRef.current?.();
     const startX = e.clientX;
+    let latestW = panelWidth;
     const startW = panelWidth;
     const onMove = (ev: MouseEvent) => {
-      const next = Math.max(340, Math.min(560, startW + (startX - ev.clientX)));
-      setPanelWidth(next);
+      latestW = Math.max(340, Math.min(560, startW + (startX - ev.clientX)));
+      setPanelWidth(latestW);
     };
-    const onUp = () => {
+    const cleanup = () => {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+      resizeCleanupRef.current = null;
+    };
+    const onUp = () => {
+      cleanup();
       try {
-        window.localStorage.setItem('sdt.editor.aiWidth', String(panelWidth));
+        window.localStorage.setItem('sdt.editor.aiWidth', String(latestW));
       } catch {
         /* ignore */
       }
     };
+    resizeCleanupRef.current = cleanup;
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
   };
@@ -1971,6 +1982,11 @@ export function AiPanel({
           </div>
         </div>
         <p className="mt-1.5 text-center text-[10.5px] text-ink-4">
+          {level === 'Nhanh'
+            ? 'Mức Nhanh tiết kiệm credit · '
+            : level === 'Kỹ'
+              ? 'Mức Kỹ suy luận sâu (tốn nhiều credit hơn) · '
+              : ''}
           Trợ lý AI có thể mắc sai sót. Hãy kiểm tra kỹ nội dung nhé.
         </p>
       </div>

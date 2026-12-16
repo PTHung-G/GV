@@ -103,6 +103,8 @@ export function VersionHistoryDialog({
   const [label, setLabel] = useState('');
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [restoring, setRestoring] = useState(false);
+  const [confirmRestore, setConfirmRestore] = useState(false);
   const [error, setError] = useState('');
 
   const load = useCallback(async () => {
@@ -169,18 +171,31 @@ export function VersionHistoryDialog({
     }
   };
 
+  useEffect(() => {
+    setConfirmRestore(false);
+  }, [selectedId, open]);
+
   const handleRestore = async () => {
-    if (!selected) return;
-    // Automatically snapshot current version so restoring is reversible.
-    await recordDocVersionSnapshot({
-      docId,
-      title: currentTitle,
-      content: currentContent,
-      label: 'Tự động lưu trước khi khôi phục',
-      isSignedIn,
-    });
-    onRestore(selected.title, selected.content);
-    onClose();
+    if (!selected || restoring) return;
+    setRestoring(true);
+    setError('');
+    try {
+      // Automatically snapshot current version so restoring is reversible.
+      await recordDocVersionSnapshot({
+        docId,
+        title: currentTitle,
+        content: currentContent,
+        label: 'Tự động lưu trước khi khôi phục',
+        isSignedIn,
+      });
+      onRestore(selected.title, selected.content);
+      onClose();
+    } catch {
+      setError('Không khôi phục được phiên bản này. Vui lòng thử lại.');
+    } finally {
+      setRestoring(false);
+      setConfirmRestore(false);
+    }
   };
 
   return (
@@ -274,25 +289,48 @@ export function VersionHistoryDialog({
           </aside>
 
           {/* Right preview */}
-          <div className="flex min-h-0 flex-col bg-white">
+          <div className="flex min-h-0 flex-col bg-surface-2">
             <div className="flex items-center justify-between border-b border-line bg-surface px-4 py-2.5">
               <div className="min-w-0">
                 <p className="truncate text-[13px] font-semibold text-ink">
                   {selected ? selected.label || selected.title : 'Xem trước'}
                 </p>
               </div>
-              <button
-                type="button"
-                disabled={!selected}
-                onClick={() => void handleRestore()}
-                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-accent bg-accent-soft/60 px-3 text-[12px] font-semibold text-accent hover:bg-accent hover:text-white disabled:opacity-40"
-              >
-                <RotateCcw className="size-3.5" /> Khôi phục mốc này
-              </button>
+              {confirmRestore ? (
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <span className="text-[11.5px] text-ink-3">Khôi phục mốc này?</span>
+                  <button
+                    type="button"
+                    disabled={restoring}
+                    onClick={() => void handleRestore()}
+                    className="inline-flex h-8 items-center gap-1 rounded-md bg-accent px-3 text-[12px] font-semibold text-white hover:bg-accent-hover disabled:opacity-40"
+                  >
+                    {restoring ? <Loader2 className="size-3.5 animate-spin" /> : null}
+                    Xác nhận
+                  </button>
+                  <button
+                    type="button"
+                    disabled={restoring}
+                    onClick={() => setConfirmRestore(false)}
+                    className="inline-flex h-8 items-center rounded-md border border-line bg-surface px-2.5 text-[12px] text-ink-2 hover:bg-surface-2"
+                  >
+                    Huỷ
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={!selected || restoring}
+                  onClick={() => setConfirmRestore(true)}
+                  className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-accent bg-accent-soft/60 px-3 text-[12px] font-semibold text-accent hover:bg-accent hover:text-white disabled:opacity-40"
+                >
+                  <RotateCcw className="size-3.5" /> Khôi phục mốc này
+                </button>
+              )}
             </div>
-            <div className="min-h-0 flex-1 overflow-y-auto p-6 text-[#111]">
+            <div className="min-h-0 flex-1 overflow-y-auto p-6">
               {selected ? (
-                <div className="doc-page max-w-none" dangerouslySetInnerHTML={{ __html: previewHtml }} />
+                <div className="doc-page doc-page-paper mx-auto max-w-none rounded-sm border border-line p-6" dangerouslySetInnerHTML={{ __html: previewHtml }} />
               ) : (
                 <div className="grid h-full place-items-center text-sm text-ink-3">
                   Chọn một mốc bên trái để xem lại nội dung.

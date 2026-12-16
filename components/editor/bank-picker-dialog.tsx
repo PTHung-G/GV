@@ -195,7 +195,7 @@ export function BankPickerDialog({
               <label
                 key={q.id}
                 className={`flex cursor-pointer items-start gap-2.5 rounded-md border p-3 text-sm transition-colors ${
-                  checked ? 'border-accent bg-accent-soft' : 'border-line bg-white hover:bg-surface-2'
+                  checked ? 'border-accent bg-accent-soft' : 'border-line bg-surface hover:bg-surface-2'
                 }`}
               >
                 <input

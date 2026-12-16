@@ -278,30 +278,18 @@ export function PresentationOverlay({
       aria-modal="true"
       aria-label="Chế độ chữa bài & trình chiếu lớp học"
       data-presentation-overlay=""
-      className={cn(
-        'fixed inset-0 z-50 flex flex-col transition-colors',
-        darkBoard ? 'bg-[#0F172A] text-[#F1F5F9]' : 'bg-[#F8FAFC] text-[#0F172A]',
-      )}
+      data-theme={darkBoard ? 'dark' : 'light'}
+      className="fixed inset-0 z-50 flex flex-col bg-surface-2 text-ink transition-colors"
     >
       {/* Top classroom control bar */}
-      <header
-        className={cn(
-          'flex h-13 shrink-0 items-center justify-between gap-2 border-b px-3 sm:px-5',
-          darkBoard ? 'border-slate-800 bg-[#1E293B]' : 'border-slate-200 bg-white',
-        )}
-      >
+      <header className="flex h-13 shrink-0 items-center justify-between gap-2 border-b border-line bg-surface px-3 sm:px-5">
         <div className="flex min-w-0 items-center gap-2.5">
-          <span
-            className={cn(
-              'grid size-8 shrink-0 place-items-center rounded-lg',
-              darkBoard ? 'bg-indigo-500/20 text-indigo-300' : 'bg-accent-soft text-accent',
-            )}
-          >
+          <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-accent-soft text-accent">
             <Presentation className="size-4" aria-hidden />
           </span>
           <div className="min-w-0">
             <h2 className="truncate text-[14px] font-semibold">{title || 'Trình chiếu chữa bài'}</h2>
-            <p className={cn('text-[11px]', darkBoard ? 'text-slate-400' : 'text-slate-500')}>
+            <p className="text-[11px] text-ink-3">
               {slides.length > 0
                 ? `${slides.length} câu hỏi · Phím ←/→ chuyển câu · Space hiện đáp án · Esc thoát`
                 : 'Chế độ trình chiếu phóng to'}
@@ -312,24 +300,15 @@ export function PresentationOverlay({
         <div className="flex shrink-0 items-center gap-1.5">
           {/* Slide vs Scroll toggle */}
           {slides.length > 0 ? (
-            <div
-              className={cn(
-                'hidden items-center rounded-lg border p-0.5 text-[11.5px] font-medium sm:flex',
-                darkBoard ? 'border-slate-700 bg-slate-900/60' : 'border-slate-200 bg-slate-100',
-              )}
-            >
+            <div className="hidden items-center rounded-lg border border-line bg-surface-2 p-0.5 text-[11.5px] font-medium sm:flex">
               <button
                 type="button"
                 onClick={() => setViewMode('slide')}
                 className={cn(
                   'inline-flex items-center gap-1 rounded-md px-2.5 py-1 transition-colors',
                   viewMode === 'slide'
-                    ? darkBoard
-                      ? 'bg-indigo-600 text-white'
-                      : 'bg-white text-slate-900 shadow-xs'
-                    : darkBoard
-                      ? 'text-slate-400 hover:text-white'
-                      : 'text-slate-600 hover:text-slate-900',
+                    ? 'bg-accent text-white shadow-xs'
+                    : 'text-ink-3 hover:text-ink',
                 )}
               >
                 <Presentation className="size-3.5" /> Từng câu
@@ -340,12 +319,8 @@ export function PresentationOverlay({
                 className={cn(
                   'inline-flex items-center gap-1 rounded-md px-2.5 py-1 transition-colors',
                   viewMode === 'scroll'
-                    ? darkBoard
-                      ? 'bg-indigo-600 text-white'
-                      : 'bg-white text-slate-900 shadow-xs'
-                    : darkBoard
-                      ? 'text-slate-400 hover:text-white'
-                      : 'text-slate-600 hover:text-slate-900',
+                    ? 'bg-accent text-white shadow-xs'
+                    : 'text-ink-3 hover:text-ink',
                 )}
               >
                 <LayoutList className="size-3.5" /> Cả đề
@@ -354,19 +329,14 @@ export function PresentationOverlay({
           ) : null}
 
           {/* Font size adjuster */}
-          <div
-            className={cn(
-              'flex items-center rounded-lg border',
-              darkBoard ? 'border-slate-700 bg-slate-900/60' : 'border-slate-200 bg-slate-50',
-            )}
-          >
+          <div className="flex items-center rounded-lg border border-line bg-surface-2">
             <button
               type="button"
               aria-label="Giảm cỡ chữ"
               title="Giảm cỡ chữ (-)"
               disabled={scaleIdx === 0}
               onClick={() => setScaleIdx((s) => Math.max(0, s - 1))}
-              className="grid size-8 place-items-center rounded-l-lg hover:bg-black/5 disabled:opacity-35"
+              className="grid size-8 place-items-center rounded-l-lg hover:bg-surface-3 disabled:opacity-35"
             >
               <Minus className="size-3.5" />
             </button>
@@ -379,7 +349,7 @@ export function PresentationOverlay({
               title="Tăng cỡ chữ (+)"
               disabled={scaleIdx === FONT_SCALES.length - 1}
               onClick={() => setScaleIdx((s) => Math.min(FONT_SCALES.length - 1, s + 1))}
-              className="grid size-8 place-items-center rounded-r-lg hover:bg-black/5 disabled:opacity-35"
+              className="grid size-8 place-items-center rounded-r-lg hover:bg-surface-3 disabled:opacity-35"
             >
               <Plus className="size-3.5" />
             </button>
@@ -392,10 +362,8 @@ export function PresentationOverlay({
             title={darkBoard ? 'Nền sáng' : 'Bảng tối chống chói'}
             onClick={() => setDarkBoard((v) => !v)}
             className={cn(
-              'grid size-8 place-items-center rounded-lg border transition-colors',
-              darkBoard
-                ? 'border-slate-700 bg-slate-800 text-amber-300 hover:bg-slate-700'
-                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100',
+              'grid size-8 place-items-center rounded-lg border border-line bg-surface transition-colors hover:bg-surface-3',
+              darkBoard ? 'text-warn' : 'text-ink-2',
             )}
           >
             {darkBoard ? <Sun className="size-4" /> : <Moon className="size-4" />}
@@ -407,12 +375,7 @@ export function PresentationOverlay({
             aria-label={isFullscreen ? 'Thu nhỏ màn hình' : 'Toàn màn hình'}
             title="Toàn màn hình (F)"
             onClick={toggleFullscreen}
-            className={cn(
-              'hidden size-8 place-items-center rounded-lg border transition-colors sm:grid',
-              darkBoard
-                ? 'border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700'
-                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100',
-            )}
+            className="hidden size-8 place-items-center rounded-lg border border-line bg-surface text-ink-2 transition-colors hover:bg-surface-3 hover:text-ink sm:grid"
           >
             {isFullscreen ? <Minimize2 className="size-4" /> : <Maximize2 className="size-4" />}
           </button>
@@ -421,12 +384,7 @@ export function PresentationOverlay({
           <button
             type="button"
             onClick={handleClose}
-            className={cn(
-              'inline-flex h-8 items-center gap-1 rounded-lg px-3 text-[12.5px] font-semibold transition-colors',
-              darkBoard
-                ? 'bg-slate-700 text-white hover:bg-slate-600'
-                : 'bg-slate-900 text-white hover:bg-slate-800',
-            )}
+            className="inline-flex h-8 items-center gap-1 rounded-lg bg-ink px-3 text-[12.5px] font-semibold text-surface transition-opacity hover:opacity-90"
           >
             <X className="size-3.5" />
             <span>Thoát</span>
@@ -437,7 +395,7 @@ export function PresentationOverlay({
       {/* Main projection stage */}
       <main className="min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-10 sm:py-8">
         {slides.length === 0 ? (
-          <div className="mx-auto max-w-4xl rounded-2xl border border-slate-200 bg-white p-8 text-slate-900 shadow-sm">
+          <div className="mx-auto max-w-4xl rounded-lg border border-line bg-surface p-8 text-ink shadow-sm">
             {examHtml.replace(/<[^>]+>/g, '').trim() ? (
               <div
                 style={{ fontSize: `${fontScale}%` }}
@@ -447,7 +405,7 @@ export function PresentationOverlay({
                 }}
               />
             ) : (
-              <p className="py-12 text-center text-base text-slate-500">
+              <p className="py-12 text-center text-base text-ink-3">
                 Đề thi chưa có nội dung câu hỏi để trình chiếu.
               </p>
             )}
@@ -455,10 +413,8 @@ export function PresentationOverlay({
         ) : viewMode === 'scroll' ? (
           <div
             className={cn(
-              'mx-auto max-w-5xl rounded-2xl border p-6 shadow-sm sm:p-10',
-              darkBoard
-                ? 'border-slate-800 bg-[#1E293B] text-slate-100 [&_figure_svg]:rounded-lg [&_figure_svg]:bg-white [&_figure_svg]:p-2'
-                : 'border-slate-200 bg-white text-slate-900',
+              'mx-auto max-w-5xl rounded-lg border border-line bg-surface p-6 text-ink shadow-sm sm:p-10',
+              darkBoard && '[&_figure_svg]:rounded-lg [&_figure_svg]:bg-white [&_figure_svg]:p-2',
             )}
           >
             <div
@@ -472,33 +428,16 @@ export function PresentationOverlay({
             {/* Slide meta header */}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
-                <span
-                  className={cn(
-                    'rounded-full px-3 py-1 text-xs font-bold tracking-wide uppercase',
-                    darkBoard ? 'bg-indigo-500/20 text-indigo-300' : 'bg-accent-soft text-accent',
-                  )}
-                >
+                <span className="rounded-full bg-accent-soft px-3 py-1 text-xs font-bold tracking-wide text-accent uppercase">
                   {currentSlide.label} / {slides.length}
                 </span>
                 {currentSlide.sectionTitle ? (
-                  <span
-                    className={cn(
-                      'text-xs font-semibold',
-                      darkBoard ? 'text-slate-300' : 'text-slate-600',
-                    )}
-                  >
+                  <span className="text-xs font-semibold text-ink-2">
                     {currentSlide.sectionTitle}
                   </span>
                 ) : null}
                 {currentSlide.answerKey?.points ? (
-                  <span
-                    className={cn(
-                      'rounded-full border px-2.5 py-0.5 text-xs font-medium',
-                      darkBoard
-                        ? 'border-slate-700 bg-slate-800 text-slate-300'
-                        : 'border-slate-200 bg-white text-slate-600',
-                    )}
-                  >
+                  <span className="rounded-full border border-line bg-surface px-2.5 py-0.5 text-xs font-medium text-ink-2">
                     {currentSlide.answerKey.points} điểm
                   </span>
                 ) : null}
@@ -512,9 +451,7 @@ export function PresentationOverlay({
                   className={cn(
                     'inline-flex h-9 items-center gap-2 rounded-lg px-4 text-[13px] font-semibold transition-colors',
                     isRevealed
-                      ? darkBoard
-                        ? 'bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30'
-                        : 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200'
+                      ? 'bg-ok-soft text-ok hover:opacity-90'
                       : 'bg-accent text-white hover:bg-accent-hover',
                   )}
                 >
@@ -540,12 +477,7 @@ export function PresentationOverlay({
             {currentSlide.contextHtml ? (
               <div
                 style={{ fontSize: `${Math.max(105, fontScale - 15)}%` }}
-                className={cn(
-                  'rounded-xl border p-5 leading-relaxed',
-                  darkBoard
-                    ? 'border-slate-700 bg-slate-800/70 text-slate-200'
-                    : 'border-slate-200 bg-slate-50 text-slate-800',
-                )}
+                className="rounded-lg border border-line bg-surface-3/60 p-5 leading-relaxed text-ink"
                 dangerouslySetInnerHTML={{ __html: currentSlide.contextHtml }}
               />
             ) : null}
@@ -553,15 +485,13 @@ export function PresentationOverlay({
             {/* Enlarged Question Card */}
             <article
               className={cn(
-                'rounded-2xl border p-6 shadow-sm sm:p-10',
-                darkBoard
-                  ? 'border-slate-800 bg-[#1E293B] text-slate-100 [&_figure_svg]:rounded-lg [&_figure_svg]:bg-white [&_figure_svg]:p-3 [&_table]:border-slate-600 [&_td]:border-slate-600 [&_th]:border-slate-600'
-                  : 'border-slate-200 bg-white text-slate-900',
+                'rounded-lg border border-line bg-surface p-6 text-ink shadow-sm sm:p-10 [&_table]:border-line-strong [&_td]:border-line-strong [&_th]:border-line-strong',
+                darkBoard && '[&_figure_svg]:rounded-lg [&_figure_svg]:bg-white [&_figure_svg]:p-3',
               )}
             >
               <div
                 style={{ fontSize: `${fontScale}%` }}
-                className="leading-[1.65] [&_figure]:my-5 [&_figure_img]:mx-auto [&_figure_img]:max-h-[420px] [&_figure_img]:rounded-lg [&_figure_svg]:mx-auto [&_figure_svg]:max-h-[380px] [&_figure_svg]:w-auto [&_p]:mb-3 [&_table]:my-4 [&_table]:w-full [&_table]:border-collapse [&_td]:border [&_td]:px-3 [&_td]:py-2 [&_th]:border [&_th]:px-3 [&_th]:py-2 [&_.doc-grid]:mt-4 [&_.doc-grid]:grid [&_.doc-grid]:grid-cols-1 [&_.doc-grid]:gap-3 sm:[&_.doc-grid]:grid-cols-2 [&_.doc-grid-cell]:rounded-xl [&_.doc-grid-cell]:border [&_.doc-grid-cell]:border-current/15 [&_.doc-grid-cell]:px-4 [&_.doc-grid-cell]:py-2.5"
+                className="leading-[1.65] [&_figure]:my-5 [&_figure_img]:mx-auto [&_figure_img]:max-h-[420px] [&_figure_img]:rounded-lg [&_figure_svg]:mx-auto [&_figure_svg]:max-h-[380px] [&_figure_svg]:w-auto [&_p]:mb-3 [&_table]:my-4 [&_table]:w-full [&_table]:border-collapse [&_td]:border [&_td]:px-3 [&_td]:py-2 [&_th]:border [&_th]:px-3 [&_th]:py-2 [&_.doc-grid]:mt-4 [&_.doc-grid]:grid [&_.doc-grid]:grid-cols-1 [&_.doc-grid]:gap-3 sm:[&_.doc-grid]:grid-cols-2 [&_.doc-grid-cell]:rounded-lg [&_.doc-grid-cell]:border [&_.doc-grid-cell]:border-current/15 [&_.doc-grid-cell]:px-4 [&_.doc-grid-cell]:py-2.5"
                 dangerouslySetInnerHTML={{ __html: currentSlide.renderedHtml }}
               />
             </article>
@@ -570,20 +500,15 @@ export function PresentationOverlay({
             {isRevealed && currentSlide.answerKey ? (
               <section
                 data-presentation-answer=""
-                className={cn(
-                  'rounded-2xl border-2 p-6 sm:p-8',
-                  darkBoard
-                    ? 'border-emerald-500/50 bg-emerald-950/40 text-emerald-50'
-                    : 'border-emerald-500/40 bg-emerald-50/90 text-emerald-950',
-                )}
+                className="rounded-lg border-2 border-ok/40 bg-ok-soft p-6 text-ink sm:p-8"
               >
                 <div className="mb-3 flex flex-wrap items-center gap-2">
-                  <CheckCircle2 className="size-5 shrink-0 text-emerald-500" />
+                  <CheckCircle2 className="size-5 shrink-0 text-ok" />
                   <h3 className="text-base font-bold">
                     Đáp án &amp; Hướng dẫn chấm ({currentSlide.answerKey.label})
                   </h3>
                   {currentSlide.answerKey.points ? (
-                    <span className="rounded-full bg-emerald-600 px-2.5 py-0.5 text-xs font-semibold text-white">
+                    <span className="rounded-full bg-ok px-2.5 py-0.5 text-xs font-semibold text-white">
                       {currentSlide.answerKey.points} điểm
                     </span>
                   ) : null}
@@ -600,14 +525,8 @@ export function PresentationOverlay({
                         <div
                           key={k}
                           className={cn(
-                            'rounded-xl border px-3.5 py-2 font-semibold',
-                            val
-                              ? darkBoard
-                                ? 'border-emerald-500/40 bg-emerald-900/40 text-emerald-200'
-                                : 'border-emerald-300 bg-white text-emerald-800'
-                              : darkBoard
-                                ? 'border-rose-500/40 bg-rose-900/30 text-rose-200'
-                                : 'border-rose-200 bg-white text-rose-700',
+                            'rounded-lg border bg-surface px-3.5 py-2 font-semibold',
+                            val ? 'border-ok/40 text-ok' : 'border-danger/40 text-danger',
                           )}
                         >
                           {k}) {val ? 'Đúng' : 'Sai'}
@@ -620,7 +539,7 @@ export function PresentationOverlay({
                     style={{ fontSize: `${Math.max(115, fontScale - 5)}%` }}
                     className="mb-3 flex items-baseline gap-2.5 font-semibold"
                   >
-                    <KeyRound className="size-5 shrink-0 text-emerald-500" />
+                    <KeyRound className="size-5 shrink-0 text-ok" />
                     <div
                       dangerouslySetInnerHTML={{
                         __html: renderKeyText(currentSlide.answerKey.answer),
@@ -632,7 +551,7 @@ export function PresentationOverlay({
                 {currentSlide.answerKey.steps?.length ? (
                   <ol
                     style={{ fontSize: `${Math.max(105, fontScale - 15)}%` }}
-                    className="mt-3 space-y-2 border-t border-emerald-500/20 pt-3 leading-relaxed"
+                    className="mt-3 space-y-2 border-t border-ok/25 pt-3 leading-relaxed"
                   >
                     {currentSlide.answerKey.steps.map((step, i) => (
                       <li key={i} className="flex items-start justify-between gap-4">
@@ -641,7 +560,7 @@ export function PresentationOverlay({
                           dangerouslySetInnerHTML={{ __html: renderKeyText(step.text) }}
                         />
                         {step.points ? (
-                          <span className="shrink-0 rounded-md bg-emerald-600/15 px-2 py-0.5 text-sm font-semibold text-emerald-700 dark:text-emerald-300">
+                          <span className="shrink-0 rounded-md bg-ok/15 px-2 py-0.5 text-sm font-semibold text-ok">
                             {step.points} đ
                           </span>
                         ) : null}
@@ -657,22 +576,12 @@ export function PresentationOverlay({
 
       {/* Bottom Question Navigator Strip (Slide mode only) */}
       {viewMode === 'slide' && slides.length > 0 ? (
-        <footer
-          className={cn(
-            'flex shrink-0 items-center justify-between gap-3 border-t px-3 py-2.5 sm:px-5',
-            darkBoard ? 'border-slate-800 bg-[#1E293B]' : 'border-slate-200 bg-white',
-          )}
-        >
+        <footer className="flex shrink-0 items-center justify-between gap-3 border-t border-line bg-surface px-3 py-2.5 sm:px-5">
           <button
             type="button"
             disabled={currentIndex === 0}
             onClick={() => setCurrentIndex((i) => Math.max(0, i - 1))}
-            className={cn(
-              'inline-flex h-9 shrink-0 items-center gap-1 rounded-lg border px-3 text-[13px] font-medium transition-colors disabled:opacity-35',
-              darkBoard
-                ? 'border-slate-700 bg-slate-800 text-slate-100 hover:bg-slate-700'
-                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100',
-            )}
+            className="inline-flex h-9 shrink-0 items-center gap-1 rounded-lg border border-line bg-surface px-3 text-[13px] font-medium text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink disabled:opacity-35"
           >
             <ChevronLeft className="size-4" />
             <span className="hidden sm:inline">Câu trước</span>
@@ -692,12 +601,8 @@ export function PresentationOverlay({
                     active
                       ? 'bg-accent text-white shadow-xs'
                       : revealed
-                        ? darkBoard
-                          ? 'bg-emerald-900/50 text-emerald-300 hover:bg-emerald-800/60'
-                          : 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200'
-                        : darkBoard
-                          ? 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200',
+                        ? 'bg-ok-soft text-ok hover:opacity-85'
+                        : 'bg-surface-2 text-ink-2 hover:bg-surface-3 hover:text-ink',
                   )}
                 >
                   {idx + 1}
@@ -710,12 +615,7 @@ export function PresentationOverlay({
             type="button"
             disabled={currentIndex >= slides.length - 1}
             onClick={() => setCurrentIndex((i) => Math.min(slides.length - 1, i + 1))}
-            className={cn(
-              'inline-flex h-9 shrink-0 items-center gap-1 rounded-lg border px-3 text-[13px] font-medium transition-colors disabled:opacity-35',
-              darkBoard
-                ? 'border-slate-700 bg-slate-800 text-slate-100 hover:bg-slate-700'
-                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100',
-            )}
+            className="inline-flex h-9 shrink-0 items-center gap-1 rounded-lg border border-line bg-surface px-3 text-[13px] font-medium text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink disabled:opacity-35"
           >
             <span className="hidden sm:inline">Câu tiếp</span>
             <ChevronRight className="size-4" />

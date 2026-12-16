@@ -85,38 +85,92 @@ export function FindReplaceBar({
     return out;
   }, [surfaceRef, query, caseSensitive]);
 
-  const selectMatch = useCallback((m: TextMatch | undefined) => {
-    if (!m) return;
-    const range = document.createRange();
-    try {
-      range.setStart(m.node, m.start);
-      range.setEnd(m.node, m.end);
-      const sel = window.getSelection();
-      if (sel) {
-        sel.removeAllRanges();
-        sel.addRange(range);
+  const applyHighlights = useCallback((matches: TextMatch[], activeIdx: number) => {
+    const css = (globalThis as { CSS?: { highlights?: Map<string, unknown> } }).CSS;
+    const HighlightCtor = (globalThis as { Highlight?: new (...ranges: Range[]) => unknown }).Highlight;
+    if (!css?.highlights || !HighlightCtor) return false;
+    css.highlights.delete('sdt-find');
+    css.highlights.delete('sdt-find-active');
+    if (!matches.length) return true;
+    const otherRanges: Range[] = [];
+    let activeRange: Range | null = null;
+    for (let i = 0; i < matches.length; i += 1) {
+      const m = matches[i];
+      try {
+        const r = document.createRange();
+        r.setStart(m.node, m.start);
+        r.setEnd(m.node, m.end);
+        if (i === activeIdx) activeRange = r;
+        else otherRanges.push(r);
+      } catch {
+        /* ignore detached node */
       }
-      m.node.parentElement?.scrollIntoView({ block: 'center', behavior: 'smooth' });
-    } catch {
-      /* ignore detached node */
     }
+    if (otherRanges.length) css.highlights.set('sdt-find', new HighlightCtor(...otherRanges));
+    if (activeRange) css.highlights.set('sdt-find-active', new HighlightCtor(activeRange));
+    return true;
   }, []);
 
+  const clearHighlights = useCallback(() => {
+    const css = (globalThis as { CSS?: { highlights?: Map<string, unknown> } }).CSS;
+    css?.highlights?.delete('sdt-find');
+    css?.highlights?.delete('sdt-find-active');
+  }, []);
+
+  useEffect(() => clearHighlights, [clearHighlights]);
+
+  const revealMatch = useCallback(
+    (matches: TextMatch[], activeIdx: number, moveSelection: boolean) => {
+      const highlighted = applyHighlights(matches, activeIdx);
+      const m = matches[activeIdx];
+      if (!m) return;
+      try {
+        if (moveSelection || !highlighted) {
+          const prevFocus = document.activeElement as HTMLElement | null;
+          if (moveSelection) {
+            const range = document.createRange();
+            range.setStart(m.node, m.start);
+            range.setEnd(m.node, m.end);
+            const sel = window.getSelection();
+            if (sel) {
+              sel.removeAllRanges();
+              sel.addRange(range);
+            }
+          }
+          if (prevFocus && prevFocus === inputRef.current) {
+            prevFocus.focus();
+          }
+        }
+        m.node.parentElement?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      } catch {
+        /* ignore detached node */
+      }
+    },
+    [applyHighlights],
+  );
+
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      clearHighlights();
+      return;
+    }
     const matches = computeMatches();
     setMatchCount(matches.length);
     setMatchIndex(0);
-    if (matches.length) selectMatch(matches[0]);
-  }, [open, query, caseSensitive, computeMatches, selectMatch]);
+    if (matches.length) revealMatch(matches, 0, false);
+    else clearHighlights();
+  }, [open, query, caseSensitive, computeMatches, revealMatch, clearHighlights]);
 
   const step = (delta: 1 | -1) => {
     const matches = computeMatches();
     setMatchCount(matches.length);
-    if (!matches.length) return;
+    if (!matches.length) {
+      clearHighlights();
+      return;
+    }
     const next = (matchIndex + delta + matches.length) % matches.length;
     setMatchIndex(next);
-    selectMatch(matches[next]);
+    revealMatch(matches, next, true);
   };
 
   const replaceCurrent = () => {
@@ -132,7 +186,10 @@ export function FindReplaceBar({
     if (after.length) {
       const nextIdx = Math.min(idx, after.length - 1);
       setMatchIndex(nextIdx);
-      selectMatch(after[nextIdx]);
+      revealMatch(after, nextIdx, false);
+    } else {
+      setMatchIndex(0);
+      clearHighlights();
     }
   };
 
@@ -148,8 +205,11 @@ export function FindReplaceBar({
       m.node.nodeValue = raw.slice(0, m.start) + replacement + raw.slice(m.end);
     }
     onMutate();
-    setMatchCount(0);
+    const remaining = computeMatches();
+    setMatchCount(remaining.length);
     setMatchIndex(0);
+    if (remaining.length) revealMatch(remaining, 0, false);
+    else clearHighlights();
   };
 
   if (!open) return null;

@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { StructuredExam } from '@/lib/structured-exam';
 
 export type HistorySnapshot = {
@@ -82,11 +82,34 @@ function cloneSnapshot(s: HistorySnapshot): HistorySnapshot {
 export function useEditorHistory(debounceMs = 600) {
   const stackRef = useRef<EditorHistoryStack>(new EditorHistoryStack());
   const typingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingGetter = useRef<(() => HistorySnapshot) | null>(null);
   const [availability, setAvailability] = useState({ canUndo: false, canRedo: false });
 
   const sync = useCallback(() => {
     const stack = stackRef.current;
     setAvailability({ canUndo: stack.canUndo, canRedo: stack.canRedo });
+  }, []);
+
+  const flushPending = useCallback(() => {
+    if (typingTimer.current) {
+      clearTimeout(typingTimer.current);
+      typingTimer.current = null;
+    }
+    if (pendingGetter.current) {
+      const getter = pendingGetter.current;
+      pendingGetter.current = null;
+      stackRef.current.push(getter());
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (typingTimer.current) {
+        clearTimeout(typingTimer.current);
+        typingTimer.current = null;
+      }
+      pendingGetter.current = null;
+    };
   }, []);
 
   const reset = useCallback(
@@ -95,6 +118,7 @@ export function useEditorHistory(debounceMs = 600) {
         clearTimeout(typingTimer.current);
         typingTimer.current = null;
       }
+      pendingGetter.current = null;
       stackRef.current.reset(snapshot);
       sync();
     },
@@ -103,22 +127,22 @@ export function useEditorHistory(debounceMs = 600) {
 
   const pushSnapshot = useCallback(
     (snapshot: HistorySnapshot) => {
-      if (typingTimer.current) {
-        clearTimeout(typingTimer.current);
-        typingTimer.current = null;
-      }
+      flushPending();
       stackRef.current.push(snapshot);
       sync();
     },
-    [sync],
+    [flushPending, sync],
   );
 
   const recordTyping = useCallback(
     (getSnapshot: () => HistorySnapshot) => {
+      pendingGetter.current = getSnapshot;
       if (typingTimer.current) clearTimeout(typingTimer.current);
       typingTimer.current = setTimeout(() => {
         typingTimer.current = null;
-        stackRef.current.push(getSnapshot());
+        const getter = pendingGetter.current;
+        pendingGetter.current = null;
+        if (getter) stackRef.current.push(getter());
         sync();
       }, debounceMs);
     },
@@ -126,20 +150,18 @@ export function useEditorHistory(debounceMs = 600) {
   );
 
   const undo = useCallback((): HistorySnapshot | null => {
-    if (typingTimer.current) {
-      clearTimeout(typingTimer.current);
-      typingTimer.current = null;
-    }
+    flushPending();
     const snap = stackRef.current.undo();
     sync();
     return snap;
-  }, [sync]);
+  }, [flushPending, sync]);
 
   const redo = useCallback((): HistorySnapshot | null => {
     if (typingTimer.current) {
       clearTimeout(typingTimer.current);
       typingTimer.current = null;
     }
+    pendingGetter.current = null;
     const snap = stackRef.current.redo();
     sync();
     return snap;

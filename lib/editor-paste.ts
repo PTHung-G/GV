@@ -94,10 +94,19 @@ function normalizeElement(el: Element): void {
       attrs.push({ name: 'alt', value: attr.value.slice(0, 200) });
       continue;
     }
+    if (name === 'data-latex') {
+      const val = attr.value.trim();
+      if (val && val.length <= 2000) attrs.push({ name: 'data-latex', value: val });
+      continue;
+    }
+    if (name === 'data-columns' && /^[1-4]$/.test(attr.value.trim())) {
+      attrs.push({ name: 'data-columns', value: attr.value.trim() });
+      continue;
+    }
     if (name === 'class') {
       const safeCls = attr.value
         .split(/\s+/)
-        .filter((c) => /^doc-(?:header|header-col|grid|grid-cell|question|boxed)$/.test(c))
+        .filter((c) => /^doc-[a-z0-9-]+$/.test(c))
         .join(' ');
       if (safeCls) attrs.push({ name: 'class', value: safeCls });
     }

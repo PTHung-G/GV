@@ -211,25 +211,37 @@ function findElement(root: Element, predicate: (el: Element) => boolean): Elemen
 
 /** Converts the inner body of an mhchem `\ce{...}` expression into standard LaTeX for OMML. */
 function convertMhchemBody(body: string): string {
-  // Replace reaction arrows with optional [above][below] conditions.
+  // Stash reaction arrows (including spaced conditions like ->[t^o, xt] or ->[][t^o])
+  // before whitespace splitting so arrow parameters are never mangled as formulas.
+  const arrowPlaceholders: string[] = [];
+  const stashArrow = (tex: string) => {
+    const idx = arrowPlaceholders.length;
+    arrowPlaceholders.push(tex);
+    return ` @@ARROW${idx}@@ `;
+  };
   let out = body
-    .replace(/<=>|<->/g, ' \\rightleftharpoons ')
+    .replace(/<=>|<->/g, () => stashArrow('\\rightleftharpoons'))
     .replace(/->\[([^\]]*)\]\[([^\]]*)\]/g, (_m, a: string, b: string) => {
       const above = a.trim();
       const below = b.trim();
-      if (above && below) return ` \\xrightarrow[${below}]{${above}} `;
-      if (above) return ` \\xrightarrow{${above}} `;
-      return ' \\to ';
+      if (above && below) return stashArrow(`\\xrightarrow[${below}]{${above}}`);
+      if (above) return stashArrow(`\\xrightarrow{${above}}`);
+      if (below) return stashArrow(`\\xrightarrow[${below}]{}`);
+      return stashArrow('\\to');
     })
-    .replace(/->\[([^\]]*)\]/g, (_m, a: string) => ` \\xrightarrow{${a.trim()}} `)
-    .replace(/->/g, ' \\to ')
-    .replace(/<-/g, ' \\leftarrow ');
+    .replace(/->\[([^\]]*)\]/g, (_m, a: string) => {
+      const above = a.trim();
+      return stashArrow(above ? `\\xrightarrow{${above}}` : '\\to');
+    })
+    .replace(/->/g, () => stashArrow('\\to'))
+    .replace(/<-/g, () => stashArrow('\\leftarrow'));
 
   // Process whitespace-separated tokens so coefficients stay normal while formulas become upright.
   const tokens = out.split(/(\s+)/);
   out = tokens
     .map((tok) => {
       if (!tok || /^\s+$/.test(tok)) return tok;
+      if (/^@@ARROW\d+@@$/.test(tok)) return tok;
       if (tok === '^' || tok === '(^)') return '\\uparrow';
       if (tok === 'v' || tok === '(v)') return '\\downarrow';
       if (tok.startsWith('\\') || tok === '+' || tok === '-' || tok === '=') return tok;
@@ -301,7 +313,10 @@ function convertMhchemBody(body: string): string {
     })
     .join('');
 
-  return out.replace(/\s{2,}/g, ' ').trim();
+  return out
+    .replace(/@@ARROW(\d+)@@/g, (_m, i: string) => arrowPlaceholders[Number(i)] ?? '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
 }
 
 function expandCeCommands(tex: string): string {
@@ -1146,6 +1161,18 @@ async function convertHtmlTable(el: Element, ctx: ExportContext): Promise<DocxBl
 }
 
 function convertDottedLines(el: Element, ctx: ExportContext): DocxBlock[] {
+  const cls = classesOf(el);
+  if (cls.has('doc-dotted-line') && !cls.has('doc-dotted-lines')) {
+    return [
+      new Paragraph({
+        spacing: { before: 120, after: 60, line: ctx.twipsLine },
+        border: {
+          bottom: { style: BorderStyle.DOTTED, size: 6, color: '555555', space: 2 },
+        },
+        children: [makeTextRun('', {}, ctx)],
+      }),
+    ];
+  }
   const lineNodes = (el.childNodes ?? []).filter(
     (c): c is Element => isElement(c) && classesOf(c).has('doc-dotted-line'),
   );
@@ -1163,6 +1190,119 @@ function convertDottedLines(el: Element, ctx: ExportContext): DocxBlock[] {
     );
   }
   return out;
+}
+
+function hasMediaDescendant(nodes: ChildNode[]): boolean {
+  for (const n of nodes) {
+    if (!isElement(n)) continue;
+    const t = n.tagName.toLowerCase();
+    if (t === 'img' || t === 'svg' || t === 'figure') return true;
+    if (n.childNodes?.length && hasMediaDescendant(n.childNodes)) return true;
+  }
+  return false;
+}
+
+async function convertListNode(
+  listEl: Element,
+  inheritedStyle: RunStyle,
+  ctx: ExportContext,
+  depth = 0,
+): Promise<DocxBlock[]> {
+  const tag = listEl.tagName.toLowerCase();
+  const startAttr = Number(attrOf(listEl, 'start'));
+  let idx = tag === 'ol' && Number.isInteger(startAttr) ? startAttr : 1;
+  const indentLeft = 420 + depth * 320;
+  const blocks: DocxBlock[] = [];
+
+  for (const child of listEl.childNodes ?? []) {
+    if (!isElement(child) || child.tagName.toLowerCase() !== 'li') continue;
+    const bullet = depth === 0 ? '• ' : depth === 1 ? '◦ ' : '▪ ';
+    const prefix = tag === 'ol' ? `${idx}. ` : bullet;
+    idx += 1;
+
+    const inlineParts: ChildNode[] = [];
+    const nestedLists: Element[] = [];
+    for (const sub of child.childNodes ?? []) {
+      if (isElement(sub) && (sub.tagName.toLowerCase() === 'ul' || sub.tagName.toLowerCase() === 'ol')) {
+        nestedLists.push(sub);
+      } else {
+        inlineParts.push(sub);
+      }
+    }
+
+    if (hasMediaDescendant(inlineParts)) {
+      const innerBlocks = await convertElementList(inlineParts, inheritedStyle, ctx);
+      if (innerBlocks.length) blocks.push(...innerBlocks);
+    } else {
+      const runs = [
+        makeTextRun(prefix, inheritedStyle, ctx),
+        ...collectInlineRuns(inlineParts, inheritedStyle, ctx),
+      ];
+      blocks.push(
+        makeParagraph(runs, ctx, {
+          indent: { left: indentLeft, hanging: 220 },
+          spacing: { before: 20, after: 60, line: ctx.twipsLine },
+        }),
+      );
+    }
+    for (const nested of nestedLists) {
+      blocks.push(...(await convertListNode(nested, inheritedStyle, ctx, depth + 1)));
+    }
+  }
+  return blocks;
+}
+
+function wrapStyledContainer(
+  innerBlocks: DocxBlock[],
+  kind: 'context' | 'boxed' | 'explanation',
+  ctx: ExportContext,
+): Table {
+  const safeChildren: DocxBlock[] = innerBlocks.length ? [...innerBlocks] : [makeParagraph([], ctx)];
+  if (safeChildren[safeChildren.length - 1] instanceof Table) {
+    safeChildren.push(makeParagraph([], ctx, { spacing: { before: 0, after: 0 } }));
+  }
+  const borders =
+    kind === 'boxed'
+      ? {
+          top: { style: BorderStyle.SINGLE, size: 8, color: '222222' },
+          bottom: { style: BorderStyle.SINGLE, size: 8, color: '222222' },
+          left: { style: BorderStyle.SINGLE, size: 8, color: '222222' },
+          right: { style: BorderStyle.SINGLE, size: 8, color: '222222' },
+        }
+      : kind === 'explanation'
+        ? {
+            top: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+            bottom: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+            left: { style: BorderStyle.SINGLE, size: 12, color: '555555' },
+            right: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+          }
+        : {
+            top: { style: BorderStyle.SINGLE, size: 4, color: 'BBBBBB' },
+            bottom: { style: BorderStyle.SINGLE, size: 4, color: 'BBBBBB' },
+            left: { style: BorderStyle.SINGLE, size: 16, color: '333333' },
+            right: { style: BorderStyle.SINGLE, size: 4, color: 'BBBBBB' },
+          };
+  return new Table({
+    width: { size: 100, type: WidthType.PERCENTAGE },
+    borders: TableBorders.NONE,
+    rows: [
+      new TableRow({
+        children: [
+          new TableCell({
+            borders,
+            shading:
+              kind === 'context'
+                ? { type: ShadingType.CLEAR, color: 'auto', fill: 'F6F7F9' }
+                : kind === 'explanation'
+                  ? { type: ShadingType.CLEAR, color: 'auto', fill: 'FAFAFA' }
+                  : undefined,
+            margins: { top: 80, bottom: 80, left: 160, right: 140 },
+            children: safeChildren,
+          }),
+        ],
+      }),
+    ],
+  });
 }
 
 async function convertElementList(
@@ -1248,22 +1388,7 @@ async function convertElementList(
 
     if (tag === 'ul' || tag === 'ol') {
       flushInline();
-      let idx = 1;
-      for (const child of node.childNodes ?? []) {
-        if (!isElement(child) || child.tagName.toLowerCase() !== 'li') continue;
-        const prefix = tag === 'ol' ? `${idx}. ` : '• ';
-        idx += 1;
-        const runs = [
-          makeTextRun(prefix, inheritedStyle, ctx),
-          ...collectInlineRuns(child.childNodes ?? [], inheritedStyle, ctx),
-        ];
-        blocks.push(
-          makeParagraph(runs, ctx, {
-            indent: { left: 420 },
-            spacing: { before: 20, after: 60, line: ctx.twipsLine },
-          }),
-        );
-      }
+      blocks.push(...(await convertListNode(node, inheritedStyle, ctx, 0)));
       continue;
     }
 
@@ -1291,22 +1416,25 @@ async function convertElementList(
       const hasBlockChildren = (node.childNodes ?? []).some(
         (c) =>
           isElement(c) &&
-          ['p', 'div', 'h1', 'h2', 'h3', 'h4', 'table', 'figure', 'svg', 'img', 'ul', 'ol', 'hr'].includes(
+          ['p', 'div', 'h1', 'h2', 'h3', 'h4', 'table', 'figure', 'svg', 'img', 'ul', 'ol', 'hr', 'blockquote'].includes(
             c.tagName.toLowerCase(),
           ),
       );
+      const isContext = tag === 'blockquote' || cls.has('doc-context');
+      const boxed = cls.has('doc-boxed');
+      const isExplanation = cls.has('doc-explanation');
       if ((tag === 'div' || tag === 'blockquote') && hasBlockChildren) {
         flushInline();
-        blocks.push(...(await convertElementList(node.childNodes ?? [], inheritedStyle, ctx)));
+        const inner = await convertElementList(node.childNodes ?? [], inheritedStyle, ctx);
+        if (boxed || isContext || isExplanation) {
+          blocks.push(wrapStyledContainer(inner, boxed ? 'boxed' : isExplanation ? 'explanation' : 'context', ctx));
+        } else {
+          blocks.push(...inner);
+        }
         continue;
       }
-      // Unwrap inline <p> containing a nested <img>/<svg>
-      if (
-        tag === 'p' &&
-        (node.childNodes ?? []).some(
-          (c) => isElement(c) && ['img', 'svg', 'figure'].includes(c.tagName.toLowerCase()),
-        )
-      ) {
+      // Unwrap inline <p> containing a nested (even span-wrapped) <img>/<svg>/<figure>
+      if (tag === 'p' && hasMediaDescendant(node.childNodes ?? [])) {
         flushInline();
         blocks.push(...(await convertElementList(node.childNodes ?? [], inheritedStyle, ctx)));
         continue;
@@ -1315,27 +1443,13 @@ async function convertElementList(
       flushInline();
       const css = attrOf(node, 'style');
       const alignment = alignmentFromStyle(css);
-      const boxed = cls.has('doc-boxed');
-      const isExplanation = cls.has('doc-explanation');
       const runs = collectInlineRuns(node.childNodes ?? [], inheritedStyle, ctx);
-      blocks.push(
-        makeParagraph(runs, ctx, {
-          alignment,
-          indent: tag === 'blockquote' || isExplanation ? { left: 360 } : undefined,
-          border: boxed
-            ? {
-                top: { style: BorderStyle.SINGLE, size: 6, color: '333333' },
-                bottom: { style: BorderStyle.SINGLE, size: 6, color: '333333' },
-                left: { style: BorderStyle.SINGLE, size: 6, color: '333333' },
-                right: { style: BorderStyle.SINGLE, size: 6, color: '333333' },
-              }
-            : isExplanation
-              ? {
-                  left: { style: BorderStyle.SINGLE, size: 12, color: '555555', space: 6 },
-                }
-              : undefined,
-        }),
-      );
+      const para = makeParagraph(runs, ctx, { alignment });
+      if (boxed || isContext || isExplanation) {
+        blocks.push(wrapStyledContainer([para], boxed ? 'boxed' : isExplanation ? 'explanation' : 'context', ctx));
+      } else {
+        blocks.push(para);
+      }
       continue;
     }
 
@@ -1354,7 +1468,7 @@ export async function buildDocxDocument(options: DocxExportOptions): Promise<Doc
 
   const fontName = settings ? wordFontNameForChoice(settings.font) : 'Times New Roman';
   const defaultHalfPt = settings ? fontSizePtForChoice(settings.fontSize) * 2 : 26; // 13pt
-  const twipsLine = settings ? Math.round(Number(settings.lineHeight) * 210) : 312;
+  const twipsLine = settings ? Math.round(Number(settings.lineHeight) * 240) : 312;
   const contentWidthPx = mmToPx(pageWidthMm - margins.left - margins.right);
   const warnings: string[] = [];
 

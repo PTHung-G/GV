@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { basePath } from '@/lib/api-url';
@@ -52,13 +52,16 @@ import {
   fontStackForChoice,
   loadDocSettings,
   mmToPx,
+  printFontStackForChoice,
   saveDocSettings,
   syncDocSettingsToServer,
   type DocSettings,
 } from '@/lib/doc-settings';
 import {
   QUESTION_PLACEHOLDER_TEXT,
+  QUESTION_PLACEHOLDER_TEXT_EN,
   buildQuestionTemplateHtml,
+  detectExamLanguage,
   inferSectionQuestionKind,
 } from '@/lib/question-templates';
 import {
@@ -72,7 +75,8 @@ import { parseAnswerKeyHtml } from '@/lib/grading/answer-key-html';
 import type { FigureSpec } from '@/lib/geometry/spec';
 import { Dialog } from '@/components/ui/dialog';
 import { Dropdown } from '@/components/ui/dropdown';
-import { renderMath, renderMathInHtml } from '@/lib/math';
+import { escapeHtml, renderMath, renderMathInHtml } from '@/lib/math';
+import { downloadPdf } from '@/lib/pdf-download';
 import { CONTENT_HEIGHT, PAGE, layoutChoiceGrids } from '@/lib/layout';
 import { splitAcrossPages, unsplitText } from '@/lib/split-text';
 import { EditorToolbar } from './editor-toolbar';
@@ -112,7 +116,7 @@ import { ShareDialog } from './share-dialog';
 import { ReleaseDialog } from './release-dialog';
 import { RubricEditorDialog } from './rubric-editor-dialog';
 import { BankPickerDialog, type PickedBankNote } from './bank-picker-dialog';
-import type { ExportSnapshot } from '@/lib/editor-export';
+import { exportPrintHtml, type ExportSnapshot } from '@/lib/editor-export';
 import { SaveToQuestionBank } from '@/components/question-bank/save-to-question-bank';
 
 type SaveState = 'idle' | 'saving' | 'saved';
@@ -207,6 +211,9 @@ export function EditorWorkspace({ docId }: { docId: string }) {
   const [findBar, setFindBar] = useState<{ open: boolean; replace: boolean }>({ open: false, replace: false });
   const [versionHistoryOpen, setVersionHistoryOpen] = useState(false);
   const [importWarnings, setImportWarnings] = useState<string[]>([]);
+  const [editorNotice, setEditorNotice] = useState<{ kind: 'warn' | 'error' | 'info'; message: string } | null>(null);
+  const [pdfExporting, setPdfExporting] = useState(false);
+  const jumpHighlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const settingsSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [editingFigure, setEditingFigure] = useState<{ el: HTMLElement; spec: FigureSpec } | null>(
     null,
@@ -401,12 +408,21 @@ export function EditorWorkspace({ docId }: { docId: string }) {
     const rubric = isAnswerKeyDoc ? parseAnswerKeyHtml(html) : activeKey && !keyNeedsReview ? presentationAnswerKey : undefined;
     return auditMatrix(isAnswerKeyDoc ? cleanSourceExamContent : embeddedSplit.cleanExamHtml,matrixBinding,rubric);
   }, [matrixBinding, isAnswerKeyDoc, html, activeKey, keyNeedsReview, presentationAnswerKey,cleanSourceExamContent,embeddedSplit.cleanExamHtml]);
+  const deferredHtml = useDeferredValue(html);
   const reviewReport = useMemo(
     () =>
       isAnswerKeyDoc
         ? { questionCount: 0, totalExplicitPoints: null, issues: [] }
-        : auditExamHealth({ html, hasAnswerKey, keyNeedsReview }),
-    [html, hasAnswerKey, keyNeedsReview, isAnswerKeyDoc],
+        : auditExamHealth({
+            html: deferredHtml,
+            hasAnswerKey,
+            keyNeedsReview,
+            answerKeyCount:
+              hasAnswerKey && presentationAnswerKey.length > 0
+                ? presentationAnswerKey.length
+                : undefined,
+          }),
+    [deferredHtml, hasAnswerKey, keyNeedsReview, isAnswerKeyDoc, presentationAnswerKey.length],
   );
   const warnIssueCount = useMemo(
     () => reviewReport.issues.filter((i) => i.severity === 'warn').length,
@@ -497,7 +513,7 @@ export function EditorWorkspace({ docId }: { docId: string }) {
     target.innerHTML = stored;
     for (const el of Array.from(target.querySelectorAll<HTMLElement>('span.doc-math'))) {
       const latex = el.dataset.latex;
-      if (latex) el.outerHTML = latex;
+      if (latex) el.replaceWith(document.createTextNode(latex));
     }
     target.innerHTML = renderMathInHtml(target.innerHTML);
     for (const el of Array.from(target.querySelectorAll<HTMLElement>('span.doc-math'))) {
@@ -529,7 +545,7 @@ export function EditorWorkspace({ docId }: { docId: string }) {
     clone.querySelectorAll('[data-page-spacer], [data-temp-new]').forEach((el) => el.remove());
     unsplitText(clone);
     for (const el of Array.from(clone.querySelectorAll<HTMLElement>('span.doc-math'))) {
-      if (el.dataset.latex) el.outerHTML = el.dataset.latex;
+      if (el.dataset.latex) el.replaceWith(document.createTextNode(el.dataset.latex));
     }
     for (const el of Array.from(clone.querySelectorAll<HTMLElement>('figure.doc-figure, figure.doc-figure figcaption'))) {
       el.removeAttribute('contenteditable');
@@ -975,7 +991,10 @@ export function EditorWorkspace({ docId }: { docId: string }) {
       const el = pageRef.current;
       if (!el) return;
       if(target.unitBlocks?.length && target.unitBlocks.some(block=>!el.contains(block))) {
-        window.alert('Câu đã thay đổi kể từ khi mở bản xem trước. Hãy chọn lại câu và tạo bản sửa mới.');
+        setEditorNotice({
+          kind: 'warn',
+          message: 'Câu đã thay đổi kể từ khi mở bản xem trước. Hãy chọn lại câu và tạo bản sửa mới.',
+        });
         return;
       }
       const before = capture();
@@ -1184,17 +1203,41 @@ export function EditorWorkspace({ docId }: { docId: string }) {
     setPendingPrompt({ id: `${Date.now()}-${Math.random().toString(36).slice(2)}`, text: promptText });
   }, []);
 
+  useEffect(() => {
+    if (!editorNotice || editorNotice.kind === 'error') return;
+    const t = setTimeout(() => setEditorNotice(null), 6000);
+    return () => clearTimeout(t);
+  }, [editorNotice]);
+
+  useEffect(
+    () => () => {
+      if (jumpHighlightTimerRef.current) clearTimeout(jumpHighlightTimerRef.current);
+    },
+    [],
+  );
+
   const consumedInitialPromptRef = useRef<string | null>(null);
   useEffect(() => {
     if (!ready || !doc || consumedInitialPromptRef.current === doc.id) return;
     const params = new URLSearchParams(window.location.search);
-    const initial = params.get('initialPrompt')?.trim();
+    let stored = '';
+    try {
+      const key = `sdt.initialPrompt.${doc.id}`;
+      stored = window.sessionStorage.getItem(key)?.trim() ?? '';
+      if (stored) window.sessionStorage.removeItem(key);
+    } catch {
+      /* ignore */
+    }
+    const queryPrompt = params.get('initialPrompt')?.trim() ?? '';
+    const initial = stored || queryPrompt;
     consumedInitialPromptRef.current = doc.id;
     if (!initial) return;
-    params.delete('initialPrompt');
-    const qs = params.toString();
-    const cleanUrl = `${window.location.pathname}${qs ? `?${qs}` : ''}`;
-    window.history.replaceState(null, '', cleanUrl);
+    if (queryPrompt) {
+      params.delete('initialPrompt');
+      const qs = params.toString();
+      const cleanUrl = `${window.location.pathname}${qs ? `?${qs}` : ''}`;
+      window.history.replaceState(null, '', cleanUrl);
+    }
     setEmptyPromptDismissed(true);
     triggerPromptViaPanel(initial);
   }, [ready, doc, triggerPromptViaPanel]);
@@ -1404,29 +1447,36 @@ export function EditorWorkspace({ docId }: { docId: string }) {
   };
 
   const handleImportDocx = async (file: File) => {
-    const imported = await importDocxFile(file);
-    const isCurrentBlank =
-      !html.replace(/<[^>]+>/g, '').trim() && !/<(img|figure|table|svg)\b/i.test(html);
-    if (isCurrentBlank && !isAnswerKeyDoc) {
-      applyTemplate(imported.html, imported.title);
-      setEmptyPromptDismissed(true);
-      setImportWarnings(imported.warnings ?? []);
-    } else {
-      flush();
-      if (imported.warnings?.length) {
-        try {
-          window.sessionStorage.setItem('sdt.importWarnings', JSON.stringify(imported.warnings));
-        } catch {
-          /* ignore */
+    try {
+      const imported = await importDocxFile(file);
+      const isCurrentBlank =
+        !html.replace(/<[^>]+>/g, '').trim() && !/<(img|figure|table|svg)\b/i.test(html);
+      if (isCurrentBlank && !isAnswerKeyDoc) {
+        applyTemplate(imported.html, imported.title);
+        setEmptyPromptDismissed(true);
+        setImportWarnings(imported.warnings ?? []);
+      } else {
+        flush();
+        if (imported.warnings?.length) {
+          try {
+            window.sessionStorage.setItem('sdt.importWarnings', JSON.stringify(imported.warnings));
+          } catch {
+            /* ignore */
+          }
         }
+        const newId = create({
+          title: imported.title,
+          content: imported.html,
+          subject: '',
+          grade: null,
+        });
+        router.push(`/doc/${newId}`);
       }
-      const newId = create({
-        title: imported.title,
-        content: imported.html,
-        subject: doc.subject,
-        grade: doc.grade,
+    } catch (err) {
+      setEditorNotice({
+        kind: 'error',
+        message: err instanceof Error ? err.message : 'Không đọc được tệp Word (.docx).',
       });
-      router.push(`/doc/${newId}`);
     }
   };
 
@@ -1465,6 +1515,8 @@ export function EditorWorkspace({ docId }: { docId: string }) {
       }
     };
 
+    const examLang = detectExamLanguage(html, doc.subject);
+
     switch (kind) {
       case 'ai':
         clearSlashBlockAndPlaceCaret();
@@ -1483,16 +1535,25 @@ export function EditorWorkspace({ docId }: { docId: string }) {
         }
         break;
       case 'mc':
-        replaceSlashBlockWithHtml(buildQuestionTemplateHtml('mc', nextNum), true);
+        replaceSlashBlockWithHtml(buildQuestionTemplateHtml('mc', nextNum, examLang), true);
+        break;
+      case 'en-mc':
+        replaceSlashBlockWithHtml(buildQuestionTemplateHtml('mc', nextNum, 'en'), true);
         break;
       case 'tf':
-        replaceSlashBlockWithHtml(buildQuestionTemplateHtml('tf', nextNum), true);
+        replaceSlashBlockWithHtml(buildQuestionTemplateHtml('tf', nextNum, examLang), true);
         break;
       case 'short':
-        replaceSlashBlockWithHtml(buildQuestionTemplateHtml('short', nextNum), true);
+        replaceSlashBlockWithHtml(buildQuestionTemplateHtml('short', nextNum, examLang), true);
         break;
       case 'essay':
-        replaceSlashBlockWithHtml(buildQuestionTemplateHtml('essay', nextNum), true);
+        replaceSlashBlockWithHtml(buildQuestionTemplateHtml('essay', nextNum, examLang), true);
+        break;
+      case 'context':
+        replaceSlashBlockWithHtml(buildQuestionTemplateHtml('context', nextNum, examLang));
+        break;
+      case 'dotted':
+        replaceSlashBlockWithHtml(buildQuestionTemplateHtml('dotted', nextNum, examLang));
         break;
       case 'math-inline':
         clearSlashBlockAndPlaceCaret();
@@ -1514,7 +1575,7 @@ export function EditorWorkspace({ docId }: { docId: string }) {
         break;
       case 'section':
         replaceSlashBlockWithHtml(
-          `${buildQuestionTemplateHtml('section', 1)}${buildQuestionTemplateHtml('mc', 1)}`,
+          `${buildQuestionTemplateHtml('section', 1, examLang)}${buildQuestionTemplateHtml('mc', 1, examLang)}`,
           true,
         );
         break;
@@ -1547,10 +1608,12 @@ export function EditorWorkspace({ docId }: { docId: string }) {
       }
     }
 
-    // If no caret inside surface, insert right before the closing "HẾT" line or at the end
+    // If no caret inside surface, insert right before the closing "HẾT" / "THE END" line or at the end
     if (!anchorBlock && blocks.length > 0) {
       const endLineIdx = blocks.findIndex((b) =>
-        /—+\s*HẾT\s*—+|Thí sinh không được sử dụng tài liệu/i.test((b.textContent ?? '').trim()),
+        /—+\s*(?:HẾT|THE\s+END)\s*—+|\bTHE\s+END\b|Thí sinh không được sử dụng tài liệu/i.test(
+          (b.textContent ?? '').trim(),
+        ),
       );
       anchorBlock = endLineIdx > 0 ? blocks[endLineIdx - 1] : blocks[blocks.length - 1];
     }
@@ -1567,7 +1630,8 @@ export function EditorWorkspace({ docId }: { docId: string }) {
 
     const qKind = inferSectionQuestionKind(sectionHeading);
     const nextNum = nextQuestionNumberAfter(el, anchorBlock);
-    const snippet = buildQuestionTemplateHtml(qKind, nextNum);
+    const examLang = detectExamLanguage(html, doc.subject);
+    const snippet = buildQuestionTemplateHtml(qKind, nextNum, examLang);
 
     history.pushSnapshot({ html: capture(), structure: artifactRef.current });
     const tpl = document.createElement('template');
@@ -1586,12 +1650,14 @@ export function EditorWorkspace({ docId }: { docId: string }) {
       insertedLead.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
       const walker = document.createTreeWalker(insertedLead, NodeFilter.SHOW_TEXT);
       let textNode = walker.nextNode() as Text | null;
+      const placeholderText =
+        examLang === 'en' ? QUESTION_PLACEHOLDER_TEXT_EN : QUESTION_PLACEHOLDER_TEXT;
       while (textNode) {
-        const pos = textNode.data.indexOf(QUESTION_PLACEHOLDER_TEXT);
+        const pos = textNode.data.indexOf(placeholderText);
         if (pos >= 0) {
           const r = document.createRange();
           r.setStart(textNode, pos);
-          r.setEnd(textNode, pos + QUESTION_PLACEHOLDER_TEXT.length);
+          r.setEnd(textNode, pos + placeholderText.length);
           const s = window.getSelection();
           el.focus();
           s?.removeAllRanges();
@@ -1688,9 +1754,25 @@ export function EditorWorkspace({ docId }: { docId: string }) {
         const ctx = canvas.getContext('2d');
         if (!ctx) return;
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        const dataUrl = canvas.toDataURL('image/png');
+        let hasAlpha = false;
+        if (file.type === 'image/png' || file.type === 'image/webp') {
+          try {
+            const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+            for (let i = 3; i < pixels.length; i += 16) {
+              if (pixels[i] < 250) {
+                hasAlpha = true;
+                break;
+              }
+            }
+          } catch {
+            hasAlpha = true;
+          }
+        }
+        const dataUrl = hasAlpha
+          ? canvas.toDataURL('image/png')
+          : canvas.toDataURL('image/jpeg', 0.85);
         insertSnippet(
-          `<figure class="doc-figure" contenteditable="false"><img src="${dataUrl}" alt="${file.name.replace(/"/g, '')}" /></figure><p><br></p>`,
+          `<figure class="doc-figure" contenteditable="false"><img src="${dataUrl}" alt="${escapeHtml(file.name)}" /></figure><p><br></p>`,
         );
       } finally {
         URL.revokeObjectURL(url);
@@ -1704,7 +1786,9 @@ export function EditorWorkspace({ docId }: { docId: string }) {
     const plain = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
     const words = plain ? plain.split(' ').length : 0;
     const chars = plain.replace(/\s+/g, '').length;
-    const questions = (html.match(/\b(?:Câu|Bài)\s+\d+/gi) ?? []).length;
+    const questions = isAnswerKeyDoc
+      ? (html.match(/\b(?:Câu|Bài|Question)\s+\d+/gi) ?? []).length
+      : reviewReport.questionCount;
     return {
       words,
       chars,
@@ -1775,7 +1859,7 @@ export function EditorWorkspace({ docId }: { docId: string }) {
         onChange={(e) => {
           const f = e.target.files?.[0];
           e.target.value = '';
-          if (f) void handleImportDocx(f).catch(() => {});
+          if (f) void handleImportDocx(f);
         }}
       />
 
@@ -1971,12 +2055,21 @@ export function EditorWorkspace({ docId }: { docId: string }) {
                         const el = pageRef.current;
                         if (!el) return;
                         const target = realSurfaceBlocks(el)[blockIndex];
-                        target?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+                        if (!target) return;
+                        target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+                        el.querySelectorAll('.doc-jump-highlight').forEach((n) =>
+                          n.classList.remove('doc-jump-highlight'),
+                        );
+                        target.classList.add('doc-jump-highlight');
+                        if (jumpHighlightTimerRef.current) clearTimeout(jumpHighlightTimerRef.current);
+                        jumpHighlightTimerRef.current = setTimeout(() => {
+                          target.classList.remove('doc-jump-highlight');
+                        }, 1500);
                       }}
                       onRenumberAll={handleRenumberAll}
                       onAskAiReview={() =>
                         triggerPromptViaPanel(
-                          'Rà soát toàn bộ đề đang mở xem có lỗi diễn đạt, sai công thức toán học hoặc phương án nhiễu nào chưa chuẩn không.',
+                          'Rà soát toàn bộ đề đang mở theo đúng môn học: kiểm tra lỗi diễn đạt, chính tả, công thức/ký hiệu, kiến thức chuyên môn, đáp án nhiễu và tính hợp lý của thang điểm.',
                         )
                       }
                       onClose={close}
@@ -2249,7 +2342,16 @@ export function EditorWorkspace({ docId }: { docId: string }) {
                             grade: doc.grade,
                           });
                           const prompt = `Dựa trên đề thi "${title.trim() || doc.title}" bên dưới, hãy soạn một ĐỀ CƯƠNG ÔN TẬP hoàn chỉnh cho học sinh gồm: (I) Tóm tắt kiến thức & công thức trọng tâm, (II) Các dạng bài tập cốt lõi kèm ví dụ minh họa có lời giải, (III) Bài tập tự luyện tương đương (đổi số liệu, không chép nguyên đề gốc).\n\nNội dung đề gốc:\n${liveText}`;
-                          router.push(`/doc/${newId}?initialPrompt=${encodeURIComponent(prompt)}`);
+                          let stored = false;
+                          try {
+                            window.sessionStorage.setItem(`sdt.initialPrompt.${newId}`, prompt);
+                            stored = true;
+                          } catch {
+                            /* fallback to query param */
+                          }
+                          router.push(
+                            stored ? `/doc/${newId}` : `/doc/${newId}?initialPrompt=${encodeURIComponent(prompt.slice(0, 1800))}`,
+                          );
                         }}
                         className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-ink-2 hover:bg-surface-3 hover:text-ink"
                       >
@@ -2268,15 +2370,38 @@ export function EditorWorkspace({ docId }: { docId: string }) {
                     </button>
                     <button
                       type="button"
+                      disabled={pdfExporting}
                       onClick={() => {
+                        close();
+                        if (pdfExporting) return;
                         const liveHtml = pageRef.current ? sanitize(unmath(pageRef.current)) : html;
                         triggerQuickBankSync(liveHtml);
-                        close();
-                        window.print();
+                        const docTitle = title.trim() || doc.title;
+                        const printHtml = exportPrintHtml(docTitle, liveHtml, { settings: docSettings });
+                        setPdfExporting(true);
+                        void downloadPdf({
+                          title: docTitle,
+                          html: printHtml,
+                          showPageNumbers: docSettings.showPageNumbers,
+                          footerPrefix: docSettings.footerPrefix,
+                          fontFamily: printFontStackForChoice(docSettings.font),
+                        })
+                          .catch((err) => {
+                            setEditorNotice({
+                              kind: 'error',
+                              message: err instanceof Error ? err.message : 'Không tải được tệp PDF.',
+                            });
+                          })
+                          .finally(() => setPdfExporting(false));
                       }}
-                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-ink-2 hover:bg-surface-3 hover:text-ink"
+                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-ink-2 hover:bg-surface-3 hover:text-ink disabled:opacity-50"
                     >
-                      <Printer className="size-3.5 text-ink-3" /> In nhanh (Ctrl+P)
+                      {pdfExporting ? (
+                        <Loader2 className="size-3.5 animate-spin text-accent" />
+                      ) : (
+                        <FileDown className="size-3.5 text-ink-3" />
+                      )}{' '}
+                      {pdfExporting ? 'Đang tạo PDF…' : 'Tải PDF (Ctrl+P)'}
                     </button>
                     {!isAnswerKeyDoc ? (
                       <button
@@ -2400,6 +2525,28 @@ export function EditorWorkspace({ docId }: { docId: string }) {
             onToggleReference={() => setReferenceOpen((v) => !v)}
             onOpenSettings={() => setSettingsOpen(true)}
             onPageBreak={() => insertSnippet('<p class="page-break">&nbsp;</p><p><br></p>')}
+            onExportPdf={() => {
+              if (pdfExporting) return;
+              const liveHtml = pageRef.current ? sanitize(unmath(pageRef.current)) : html;
+              triggerQuickBankSync(liveHtml);
+              const docTitle = title.trim() || doc.title;
+              const printHtml = exportPrintHtml(docTitle, liveHtml, { settings: docSettings });
+              setPdfExporting(true);
+              void downloadPdf({
+                title: docTitle,
+                html: printHtml,
+                showPageNumbers: docSettings.showPageNumbers,
+                footerPrefix: docSettings.footerPrefix,
+                fontFamily: printFontStackForChoice(docSettings.font),
+              })
+                .catch((err) => {
+                  setEditorNotice({
+                    kind: 'error',
+                    message: err instanceof Error ? err.message : 'Không tải được tệp PDF.',
+                  });
+                })
+                .finally(() => setPdfExporting(false));
+            }}
           />
 
           {/* Dedicated 2-Document Switcher: [1. Đề thi (Học sinh)]  <->  [2. Đáp án & Barem (Giáo viên)] */}
@@ -2444,6 +2591,28 @@ export function EditorWorkspace({ docId }: { docId: string }) {
               }}
               onClose={() => setFindBar((prev) => ({ ...prev, open: false }))}
             />
+            {editorNotice ? (
+              <div
+                role={editorNotice.kind === 'error' ? 'alert' : 'status'}
+                className={cn(
+                  'no-print mx-auto mt-3 flex max-w-3xl items-center justify-between gap-3 rounded-lg border px-3.5 py-2 text-[12px]',
+                  editorNotice.kind === 'error'
+                    ? 'border-danger/30 bg-danger-soft text-danger'
+                    : editorNotice.kind === 'warn'
+                      ? 'border-warn-line bg-warn-soft text-warn'
+                      : 'border-accent/30 bg-accent-soft text-accent',
+                )}
+              >
+                <span>{editorNotice.message}</span>
+                <button
+                  type="button"
+                  onClick={() => setEditorNotice(null)}
+                  className="shrink-0 rounded-sm px-1.5 py-0.5 text-[11px] font-semibold hover:bg-black/5"
+                >
+                  Đóng
+                </button>
+              </div>
+            ) : null}
             {importWarnings.length > 0 ? (
               <div className="no-print mx-auto mt-3 flex max-w-3xl items-start justify-between gap-3 rounded-lg border border-warn-line bg-warn-soft px-3.5 py-2 text-[12px] text-warn">
                 <div className="space-y-0.5">
@@ -2949,7 +3118,12 @@ export function EditorWorkspace({ docId }: { docId: string }) {
               className="flex shrink-0 items-center border-l border-line bg-surface-2 px-2 text-[11px] whitespace-nowrap text-ink-4 tabular-nums sm:px-3 sm:text-[11.5px]"
               aria-live="polite"
             >
-              <PageStats html={html} spacerCount={spacerCount} />
+              <PageStats
+                html={html}
+                spacerCount={spacerCount}
+                questionCount={!isAnswerKeyDoc ? reviewReport.questionCount : undefined}
+                totalPoints={!isAnswerKeyDoc ? reviewReport.totalExplicitPoints : null}
+              />
             </span>
           </footer>
         </div>
@@ -3270,7 +3444,7 @@ export function EditorWorkspace({ docId }: { docId: string }) {
               replacement.setAttribute('contenteditable', 'false');
               editingFigure.el.replaceWith(replacement);
             } else {
-              editingFigure.el.outerHTML = snippet;
+              editingFigure.el.replaceWith(tpl.content);
             }
           } else {
             const selection = window.getSelection();
@@ -3410,7 +3584,17 @@ export function EditorWorkspace({ docId }: { docId: string }) {
   );
 }
 
-function PageStats({ html, spacerCount = 0 }: { html: string; spacerCount?: number }) {
+function PageStats({
+  html,
+  spacerCount = 0,
+  questionCount,
+  totalPoints,
+}: {
+  html: string;
+  spacerCount?: number;
+  questionCount?: number;
+  totalPoints?: number | null;
+}) {
   const [stats, setStats] = useState({ pages: 1, words: 0 });
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -3423,6 +3607,8 @@ function PageStats({ html, spacerCount = 0 }: { html: string; spacerCount?: numb
   return (
     <>
       {stats.pages} trang · {new Intl.NumberFormat('vi-VN').format(stats.words)} từ
+      {typeof questionCount === 'number' && questionCount > 0 ? ` · ${questionCount} câu` : ''}
+      {typeof totalPoints === 'number' ? ` · ${String(totalPoints).replace('.', ',')}đ` : ''}
     </>
   );
 }

@@ -816,7 +816,7 @@ export function EditorOutline({
             <Icon className="size-3.5 shrink-0" />
             <span>{label}</span>
             {badge > 0 && (
-              <span className="absolute right-0.5 top-0.5 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-emerald-600 px-1 text-[9px] font-semibold leading-none text-white">
+              <span className="absolute right-0.5 top-0.5 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-ok px-1 text-[9px] font-semibold leading-none text-white">
                 {badge}
               </span>
             )}
@@ -1397,7 +1397,7 @@ export function EditorOutline({
                 </div>
 
                 {libraryError && (
-                  <p className="rounded bg-red-50 px-2 py-1.5 text-[11px] text-red-700 border border-red-200">
+                  <p className="rounded-sm border border-danger/30 bg-danger-soft px-2 py-1.5 text-[11px] text-danger">
                     {libraryError}
                   </p>
                 )}
@@ -1451,7 +1451,7 @@ export function EditorOutline({
                 </div>
 
                 {selectedLibraryIds.length > 0 && (
-                  <div className="flex items-center justify-between rounded-md border border-emerald-200 bg-emerald-50/80 px-2.5 py-1.5 text-[11px] text-emerald-800">
+                  <div className="flex items-center justify-between rounded-md border border-ok/30 bg-ok-soft px-2.5 py-1.5 text-[11px] text-ok">
                     <span className="font-medium">
                       Đang chọn {selectedLibraryIds.length} tài liệu cho AI
                     </span>
@@ -1484,7 +1484,7 @@ export function EditorOutline({
                           className={cn(
                             'rounded-md border p-2 transition-colors',
                             selected
-                              ? 'border-emerald-300 bg-emerald-50/50'
+                              ? 'border-ok/40 bg-ok-soft/60'
                               : 'border-border-1 bg-surface hover:border-border-2',
                           )}
                         >
@@ -1506,7 +1506,7 @@ export function EditorOutline({
                               className={cn(
                                 'flex h-6 flex-1 items-center justify-center gap-1 rounded px-2 text-[11px] font-medium transition-colors',
                                 selected
-                                  ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                                  ? 'bg-ok text-white hover:opacity-90'
                                   : 'bg-surface-2 text-ink-2 hover:bg-surface-3 hover:text-ink',
                               )}
                             >
@@ -1559,7 +1559,7 @@ export function EditorOutline({
                               title="Xóa tài liệu"
                               aria-label={`Xóa ${f.title}`}
                               onClick={() => void handleDeleteLibraryFile(f.id)}
-                              className="flex h-6 w-6 items-center justify-center rounded border border-border-1 text-ink-3 hover:border-red-200 hover:bg-red-50 hover:text-red-600"
+                              className="flex h-6 w-6 items-center justify-center rounded-sm border border-border-1 text-ink-3 hover:border-danger/40 hover:bg-danger-soft hover:text-danger"
                             >
                               <Trash2 className="h-3 w-3" />
                             </button>
@@ -1783,7 +1783,7 @@ export function EditorOutline({
                 />
 
                 {sysQ && (sysQ.answer || sysQ.solution) ? (
-                  <div className="mt-4 space-y-2 rounded-md border border-emerald-200 bg-emerald-50/70 p-3 text-[13px] text-emerald-950">
+                  <div className="mt-4 space-y-2 rounded-md border border-ok/30 bg-ok-soft/70 p-3 text-[13px] text-ink">
                     {sysQ.answer ? (
                       <div>
                         <span className="font-semibold">Đáp án: </span>

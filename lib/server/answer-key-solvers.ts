@@ -65,8 +65,10 @@ export async function solveAndCompareKey(input: {
   reasoning: ReasoningLevel;
   signal: AbortSignal;
   parseQuestions: (raw: string) => AnswerKeyQuestion[];
+  maxTokens?: number;
 }) {
   const { plan, exam, reasoning, signal } = input;
+  const maxTokens = Math.min(16000, Math.max(4000, input.maxTokens ?? 10000));
   const roster = plan.questions.map(slotKey).join(', ');
   const identity = roster
     ? `Danh sách phần:số câu theo thứ tự là ${roster}. Phần 0 nghĩa là đề không chia phần. Dùng đúng label, sectionNo và displayNo.`
@@ -74,7 +76,7 @@ export async function solveAndCompareKey(input: {
   const solve = (independent: boolean) =>
     completeWithRetry(
       {
-        maxTokens: 10000,
+        maxTokens: independent ? 10000 : maxTokens,
         reasoning,
         json: true,
         signal: AbortSignal.any([signal, AbortSignal.timeout(independent ? 75000 : 88000)]),

@@ -9,7 +9,7 @@ export type ExamReviewSeverity = 'warn' | 'info';
 export type ExamReviewIssue = {
   id: string;
   severity: ExamReviewSeverity;
-  category: 'numbering' | 'options' | 'latex' | 'answer-key' | 'points';
+  category: 'numbering' | 'options' | 'latex' | 'answer-key' | 'points' | 'figure';
   title: string;
   detail: string;
   /** Zero-based index among real top-level children of `#doc-surface` for smooth scroll-to-block. */
@@ -51,10 +51,14 @@ export function auditExamHealth({
   html,
   hasAnswerKey,
   keyNeedsReview,
+  answerKeyCount,
+  expectedTotalPoints,
 }: {
   html: string;
   hasAnswerKey: boolean;
   keyNeedsReview: boolean;
+  answerKeyCount?: number;
+  expectedTotalPoints?: number;
 }): ExamReviewReport {
   if (typeof window === 'undefined' || !html.trim()) {
     return { questionCount: 0, totalExplicitPoints: null, issues: [] };
@@ -76,9 +80,20 @@ export function auditExamHealth({
   let sectionMode: 'mc' | 'tf' | 'short' | 'essay' | 'general' = 'general';
   let explicitPointSum = 0;
   let explicitPointCount = 0;
+  const seenStems = new Map<string, string>();
 
   for (let i = 0; i < blocks.length; i += 1) {
     const el = blocks[i];
+    if (el.hasAttribute('data-needs-figure') || el.querySelector('[data-needs-figure]')) {
+      issues.push({
+        id: `figure-${i}`,
+        severity: 'warn',
+        category: 'figure',
+        title: 'Còn hình vẽ chưa được dựng',
+        detail: 'Khối này đang chứa khung chờ hình minh hoạ (data-needs-figure). Hãy vẽ hoặc chèn ảnh trước khi in.',
+        blockIndex: i,
+      });
+    }
     const text = (el.textContent ?? '').replace(/\s+/g, ' ').trim();
     if (!text) continue;
 
@@ -146,6 +161,29 @@ export function auditExamHealth({
       }
     }
 
+    const normalizedStem = text
+      .replace(QUESTION_LEAD_RE, '')
+      .replace(/^\s*(?:\([^)]*\))?\s*[.:)]*\s*/, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+    const currentLabel = `${labelPrefix} ${expectedNumber}`;
+    if (normalizedStem.length >= 16) {
+      const firstLabel = seenStems.get(normalizedStem);
+      if (firstLabel) {
+        issues.push({
+          id: `dup-stem-${i}`,
+          severity: 'warn',
+          category: 'numbering',
+          title: `${currentLabel}: Nội dung trùng với ${firstLabel}`,
+          detail: 'Hai câu hỏi có phần đề bài giống hệt nhau — nên kiểm tra để tránh lặp câu.',
+          blockIndex: i,
+        });
+      } else {
+        seenStems.set(normalizedStem, currentLabel);
+      }
+    }
+
     // Gather continuation blocks for this question
     const unitTexts: string[] = [text];
     let gridCells: string[] = [];
@@ -206,10 +244,19 @@ export function auditExamHealth({
           blockIndex: i,
         });
       } else {
-        const normalizedBodies = gridCells
-          .map((c) => c.replace(/^[A-D][.:)]\s*/i, '').trim().toLowerCase())
-          .filter(Boolean);
-        if (new Set(normalizedBodies).size < normalizedBodies.length) {
+        const strippedBodies = gridCells.map((c) => c.replace(/^[A-D][.:)]\s*/i, '').trim());
+        const blankCount = strippedBodies.filter((b) => !b).length;
+        const normalizedBodies = strippedBodies.map((b) => b.toLowerCase()).filter(Boolean);
+        if (blankCount === 4) {
+          issues.push({
+            id: `mc-blank-${i}`,
+            severity: 'warn',
+            category: 'options',
+            title: `${labelPrefix} ${expectedNumber}: Cả 4 phương án A–D đang trống`,
+            detail: 'Điền đầy đủ nội dung cho các phương án lựa chọn trước khi xuất đề.',
+            blockIndex: i,
+          });
+        } else if (new Set(normalizedBodies).size < normalizedBodies.length) {
           issues.push({
             id: `mc-dup-${i}`,
             severity: 'warn',
@@ -232,6 +279,34 @@ export function auditExamHealth({
     }
   }
 
+  const totalExplicitPoints = explicitPointCount > 0 ? Math.round(explicitPointSum * 100) / 100 : null;
+  const targetTotal =
+    typeof expectedTotalPoints === 'number' && expectedTotalPoints > 0 ? expectedTotalPoints : null;
+  if (totalExplicitPoints !== null && questionCount > 0 && explicitPointCount === questionCount) {
+    if (targetTotal !== null && Math.abs(totalExplicitPoints - targetTotal) > 0.01) {
+      issues.push({
+        id: 'points-total',
+        severity: 'warn',
+        category: 'points',
+        title: `Tổng điểm ghi trên đề là ${String(totalExplicitPoints).replace('.', ',')} (khác ${String(targetTotal).replace('.', ',')})`,
+        detail: `Hãy điều chỉnh điểm từng câu cho khớp tổng ${String(targetTotal).replace('.', ',')} điểm theo ma trận.`,
+      });
+    } else if (
+      targetTotal === null &&
+      totalExplicitPoints >= 6 &&
+      totalExplicitPoints <= 14 &&
+      Math.abs(totalExplicitPoints - 10) > 0.01
+    ) {
+      issues.push({
+        id: 'points-total',
+        severity: 'info',
+        category: 'points',
+        title: `Tổng điểm ghi trên đề là ${String(totalExplicitPoints).replace('.', ',')} (khác 10)`,
+        detail: 'Nếu đề chấm theo thang 10, hãy điều chỉnh điểm từng câu cho đủ 10,0 điểm.',
+      });
+    }
+  }
+
   if (questionCount > 0 && !hasAnswerKey) {
     issues.push({
       id: 'missing-key',
@@ -248,11 +323,25 @@ export function auditExamHealth({
       title: 'Đề vừa chỉnh sửa sau khi lập đáp án',
       detail: 'Cần bấm "Cập nhật đáp án" hoặc kiểm tra lại barem để khớp phiên bản mới nhất.',
     });
+  } else if (
+    hasAnswerKey &&
+    typeof answerKeyCount === 'number' &&
+    answerKeyCount > 0 &&
+    questionCount > 0 &&
+    answerKeyCount !== questionCount
+  ) {
+    issues.push({
+      id: 'key-count-mismatch',
+      severity: 'warn',
+      category: 'answer-key',
+      title: `Số câu lệch giữa đề (${questionCount}) và đáp án (${answerKeyCount})`,
+      detail: 'Kiểm tra lại câu vừa thêm/xoá hoặc bấm "Cập nhật đáp án".',
+    });
   }
 
   return {
     questionCount,
-    totalExplicitPoints: explicitPointCount > 0 ? Math.round(explicitPointSum * 100) / 100 : null,
+    totalExplicitPoints,
     issues,
   };
 }

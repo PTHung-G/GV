@@ -44,7 +44,7 @@ Nhận một đề thi và trả về đáp án cho tất cả 4 dạng câu h�
 4. "essay": Tự luận (hoặc Bài n.). "answer" là kết quả cuối, kèm mảng "steps": [{"text":"...","points":"..."}] sao cho tổng điểm các bước đúng bằng "points" (nếu đề nêu điểm).
 
 Quy tắc đánh số & thang điểm:
-- "label" giữ nguyên nhãn câu trong đề (ví dụ "Câu 1"). Nếu đề chia nhiều PHẦN mà mỗi phần đánh lại từ Câu 1, BẮT BUỘC thêm "sectionNo" (1, 2, 3...) và "displayNo" (số câu trong phần đó).
+- "label" giữ nguyên nhãn câu trong đề (ví dụ "Câu 1", "Bài 1", "Question 1" — với đề Tiếng Anh giữ đúng tiền tố "Question"). Nếu đề chia nhiều PHẦN/PART/SECTION mà mỗi phần đánh lại từ Câu 1, BẮT BUỘC thêm "sectionNo" (1, 2, 3...) và "displayNo" (số câu trong phần đó).
 - LUÔN LUÔN điền "points" cho MỌI câu bằng dấu phẩy thập phân kiểu Việt Nam (0,25 / 0,5 / 1,0 / 1,5 / 2,0): nếu từng câu không ghi điểm riêng nhưng tiêu đề PHẦN có tổng điểm (ví dụ "PHẦN I ... (3,0 điểm)" gồm 6 câu -> mỗi câu "0,5"), hãy chia đều tổng điểm phần đó; nếu cả đề không ghi điểm thì phân bổ hợp lý sao cho tổng toàn đề bằng 10,0 điểm.
 - Với câu "essay", tổng điểm các phần tử trong "steps" PHẢI bằng đúng "points" của câu đó.
 
@@ -73,38 +73,41 @@ function buildOfflineDraftKey(content: string): Question[] {
   for (let i = 0; i < blocks.length; i += 1) {
     const plain = stripTags(blocks[i]);
     if (!plain) continue;
-    if (/^(?:phần|section)\s+(?:[ivxlcdm]+|\d+|[a-z])(?=[\s.:)–-]|$)/iu.test(plain)) {
+    if (/^(?:(?:phần|part|section)\s+(?:[ivxlcdm]+|\d+|[a-z])(?=[\s.:)–-]|$)|phần\s+(?:trắc\s+nghiệm|tự\s+luận|đọc\s+hiểu|viết|nghe|trả\s+lời\s+ngắn|đúng\s*\/?\s*sai)\b)/iu.test(plain)) {
       sectionNo += 1;
-      if (/đúng\s*\/?\s*sai|trắc nghiệm đúng sai/iu.test(plain)) currentType = 'tf';
-      else if (/trả lời ngắn/iu.test(plain)) currentType = 'short';
-      else if (/tự luận/iu.test(plain)) currentType = 'essay';
-      else if (/trắc nghiệm/iu.test(plain)) currentType = 'mc';
+      if (/đúng\s*\/?\s*sai|trắc nghiệm đúng sai|true\s*\/?\s*false/iu.test(plain)) currentType = 'tf';
+      else if (/trả lời ngắn|short\s+answer/iu.test(plain)) currentType = 'short';
+      else if (/tự luận|writing|essay/iu.test(plain)) currentType = 'essay';
+      else if (/trắc nghiệm|multiple\s+choice|reading|language|listening|phonetics/iu.test(plain)) currentType = 'mc';
       continue;
     }
-    const qMatch = /^(?:Câu|Bài|Question)\s*(\d+)(?:\s*\((\d+(?:[.,]\d+)?)\s*(?:điểm|đ|points?|pts?|marks?)\))?\s*(?:[.:)–-]|$)/iu.exec(plain);
+    const qMatch = /^(Câu|Bài|Question)\s*(\d+)(?:\s*\((\d+(?:[.,]\d+)?)\s*(?:điểm|đ|points?|pts?|marks?)\))?\s*(?:[.:)–-]|$)/iu.exec(plain);
     if (!qMatch) continue;
-    const displayNo = Number(qMatch[1]);
-    const pts = qMatch[2]?.replace('.', ',');
+    const rawPrefix = qMatch[1];
+    const prefix = /^question$/i.test(rawPrefix) ? 'Question' : /^bài$/i.test(rawPrefix) ? 'Bài' : 'Câu';
+    const displayNo = Number(qMatch[2]);
+    const pts = qMatch[3]?.replace('.', ',');
     const lookahead = stripTags(blocks.slice(i, i + 4).join(' '));
     const looksMc = /\bA\.\s/.test(lookahead) && /\bB\.\s/.test(lookahead);
     const looksTf = /\ba\)\s/.test(lookahead) && /\bb\)\s/.test(lookahead);
     const kind = looksTf ? 'tf' : looksMc ? 'mc' : currentType ?? 'essay';
     const meta = sectionNo > 0 ? { sectionNo, displayNo } : {};
+    const label = `${prefix} ${displayNo}`;
 
     if (kind === 'tf') {
-      out.push({ type: 'tf', label: `Câu ${displayNo}`, answer: 'ĐSĐS', points: pts ?? '1,0', ...meta });
+      out.push({ type: 'tf', label, answer: 'ĐSĐS', points: pts ?? '1,0', ...meta });
     } else if (kind === 'mc') {
-      out.push({ type: 'mc', label: `Câu ${displayNo}`, answer: 'A', points: pts ?? '0,5', ...meta });
+      out.push({ type: 'mc', label, answer: 'A', points: pts ?? '0,5', ...meta });
     } else if (kind === 'short') {
-      out.push({ type: 'short', label: `Câu ${displayNo}`, answer: '0', points: pts ?? '0,5', ...meta });
+      out.push({ type: 'short', label, answer: '0', points: pts ?? '0,5', ...meta });
     } else {
       const essayPts = pts ?? '1,5';
       out.push({
         type: 'essay',
-        label: `Câu ${displayNo}`,
-        answer: 'Xem hướng dẫn chấm',
+        label,
+        answer: prefix === 'Question' ? 'See marking scheme' : 'Xem hướng dẫn chấm',
         points: essayPts,
-        steps: [{ text: 'Trình bày đúng phương pháp và kết quả', points: essayPts }],
+        steps: [{ text: prefix === 'Question' ? 'Correct method and final answer' : 'Trình bày đúng phương pháp và kết quả', points: essayPts }],
         ...meta,
       });
     }
@@ -193,7 +196,14 @@ export async function POST(req: NextRequest) {
     const { questions, model } = await withAiUsageContext(
       { userId: user.id, feature: 'answer-key', endpoint: '/api/exam-answer-key', meta: { expectedCount, includeExplanations } },
       () => solveAndCompareKey({
-        plan, exam: compacted, reasoning: chat?.reasoning === 'fast' || chat?.reasoning === 'deep' ? chat.reasoning : 'balanced', signal: req.signal, parseQuestions,
+        plan,
+        exam: compacted,
+        reasoning: chat?.reasoning === 'fast' || chat?.reasoning === 'deep' ? chat.reasoning : 'balanced',
+        signal: req.signal,
+        parseQuestions,
+        maxTokens: includeExplanations
+          ? Math.min(16000, Math.max(10000, expectedCount * 280))
+          : 10000,
         primaryMessages: [
           { role: 'system', content: SYSTEM + explanationRule + '\n' + (getAgentSkill('answer_key_extractor')?.instructions ?? '') + '\nƯu tiên điểm in sẵn và phân bổ phần điểm còn lại. Áp dụng yêu cầu của giáo viên trong hội thoại.' },
           ...history, { role: 'user', content: userPrompt },

@@ -52,7 +52,13 @@ async function inflateRawBytes(compressed: Uint8Array): Promise<Uint8Array> {
   return inflateSync(compressed);
 }
 
+const MAX_DOCX_FILE_BYTES = 25 * 1024 * 1024;
+const MAX_DOCX_INFLATED_BYTES = 40 * 1024 * 1024;
+
 function parseZipEntries(buffer: ArrayBuffer): Map<string, ZipEntry> {
+  if (buffer.byteLength > MAX_DOCX_FILE_BYTES) {
+    throw new Error('Tệp Word vượt quá giới hạn 25 MB.');
+  }
   const bytes = new Uint8Array(buffer);
   const entries = new Map<string, ZipEntry>();
   const decoder = new TextDecoder('utf-8');
@@ -104,10 +110,24 @@ function parseZipEntries(buffer: ArrayBuffer): Map<string, ZipEntry> {
   return entries;
 }
 
-async function extractEntryBytes(entry: ZipEntry): Promise<Uint8Array> {
-  if (entry.compressionMethod === 0) return entry.compressedData;
-  if (entry.compressionMethod === 8) return inflateRawBytes(entry.compressedData);
-  throw new Error(`Phương thức nén không hỗ trợ (${entry.compressionMethod}).`);
+async function extractEntryBytes(
+  entry: ZipEntry,
+  budget?: { used: number },
+): Promise<Uint8Array> {
+  if (entry.uncompressedSize > MAX_DOCX_INFLATED_BYTES) {
+    throw new Error('Nội dung tệp Word vượt quá giới hạn giải nén cho phép (40 MB).');
+  }
+  let out: Uint8Array;
+  if (entry.compressionMethod === 0) out = entry.compressedData;
+  else if (entry.compressionMethod === 8) out = await inflateRawBytes(entry.compressedData);
+  else throw new Error(`Phương thức nén không hỗ trợ (${entry.compressionMethod}).`);
+  if (budget) {
+    budget.used += out.byteLength;
+    if (budget.used > MAX_DOCX_INFLATED_BYTES) {
+      throw new Error('Nội dung tệp Word vượt quá giới hạn giải nén cho phép (40 MB).');
+    }
+  }
+  return out;
 }
 
 function uint8ToBase64(bytes: Uint8Array): string {
@@ -417,6 +437,32 @@ export function splitHorizontalChoicesHtml(
       const isDouble = html[i + 1] === '$';
       const len = isDouble ? 2 : 1;
       if (!inMath) {
+        if (!isDouble) {
+          // Guard bare currency amounts like `A. $10  B. $20` from opening a fake math span.
+          let nextIdx = -1;
+          for (let k = i + 1; k < html.length; k += 1) {
+            if (html[k] === '<') {
+              const close = html.indexOf('>', k + 1);
+              if (close < 0) break;
+              k = close;
+              continue;
+            }
+            if (html[k] === '\\') { k += 1; continue; }
+            if (html[k] === '$') { nextIdx = k; break; }
+          }
+          if (nextIdx < 0) {
+            i += 1;
+            continue;
+          }
+          const betweenPlain = html.slice(i + 1, nextIdx).replace(/<[^>]+>/g, '');
+          const isCurrencySpan =
+            /^\d[\d,.]*(?:\s|$|\/[A-Za-zÀ-ỹ]+)/u.test(betweenPlain) &&
+            !/[\\^_=+\-*/<>(){}[\]|]/.test(betweenPlain);
+          if (isCurrencySpan) {
+            i += 1;
+            continue;
+          }
+        }
         inMath = true;
         mathDelimLen = len;
       } else if (len === mathDelimLen) {
@@ -508,7 +554,7 @@ function isTableBorderless(tbl: Element): boolean {
 }
 
 function isUnsupportedRasterExt(ext: string): boolean {
-  return ['wmf', 'emf', 'tif', 'tiff', 'bmp', 'pct', 'pict'].includes(ext.toLowerCase());
+  return ['wmf', 'emf', 'tif', 'tiff', 'bmp', 'pct', 'pict', 'svg'].includes(ext.toLowerCase());
 }
 
 function parseSingleChoiceParagraph(blockHtml: string, expected: string): string | null {
@@ -551,6 +597,7 @@ export async function importDocxArrayBuffer(
   fallbackTitle = 'Đề nhập từ Word',
 ): Promise<DocxImportResult> {
   const entries = parseZipEntries(buffer);
+  const inflateBudget = { used: 0 };
   const docEntry = entries.get('word/document.xml');
   if (!docEntry) {
     throw new Error('Không tìm thấy nội dung văn bản (word/document.xml) trong tệp .docx.');
@@ -562,6 +609,42 @@ export async function importDocxArrayBuffer(
   let unsupportedImgCount = 0;
   const unsupportedExts = new Set<string>();
 
+  // Parse word/numbering.xml (best-effort) so auto-numbered lists & bullets preserve their list tags.
+  const numberingInfo = new Map<string, Map<number, { ordered: boolean; start: number }>>();
+  const numEntry = entries.get('word/numbering.xml');
+  if (numEntry) {
+    try {
+      const numXml = decoder.decode(await extractEntryBytes(numEntry, inflateBudget));
+      const numDoc = new DOMParser().parseFromString(numXml, 'application/xml');
+      const abstractLevels = new Map<string, Map<number, { ordered: boolean; start: number }>>();
+      for (const el of Array.from(numDoc.getElementsByTagName('*'))) {
+        if (localTag(el) !== 'abstractNum') continue;
+        const absId = getAttrByLocal(el, 'abstractNumId');
+        if (!absId) continue;
+        const lvls = new Map<number, { ordered: boolean; start: number }>();
+        for (const child of Array.from(el.children)) {
+          if (localTag(child) !== 'lvl') continue;
+          const ilvl = Number(getAttrByLocal(child, 'ilvl') || '0');
+          const fmtEl = firstChildByLocal(child, 'numFmt');
+          const fmt = (fmtEl ? getAttrByLocal(fmtEl, 'val') : '').toLowerCase();
+          const startEl = firstChildByLocal(child, 'start');
+          const start = Math.max(1, Number(startEl ? getAttrByLocal(startEl, 'val') : '1') || 1);
+          const ordered = fmt !== 'bullet' && fmt !== 'none';
+          lvls.set(ilvl, { ordered, start });
+        }
+        abstractLevels.set(absId, lvls);
+      }
+      for (const el of Array.from(numDoc.getElementsByTagName('*'))) {
+        if (localTag(el) !== 'num') continue;
+        const numId = getAttrByLocal(el, 'numId');
+        const absRef = firstChildByLocal(el, 'abstractNumId');
+        const absId = absRef ? getAttrByLocal(absRef, 'val') : '';
+        const lvls = abstractLevels.get(absId);
+        if (numId && lvls) numberingInfo.set(numId, lvls);
+      }
+    } catch { /* ignore malformed numbering.xml */ }
+  }
+
   // Map image relationships rId -> base64 data URL (or unsupported format tracker).
   const mediaByRelId = new Map<string, string>();
   const unsupportedMediaByRelId = new Map<string, string>();
@@ -569,7 +652,7 @@ export async function importDocxArrayBuffer(
 
   const relsEntry = entries.get('word/_rels/document.xml.rels');
   if (relsEntry) {
-    const relsXml = decoder.decode(await extractEntryBytes(relsEntry));
+    const relsXml = decoder.decode(await extractEntryBytes(relsEntry, inflateBudget));
     const relsDoc = new DOMParser().parseFromString(relsXml, 'application/xml');
     for (const rel of Array.from(relsDoc.getElementsByTagName('Relationship'))) {
       const id = rel.getAttribute('Id') ?? '';
@@ -601,12 +684,12 @@ export async function importDocxArrayBuffer(
             : ext === 'webp'
               ? 'image/webp'
               : 'image/png';
-      const bytes = await extractEntryBytes(imgEntry);
+      const bytes = await extractEntryBytes(imgEntry, inflateBudget);
       mediaByRelId.set(id, `data:${mime};base64,${uint8ToBase64(bytes)}`);
     }
   }
 
-  const docXml = decoder.decode(await extractEntryBytes(docEntry));
+  const docXml = decoder.decode(await extractEntryBytes(docEntry, inflateBudget));
   const xmlDoc = new DOMParser().parseFromString(docXml, 'application/xml');
   const body =
     Array.from(xmlDoc.getElementsByTagName('*')).find((el) => localTag(el) === 'body') ??
@@ -689,7 +772,34 @@ export async function importDocxArrayBuffer(
     return inner;
   };
 
-  type ConvertedParagraph = { html: string; twoChoices?: { pair: 'AB' | 'CD'; cells: string[] } };
+  type ConvertedParagraph = {
+    html: string;
+    innerHtml?: string;
+    list?: { ordered: boolean; numId: string; level: number; start: number };
+    twoChoices?: { pair: 'AB' | 'CD'; cells: string[] };
+  };
+
+  const collectInlineContainer = (container: Element): string => {
+    let out = '';
+    for (const child of Array.from(container.children)) {
+      const ct = localTag(child);
+      if (ct === 'r') {
+        out += convertRun(child);
+      } else if (ct === 'hyperlink' || ct === 'ins' || ct === 'sdtContent' || ct === 'smartTag') {
+        out += collectInlineContainer(child);
+      } else if (ct === 'sdt') {
+        const sdtContent = firstChildByLocal(child, 'sdtContent');
+        if (sdtContent) out += collectInlineContainer(sdtContent);
+      } else if (ct === 'oMathPara') {
+        const mathTex = convertOmmlChildren(child).trim();
+        if (mathTex) out += `$$${mathTex}$$`;
+      } else if (ct === 'oMath') {
+        const mathTex = convertOmmlChildren(child).trim();
+        if (mathTex) out += `$${mathTex}$`;
+      }
+    }
+    return out;
+  };
 
   const convertParagraph = (p: Element): ConvertedParagraph => {
     const pPr = firstChildByLocal(p, 'pPr');
@@ -697,24 +807,20 @@ export async function importDocxArrayBuffer(
     const styleVal = (styleEl ? getAttrByLocal(styleEl, 'val') : '').toLowerCase();
     const jcEl = pPr ? firstChildByLocal(pPr, 'jc') : null;
     const align = (jcEl ? getAttrByLocal(jcEl, 'val') : '').toLowerCase();
-
-    let content = '';
-    for (const child of Array.from(p.children)) {
-      const ct = localTag(child);
-      if (ct === 'r') {
-        content += convertRun(child);
-      } else if (ct === 'hyperlink') {
-        for (const sub of Array.from(child.children)) {
-          if (localTag(sub) === 'r') content += convertRun(sub);
-        }
-      } else if (ct === 'oMathPara') {
-        const mathTex = convertOmmlChildren(child).trim();
-        if (mathTex) content += `$$${mathTex}$$`;
-      } else if (ct === 'oMath') {
-        const mathTex = convertOmmlChildren(child).trim();
-        if (mathTex) content += `$${mathTex}$`;
+    const numPr = pPr ? firstChildByLocal(pPr, 'numPr') : null;
+    let listMeta: ConvertedParagraph['list'];
+    if (numPr) {
+      const numIdEl = firstChildByLocal(numPr, 'numId');
+      const ilvlEl = firstChildByLocal(numPr, 'ilvl');
+      const numId = numIdEl ? getAttrByLocal(numIdEl, 'val') : '';
+      const level = Number(ilvlEl ? getAttrByLocal(ilvlEl, 'val') : '0') || 0;
+      if (numId && numId !== '0') {
+        const lvlSpec = numberingInfo.get(numId)?.get(level);
+        listMeta = { ordered: lvlSpec?.ordered ?? false, numId, level, start: lvlSpec?.start ?? 1 };
       }
     }
+
+    const content = collectInlineContainer(p);
 
     const plain = content.replace(/<[^>]+>/g, '').trim();
     if (!plain && !/<(img|figure|div)\b/i.test(content)) return { html: '' };
@@ -771,7 +877,11 @@ export async function importDocxArrayBuffer(
             ? 'justify'
             : '';
     const styleAttr = cssAlign ? ` style="text-align:${cssAlign}"` : '';
-    return { html: `<p${styleAttr}>${cleanedContent}</p>` };
+    return {
+      html: `<p${styleAttr}>${cleanedContent}</p>`,
+      innerHtml: cleanedContent,
+      ...(listMeta ? { list: listMeta } : {}),
+    };
   };
 
   type ParsedCell = {
@@ -880,41 +990,90 @@ export async function importDocxArrayBuffer(
   };
 
   let pendingAb: { html: string; cells: string[] } | null = null;
+  let pendingList: { ordered: boolean; numId: string; level: number; start: number; items: string[] } | null = null;
   let bodyIndex = 0;
 
-  for (const child of Array.from(body.children)) {
-    const ct = localTag(child);
-    if (ct === 'p') {
-      const converted = convertParagraph(child);
-      if (converted.twoChoices?.pair === 'AB') {
-        if (pendingAb) rawBlocks.push(pendingAb.html);
-        pendingAb = { html: converted.html, cells: converted.twoChoices.cells };
-        bodyIndex += 1;
-        continue;
-      }
-      if (converted.twoChoices?.pair === 'CD' && pendingAb) {
-        rawBlocks.push(buildChoiceGridHtml([...pendingAb.cells, ...converted.twoChoices.cells], 2));
-        pendingAb = null;
-        bodyIndex += 1;
-        continue;
-      }
-      if (pendingAb) {
-        rawBlocks.push(pendingAb.html);
-        pendingAb = null;
-      }
-      if (converted.html) rawBlocks.push(converted.html);
-      bodyIndex += 1;
-    } else if (ct === 'tbl') {
-      if (pendingAb) {
-        rawBlocks.push(pendingAb.html);
-        pendingAb = null;
-      }
-      const tblHtml = convertTable(child, bodyIndex < 3);
-      if (tblHtml) rawBlocks.push(tblHtml);
-      bodyIndex += 1;
+  const flushPendingAb = () => {
+    if (pendingAb) {
+      rawBlocks.push(pendingAb.html);
+      pendingAb = null;
     }
-  }
-  if (pendingAb) rawBlocks.push(pendingAb.html);
+  };
+  const flushPendingList = () => {
+    if (pendingList) {
+      const tag = pendingList.ordered ? 'ol' : 'ul';
+      const startAttr = pendingList.ordered && pendingList.start !== 1 ? ` start="${pendingList.start}"` : '';
+      rawBlocks.push(`<${tag}${startAttr}>${pendingList.items.map((it) => `<li>${it}</li>`).join('')}</${tag}>`);
+      pendingList = null;
+    }
+  };
+
+  const processBlockChildren = (parent: Element) => {
+    for (const child of Array.from(parent.children)) {
+      const ct = localTag(child);
+      if (ct === 'sdt') {
+        const sdtContent = firstChildByLocal(child, 'sdtContent');
+        if (sdtContent) processBlockChildren(sdtContent);
+        continue;
+      }
+      if (ct === 'sdtContent' || ct === 'ins' || ct === 'txbxContent') {
+        processBlockChildren(child);
+        continue;
+      }
+      if (ct === 'p') {
+        const converted = convertParagraph(child);
+        // Extract any paragraphs embedded inside DrawingML/VML text boxes attached to this paragraph.
+        const txbxs = Array.from(child.getElementsByTagName('*')).filter((el) => localTag(el) === 'txbxContent');
+        if (converted.list && converted.innerHtml) {
+          flushPendingAb();
+          if (
+            pendingList &&
+            pendingList.ordered === converted.list.ordered &&
+            pendingList.numId === converted.list.numId &&
+            pendingList.level === converted.list.level
+          ) {
+            pendingList.items.push(converted.innerHtml);
+          } else {
+            flushPendingList();
+            pendingList = { ...converted.list, items: [converted.innerHtml] };
+          }
+          bodyIndex += 1;
+          for (const tb of txbxs) {
+            flushPendingList();
+            processBlockChildren(tb);
+          }
+          continue;
+        }
+        flushPendingList();
+        if (converted.twoChoices?.pair === 'AB') {
+          flushPendingAb();
+          pendingAb = { html: converted.html, cells: converted.twoChoices.cells };
+          bodyIndex += 1;
+          continue;
+        }
+        if (converted.twoChoices?.pair === 'CD' && pendingAb) {
+          rawBlocks.push(buildChoiceGridHtml([...pendingAb.cells, ...converted.twoChoices.cells], 2));
+          pendingAb = null;
+          bodyIndex += 1;
+          continue;
+        }
+        flushPendingAb();
+        if (converted.html) rawBlocks.push(converted.html);
+        bodyIndex += 1;
+        for (const tb of txbxs) processBlockChildren(tb);
+      } else if (ct === 'tbl') {
+        flushPendingList();
+        flushPendingAb();
+        const tblHtml = convertTable(child, bodyIndex < 3);
+        if (tblHtml) rawBlocks.push(tblHtml);
+        bodyIndex += 1;
+      }
+    }
+  };
+
+  processBlockChildren(body);
+  flushPendingList();
+  flushPendingAb();
 
   const groupedBlocks = groupVerticalChoiceBlocks(rawBlocks);
 
@@ -929,7 +1088,7 @@ export async function importDocxArrayBuffer(
     );
   }
 
-  const cleanHtml = sanitizeExamHtml(groupedBlocks.join('\n'));
+  const cleanHtml = sanitizeExamHtml(groupedBlocks.join('\n'), { renderMath: false });
   if (!cleanHtml.trim()) {
     throw new Error('Tệp Word đang trống hoặc không có nội dung văn bản đọc được.');
   }
@@ -942,6 +1101,9 @@ export async function importDocxArrayBuffer(
 }
 
 export async function importDocxFile(file: File): Promise<DocxImportResult> {
+  if (file.size > MAX_DOCX_FILE_BYTES) {
+    throw new Error('Tệp Word vượt quá giới hạn 25 MB.');
+  }
   const baseName = file.name.replace(/\.docx$/i, '').trim() || 'Đề nhập từ Word';
   const ab = await file.arrayBuffer();
   return importDocxArrayBuffer(ab, baseName);

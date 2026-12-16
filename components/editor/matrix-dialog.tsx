@@ -34,10 +34,15 @@ const newRow = (first = 1, section = 1): SpecRow => ({
 });
 const guestKey = 'sdt.guest.exam-matrices.v1';
 function guestTemplates(): MatrixTemplate[] {
-  const list = JSON.parse(localStorage.getItem(guestKey) ?? '[]');
-  if (!Array.isArray(list) || !list.every(validTemplate))
-    throw new Error('Không đọc được kho ma trận trên trình duyệt.');
-  return list;
+  try {
+    const list = JSON.parse(localStorage.getItem(guestKey) ?? '[]');
+    if (!Array.isArray(list) || !list.every(validTemplate))
+      throw new Error('Không đọc được kho ma trận trên trình duyệt.');
+    return list;
+  } catch (e) {
+    if (e instanceof Error && e.message.includes('Không đọc được')) throw e;
+    throw new Error('Không truy cập được bộ nhớ trình duyệt.');
+  }
 }
 export function MatrixDialog({
   binding,
@@ -79,6 +84,8 @@ export function MatrixDialog({
   const [list, setList] = useState<MatrixTemplate[]>([]);
   const [tab, setTab] = useState<'edit' | 'audit'>(binding ? 'audit' : 'edit');
   const [dirty, setDirty] = useState(false);
+  const [dirtyByUser, setDirtyByUser] = useState(false);
+  const [pendingDiscard, setPendingDiscard] = useState<(() => void) | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
@@ -122,7 +129,13 @@ export function MatrixDialog({
       setError('Điền Môn, Lớp và danh sách chủ đề/chương trước khi nhờ AI tạo ma trận.');
       return;
     }
-    if (!discard()) return;
+    if (dirtyByUser) {
+      setPendingDiscard(() => () => void generateByAiNow());
+      return;
+    }
+    await generateByAiNow();
+  }
+  async function generateByAiNow() {
     setAiGenBusy(true);
     setError('');
     setMessage('');
@@ -146,6 +159,7 @@ export function MatrixDialog({
       }
       setDraft({ ...blank(), matrix: data.matrix });
       setDirty(true);
+      setDirtyByUser(false);
       setAiGenOpen(false);
       setMessage('AI đã dựng xong ma trận & bản đặc tả. Kiểm tra lại số câu/điểm rồi bấm Lưu mẫu.');
     } catch (e) {
@@ -157,6 +171,7 @@ export function MatrixDialog({
   function change(matrix: typeof m) {
     setDraft({ ...draft, matrix });
     setDirty(true);
+    setDirtyByUser(true);
     setMessage('');
     setError('');
   }
@@ -166,17 +181,22 @@ export function MatrixDialog({
       rows: m.rows.map((r, j) => (i === j ? { ...r, ...patch } : r)),
     });
   }
-  function discard() {
-    return !dirty || window.confirm('Bỏ thay đổi chưa lưu của ma trận?');
+  function guardDiscard(action: () => void) {
+    if (!dirtyByUser) {
+      action();
+      return;
+    }
+    setPendingDiscard(() => action);
   }
   function choose(t: MatrixTemplate) {
-    if (discard()) {
+    guardDiscard(() => {
       setDraft(t);
       setDirty(false);
+      setDirtyByUser(false);
       setTab('edit');
       setError('');
       setMessage('');
-    }
+    });
   }
   async function save(): Promise<MatrixTemplate> {
     const problem = matrixError(m);
@@ -199,14 +219,19 @@ export function MatrixDialog({
       )
         throw new Error('Mẫu đã thay đổi ở cửa sổ khác. Hãy mở lại.');
       saved = { ...draft, revision: draft.revision + 1 };
-      localStorage.setItem(
-        guestKey,
-        JSON.stringify([saved, ...items.filter((t) => t.id !== saved.id)]),
-      );
+      try {
+        localStorage.setItem(
+          guestKey,
+          JSON.stringify([saved, ...items.filter((t) => t.id !== saved.id)]),
+        );
+      } catch {
+        throw new Error('Bộ nhớ trình duyệt đã đầy — không lưu thêm được ma trận.');
+      }
     }
     setList((items) => [saved, ...items.filter((t) => t.id !== saved.id)]);
     setDraft(saved);
     setDirty(false);
+    setDirtyByUser(false);
     return saved;
   }
   async function run(action: () => Promise<void>) {
@@ -238,9 +263,7 @@ export function MatrixDialog({
           <Button
             variant="ghost"
             disabled={busy}
-            onClick={() => {
-              if (discard()) onClose();
-            }}
+            onClick={() => guardDiscard(onClose)}
           >
             Đóng
           </Button>
@@ -262,6 +285,31 @@ export function MatrixDialog({
           </Button>
         )}
       </div>
+      {pendingDiscard ? (
+        <div role="alert" className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-warn-line bg-warn-soft px-3 py-2 text-xs text-warn">
+          <span>Bỏ các thay đổi chưa lưu của ma trận hiện tại?</span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                const fn = pendingDiscard;
+                setPendingDiscard(null);
+                fn();
+              }}
+              className="rounded-sm bg-warn px-2.5 py-1 font-semibold text-white"
+            >
+              Bỏ thay đổi
+            </button>
+            <button
+              type="button"
+              onClick={() => setPendingDiscard(null)}
+              className="rounded-sm border border-line bg-surface px-2.5 py-1 text-ink-2"
+            >
+              Giữ lại
+            </button>
+          </div>
+        </div>
+      ) : null}
       {error && (
         <p role="alert" className="mb-3 text-sm text-danger">
           {error}
@@ -339,12 +387,12 @@ export function MatrixDialog({
             {onBind ? (
               <Button
                 variant="ghost"
-                onClick={() => {
-                  if (discard()) {
+                onClick={() =>
+                  guardDiscard(() => {
                     onBind(undefined);
                     onClose();
-                  }
-                }}
+                  })
+                }
               >
                 Gỡ khỏi đề
               </Button>
@@ -373,16 +421,18 @@ export function MatrixDialog({
                   key={preset.id}
                   type="button"
                   title={preset.description}
-                  onClick={() => {
-                    if (!discard()) return;
-                    setDraft({
-                      ...blank(),
-                      matrix: preset.build(m.subject, m.grade),
-                    });
-                    setDirty(true);
-                    setMessage(`Đã nạp mẫu "${preset.label}". Bạn có thể sửa tên chủ đề và yêu cầu cần đạt.`);
-                    setError('');
-                  }}
+                  onClick={() =>
+                    guardDiscard(() => {
+                      setDraft({
+                        ...blank(),
+                        matrix: preset.build(m.subject, m.grade),
+                      });
+                      setDirty(true);
+                      setDirtyByUser(false);
+                      setMessage(`Đã nạp mẫu "${preset.label}". Bạn có thể sửa tên chủ đề và yêu cầu cần đạt.`);
+                      setError('');
+                    })
+                  }
                   className="inline-flex items-center gap-1.5 rounded-md border border-line bg-surface px-2.5 py-1 text-xs font-medium text-ink hover:border-accent/60 hover:bg-accent-soft/40"
                 >
                   <span>{preset.label}</span>
@@ -437,10 +487,15 @@ export function MatrixDialog({
             ) : null}
           </div>
 
-          <MatrixImportPanel onImport={(title,rows)=>{
-            if(!discard())return false;
-            setDraft({...blank(),matrix:{title,subject:m.subject,grade:m.grade,rows}});
-            setDirty(true);setMessage('Đã nhập vào bản nháp. Kiểm tra từng dòng trước khi lưu mẫu.');setError('');return true;
+          <MatrixImportPanel onImport={(title, rows) => {
+            guardDiscard(() => {
+              setDraft({ ...blank(), matrix: { title, subject: m.subject, grade: m.grade, rows } });
+              setDirty(true);
+              setDirtyByUser(false);
+              setMessage('Đã nhập vào bản nháp. Kiểm tra từng dòng trước khi lưu mẫu.');
+              setError('');
+            });
+            return !dirtyByUser;
           }}/>
           <div className="flex items-end gap-2">
             <label className="flex-1 text-xs font-medium">
@@ -585,21 +640,50 @@ export function MatrixDialog({
               Thêm dòng
             </Button>
             <span className="text-sm font-medium">
-              {Number.isFinite(count.points) && Number.isFinite(count.count)
-                ? count.count + ' câu · ' + numberLabel(count.points) + ' điểm'
-                : ''}
+              {Number.isFinite(count.points) && Number.isFinite(count.count) ? (
+                <>
+                  {count.count} câu · {numberLabel(count.points)} điểm
+                  {Math.abs(count.points - 10) > 0.01 ? (
+                    <span className="ml-2 rounded-sm bg-warn-soft px-1.5 py-0.5 text-xs font-medium text-warn">
+                      Chưa đủ/lệch 10đ
+                    </span>
+                  ) : null}
+                </>
+              ) : (
+                ''
+              )}
             </span>
           </div>
           {breakdown.length > 0 ? (
-            <div className="flex flex-wrap gap-1.5 text-[11.5px]">
-              {breakdown.map((b) => (
-                <span
-                  key={b.level}
-                  className="rounded-full border border-line bg-surface-2 px-2.5 py-0.5 text-ink-2"
-                >
-                  <b>{b.level}:</b> {b.count} câu · {numberLabel(b.points)}đ ({numberLabel(b.pct)}%)
-                </span>
-              ))}
+            <div className="space-y-1.5">
+              <div className="flex h-2 w-full overflow-hidden rounded-full bg-surface-3">
+                {breakdown.map((b, idx) => (
+                  <div
+                    key={b.level}
+                    className={
+                      idx === 0
+                        ? 'bg-ok'
+                        : idx === 1
+                          ? 'bg-accent'
+                          : idx === 2
+                            ? 'bg-warn'
+                            : 'bg-danger'
+                    }
+                    style={{ width: `${Math.max(0, b.pct)}%` }}
+                    title={`${b.level}: ${numberLabel(b.pct)}%`}
+                  />
+                ))}
+              </div>
+              <div className="flex flex-wrap gap-1.5 text-[11.5px]">
+                {breakdown.map((b) => (
+                  <span
+                    key={b.level}
+                    className="rounded-full border border-line bg-surface-2 px-2.5 py-0.5 text-ink-2"
+                  >
+                    <b>{b.level}:</b> {b.count} câu · {numberLabel(b.points)}đ ({numberLabel(b.pct)}%)
+                  </span>
+                ))}
+              </div>
             </div>
           ) : null}
           <p className="text-xs text-ink-3">
@@ -664,14 +748,14 @@ export function MatrixDialog({
   );
 
   if (inline) {
-    return <div className="rounded-xl border border-line bg-surface p-5 shadow-[var(--shadow-xs)]">{bodyContent}</div>;
+    return <div className="rounded-lg border border-line bg-surface p-5 shadow-[var(--shadow-xs)]">{bodyContent}</div>;
   }
 
   return (
     <Dialog
       open
       onClose={() => {
-        if (!busy && discard()) onClose();
+        if (!busy) guardDiscard(onClose);
       }}
       labelledBy="matrix-title"
       className="max-w-4xl"

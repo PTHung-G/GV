@@ -3,8 +3,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  AlignJustify,
+  BookOpen,
   CheckSquare,
   FileText,
+  Globe,
   Heading3,
   Image as ImageIcon,
   ListChecks,
@@ -25,9 +28,12 @@ import { cn } from '@/lib/utils';
 export type CanvasSlashActionKind =
   | 'ai'
   | 'mc'
+  | 'en-mc'
   | 'tf'
   | 'short'
   | 'essay'
+  | 'context'
+  | 'dotted'
   | 'math-inline'
   | 'math-display'
   | 'figure'
@@ -79,6 +85,27 @@ export const CANVAS_SLASH_ITEMS: CanvasSlashItem[] = [
     label: 'Câu tự luận kèm thang điểm',
     hint: 'Câu tự luận kèm ghi chú điểm thành phần',
     Icon: FileText,
+  },
+  {
+    id: 'en-mc',
+    command: '/cau-tieng-anh',
+    label: 'Câu Tiếng Anh (Question A–D)',
+    hint: 'Chèn câu hỏi chuẩn Tiếng Anh với Question N và Option A–D',
+    Icon: Globe,
+  },
+  {
+    id: 'context',
+    command: '/ngu-lieu',
+    label: 'Khung ngữ liệu / Bài đọc',
+    hint: 'Đoạn trích, bài đọc hiểu hoặc thông tin dùng chung cho nhóm câu',
+    Icon: BookOpen,
+  },
+  {
+    id: 'dotted',
+    command: '/dong-ke',
+    label: 'Dòng kẻ chấm viết tự luận',
+    hint: 'Chèn 5 dòng chấm cho học sinh viết trực tiếp vào đề',
+    Icon: AlignJustify,
   },
   {
     id: 'math-inline',

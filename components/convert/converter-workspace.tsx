@@ -11,6 +11,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
   Check,
   CheckCircle2,
   Crop,
@@ -21,6 +23,7 @@ import {
   Loader2,
   RefreshCw,
   Sparkles,
+  Square,
   Trash2,
   X,
 } from 'lucide-react';
@@ -28,8 +31,10 @@ import { basePath } from '@/lib/api-url';
 import { useDocs } from '@/lib/docs-store';
 import { downloadDocx, safeDocxFilename } from '@/lib/docx-export';
 import { importDocxFile } from '@/lib/docx-import';
+import { exportPrintHtml } from '@/lib/editor-export';
 import { downloadTextFile, exportExamToLatex, exportExamToMarkdown } from '@/lib/exam-text-export';
 import { renderMathInHtml } from '@/lib/math';
+import { downloadPdf } from '@/lib/pdf-download';
 import { cn } from '@/lib/utils';
 
 type PageStatus = 'idle' | 'processing' | 'done' | 'error';
@@ -66,6 +71,7 @@ const SUBJECTS = [
 ];
 
 const MAX_PDF_PAGES = 30;
+const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 
 function readFileAsDataUrl(file: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -95,10 +101,15 @@ export function ConverterWorkspace() {
   const [qualityScale, setQualityScale] = useState<1.6 | 2.2>(1.6);
   const [renderingPdf, setRenderingPdf] = useState(false);
   const [converting, setConverting] = useState(false);
+  const [docxBusy, setDocxBusy] = useState(false);
+  const [pdfBusy, setPdfBusy] = useState(false);
   const [directDocxHtml, setDirectDocxHtml] = useState<string | null>(null);
   const [globalWarnings, setGlobalWarnings] = useState<string[]>([]);
   const [globalError, setGlobalError] = useState('');
   const [croppedFigures, setCroppedFigures] = useState<Array<{ id: string; pageLabel: string; dataUrl: string }>>([]);
+  const ocrAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => () => ocrAbortRef.current?.abort(), []);
 
   // Crop modal state
   const [cropPage, setCropPage] = useState<SourcePage | null>(null);
@@ -132,7 +143,7 @@ export function ConverterWorkspace() {
           canvas.height = Math.round(viewport.height);
           const ctx = canvas.getContext('2d');
           if (!ctx) continue;
-          ctx.fillStyle = '#ffffff';
+          ctx.fillStyle = 'white';
           ctx.fillRect(0, 0, canvas.width, canvas.height);
           await page.render({ canvasContext: ctx, viewport, canvas }).promise;
           const dataUrl = canvas.toDataURL('image/jpeg', 0.88);
@@ -174,6 +185,10 @@ export function ConverterWorkspace() {
       setGlobalError('');
 
       for (const file of files) {
+        if (file.size > MAX_UPLOAD_BYTES) {
+          setGlobalError(`Tệp "${file.name}" vượt quá giới hạn 25 MB.`);
+          continue;
+        }
         const lower = file.name.toLowerCase();
         if (lower.endsWith('.docx')) {
           try {
@@ -239,7 +254,17 @@ export function ConverterWorkspace() {
     return () => window.removeEventListener('paste', onPaste);
   }, [handleFiles]);
 
-  const ocrSinglePage = async (page: SourcePage, index: number, total: number) => {
+  const movePage = (index: number, delta: -1 | 1) => {
+    setPages((prev) => {
+      const target = index + delta;
+      if (target < 0 || target >= prev.length) return prev;
+      const copy = [...prev];
+      [copy[index], copy[target]] = [copy[target], copy[index]];
+      return copy;
+    });
+  };
+
+  const ocrSinglePage = async (page: SourcePage, index: number, total: number, signal?: AbortSignal) => {
     setPages((prev) =>
       prev.map((p) => (p.id === page.id ? { ...p, status: 'processing', error: undefined } : p)),
     );
@@ -247,6 +272,7 @@ export function ConverterWorkspace() {
       const res = await fetch(basePath('/api/exam-image'), {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
+        signal,
         body: JSON.stringify({
           images: [{ data: page.base64, mimeType: page.mimeType }],
           subject: subject || undefined,
@@ -271,6 +297,12 @@ export function ConverterWorkspace() {
         ),
       );
     } catch (err) {
+      if ((err instanceof DOMException || err instanceof Error) && err.name === 'AbortError') {
+        setPages((prev) =>
+          prev.map((p) => (p.id === page.id && p.status === 'processing' ? { ...p, status: 'idle' } : p)),
+        );
+        return;
+      }
       const msg = err instanceof Error ? err.message : 'Lỗi đọc ảnh';
       setPages((prev) =>
         prev.map((p) => (p.id === page.id ? { ...p, status: 'error', error: msg } : p)),
@@ -278,9 +310,17 @@ export function ConverterWorkspace() {
     }
   };
 
+  const handleCancelConvert = () => {
+    ocrAbortRef.current?.abort();
+    ocrAbortRef.current = null;
+  };
+
   const handleConvertSelected = async () => {
     const queue = pages.filter((p) => p.selected && p.status !== 'done');
     if (!queue.length) return;
+    ocrAbortRef.current?.abort();
+    const controller = new AbortController();
+    ocrAbortRef.current = controller;
     setConverting(true);
     setGlobalError('');
     const total = pages.filter((p) => p.selected).length;
@@ -289,15 +329,19 @@ export function ConverterWorkspace() {
     // Concurrency of 2 keeps throughput high while preserving rate limits & low latency.
     let cursor = 0;
     const worker = async () => {
-      while (cursor < queue.length) {
+      while (cursor < queue.length && !controller.signal.aborted) {
         const current = queue[cursor];
         cursor += 1;
         const pos = selectedOrder.findIndex((x) => x.id === current.id);
-        await ocrSinglePage(current, pos >= 0 ? pos : 0, total);
+        await ocrSinglePage(current, pos >= 0 ? pos : 0, total, controller.signal);
       }
     };
-    await Promise.all([worker(), worker()]);
-    setConverting(false);
+    try {
+      await Promise.all([worker(), worker()]);
+    } finally {
+      if (ocrAbortRef.current === controller) ocrAbortRef.current = null;
+      setConverting(false);
+    }
   };
 
   const combinedHtml = useMemo(() => {
@@ -419,7 +463,7 @@ export function ConverterWorkspace() {
           e.preventDefault();
           void handleFiles(e.dataTransfer.files);
         }}
-        className="flex flex-col items-center justify-center rounded-xl border-2 border-dashed border-line-strong bg-surface-2/60 px-6 py-8 text-center transition-colors hover:border-accent/60"
+        className="flex flex-col items-center justify-center rounded-lg border-2 border-dashed border-line-strong bg-surface-2/60 px-6 py-8 text-center transition-colors hover:border-accent/60"
       >
         <input
           ref={fileInputRef}
@@ -478,7 +522,7 @@ export function ConverterWorkspace() {
       {(pages.length > 0 || directDocxHtml !== null) && (
         <div className="grid gap-5 lg:grid-cols-[360px_minmax(0,1fr)]">
           {/* Left: Page queue */}
-          <section className="flex flex-col gap-3 rounded-xl border border-line bg-surface p-3.5">
+          <section className="flex flex-col gap-3 rounded-lg border border-line bg-surface p-3.5">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-[13.5px] font-semibold text-ink">
                 {directDocxHtml !== null
@@ -503,24 +547,36 @@ export function ConverterWorkspace() {
 
             {pages.length > 0 ? (
               <>
-                <button
-                  type="button"
-                  disabled={converting || selectedCount === 0}
-                  onClick={() => void handleConvertSelected()}
-                  className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-md bg-accent px-3 text-[13px] font-semibold text-white hover:bg-accent-hover disabled:opacity-40"
-                >
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={converting || selectedCount === 0}
+                    onClick={() => void handleConvertSelected()}
+                    className="inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-md bg-accent px-3 text-[13px] font-semibold text-white hover:bg-accent-hover disabled:opacity-40"
+                  >
+                    {converting ? (
+                      <>
+                        <Loader2 className="size-4 animate-spin" />
+                        <span>Đang đọc AI ({doneCount}/{selectedCount})…</span>
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles className="size-4" />
+                        <span>Chuyển đổi {pages.filter((p) => p.selected && p.status !== 'done').length || selectedCount} trang đã chọn</span>
+                      </>
+                    )}
+                  </button>
                   {converting ? (
-                    <>
-                      <Loader2 className="size-4 animate-spin" />
-                      <span>Đang đọc AI ({doneCount}/{selectedCount})…</span>
-                    </>
-                  ) : (
-                    <>
-                      <Sparkles className="size-4" />
-                      <span>Chuyển đổi {pages.filter((p) => p.selected && p.status !== 'done').length || selectedCount} trang đã chọn</span>
-                    </>
-                  )}
-                </button>
+                    <button
+                      type="button"
+                      onClick={handleCancelConvert}
+                      className="inline-flex h-9 shrink-0 items-center gap-1 rounded-md border border-danger/40 bg-danger-soft px-2.5 text-[12px] font-semibold text-danger hover:bg-danger hover:text-white"
+                    >
+                      <Square className="size-3 fill-current" />
+                      Dừng
+                    </button>
+                  ) : null}
+                </div>
 
                 <div className="max-h-[540px] space-y-2.5 overflow-y-auto pr-1">
                   {pages.map((p, idx) => (
@@ -539,13 +595,13 @@ export function ConverterWorkspace() {
                           )
                         }
                         aria-label={`Chọn ${p.label}`}
-                        className="relative h-20 w-14 shrink-0 overflow-hidden rounded border border-line bg-white"
+                        className="relative h-20 w-14 shrink-0 overflow-hidden rounded border border-line bg-surface-2"
                       >
                         <img src={p.dataUrl} alt={p.label} className="size-full object-cover" />
                         <span
                           className={cn(
                             'absolute top-1 left-1 grid size-4 place-items-center rounded-sm border text-white',
-                            p.selected ? 'border-accent bg-accent' : 'border-line-strong bg-white/90',
+                            p.selected ? 'border-accent bg-accent' : 'border-line-strong bg-surface/90',
                           )}
                         >
                           {p.selected ? <Check className="size-3" /> : null}
@@ -563,7 +619,7 @@ export function ConverterWorkspace() {
                               </span>
                             )}
                             {p.status === 'done' && (
-                              <span className="inline-flex items-center gap-1 text-emerald-600">
+                              <span className="inline-flex items-center gap-1 text-ok">
                                 <CheckCircle2 className="size-3" /> Hoàn tất
                               </span>
                             )}
@@ -573,7 +629,7 @@ export function ConverterWorkspace() {
                           </p>
                         </div>
 
-                        <div className="flex items-center gap-1.5 pt-1">
+                        <div className="flex items-center gap-1 pt-1">
                           <button
                             type="button"
                             onClick={() => {
@@ -595,15 +651,35 @@ export function ConverterWorkspace() {
                               <RefreshCw className="size-3" /> Đọc lại
                             </button>
                           ) : null}
-                          <button
-                            type="button"
-                            disabled={converting}
-                            onClick={() => setPages((prev) => prev.filter((x) => x.id !== p.id))}
-                            className="ml-auto rounded p-1 text-ink-4 hover:text-danger disabled:opacity-40"
-                            aria-label={`Xóa ${p.label}`}
-                          >
-                            <Trash2 className="size-3.5" />
-                          </button>
+                          <div className="ml-auto flex items-center gap-0.5">
+                            <button
+                              type="button"
+                              disabled={converting || idx === 0}
+                              onClick={() => movePage(idx, -1)}
+                              aria-label={`Đưa ${p.label} lên`}
+                              className="rounded p-1 text-ink-4 hover:bg-surface-2 hover:text-ink disabled:opacity-25"
+                            >
+                              <ArrowUp className="size-3" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={converting || idx === pages.length - 1}
+                              onClick={() => movePage(idx, 1)}
+                              aria-label={`Đưa ${p.label} xuống`}
+                              className="rounded p-1 text-ink-4 hover:bg-surface-2 hover:text-ink disabled:opacity-25"
+                            >
+                              <ArrowDown className="size-3" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={converting}
+                              onClick={() => setPages((prev) => prev.filter((x) => x.id !== p.id))}
+                              className="rounded p-1 text-ink-4 hover:text-danger disabled:opacity-40"
+                              aria-label={`Xóa ${p.label}`}
+                            >
+                              <Trash2 className="size-3.5" />
+                            </button>
+                          </div>
                         </div>
                       </div>
                     </div>
@@ -623,7 +699,7 @@ export function ConverterWorkspace() {
                 </p>
                 <div className="grid grid-cols-2 gap-1.5">
                   {croppedFigures.map((fig) => (
-                    <div key={fig.id} className="group relative overflow-hidden rounded border border-line bg-white p-1">
+                    <div key={fig.id} className="group relative overflow-hidden rounded border border-line bg-surface-2 p-1">
                       <img src={fig.dataUrl} alt={fig.pageLabel} className="h-16 w-full object-contain" />
                       <button
                         type="button"
@@ -641,7 +717,7 @@ export function ConverterWorkspace() {
           </section>
 
           {/* Right: Preview & export actions */}
-          <section className="flex min-w-0 flex-col gap-3 rounded-xl border border-line bg-surface p-4">
+          <section className="flex min-w-0 flex-col gap-3 rounded-lg border border-line bg-surface p-4">
             <div className="flex flex-wrap items-center gap-2">
               <input
                 value={examTitle}
@@ -659,17 +735,40 @@ export function ConverterWorkspace() {
               </button>
               <button
                 type="button"
-                disabled={!combinedHtml.trim()}
-                onClick={() =>
+                disabled={!combinedHtml.trim() || docxBusy}
+                onClick={() => {
+                  setDocxBusy(true);
+                  setGlobalError('');
                   void downloadDocx({
                     title: examTitle.trim() || 'Đề chuyển đổi',
                     html: combinedHtml,
                     showPageNumbers: true,
                   })
-                }
+                    .catch((err) => setGlobalError(err instanceof Error ? err.message : 'Không tạo được tệp Word.'))
+                    .finally(() => setDocxBusy(false));
+                }}
                 className="inline-flex h-9 items-center gap-1.5 rounded-md border border-line-strong bg-surface px-3 text-[12.5px] font-medium text-ink hover:bg-surface-2 disabled:opacity-40"
               >
-                <FileDown className="size-4" /> Word (.docx)
+                {docxBusy ? <Loader2 className="size-4 animate-spin" /> : <FileDown className="size-4" />} Word (.docx)
+              </button>
+              <button
+                type="button"
+                disabled={!combinedHtml.trim() || pdfBusy}
+                onClick={() => {
+                  const t = examTitle.trim() || 'Đề chuyển đổi';
+                  setPdfBusy(true);
+                  setGlobalError('');
+                  void downloadPdf({
+                    title: t,
+                    html: exportPrintHtml(t, combinedHtml),
+                    showPageNumbers: true,
+                  })
+                    .catch((err) => setGlobalError(err instanceof Error ? err.message : 'Không tạo được tệp PDF.'))
+                    .finally(() => setPdfBusy(false));
+                }}
+                className="inline-flex h-9 items-center gap-1.5 rounded-md border border-line-strong bg-surface px-3 text-[12.5px] font-medium text-ink hover:bg-surface-2 disabled:opacity-40"
+              >
+                {pdfBusy ? <Loader2 className="size-4 animate-spin" /> : <FileDown className="size-4" />} Tải PDF
               </button>
               <button
                 type="button"
@@ -695,10 +794,10 @@ export function ConverterWorkspace() {
               </button>
             </div>
 
-            <div className="min-h-[420px] max-h-[640px] overflow-y-auto rounded-lg border border-line bg-white p-6 text-[#111]">
+            <div className="min-h-[420px] max-h-[640px] overflow-y-auto rounded-lg border border-line bg-surface-2 p-4">
               {previewHtml ? (
                 <div
-                  className="doc-page prose-sm max-w-none"
+                  className="doc-page doc-page-paper prose-sm max-w-none rounded-sm border border-line p-6"
                   dangerouslySetInnerHTML={{ __html: previewHtml }}
                 />
               ) : (
@@ -717,7 +816,7 @@ export function ConverterWorkspace() {
       {/* Interactive Figure Crop Modal */}
       {cropPage ? (
         <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/60 p-4">
-          <div className="flex max-h-[90dvh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-line bg-surface shadow-xl">
+          <div className="flex max-h-[90dvh] w-full max-w-3xl flex-col overflow-hidden rounded-lg border border-line bg-surface shadow-xl">
             <div className="flex items-center justify-between border-b border-line px-4 py-3">
               <p className="text-[14px] font-semibold text-ink">
                 Kéo chuột khoanh vùng hình vẽ ({cropPage.label})
@@ -733,15 +832,16 @@ export function ConverterWorkspace() {
             </div>
             <div className="flex-1 overflow-auto bg-surface-2 p-4 text-center">
               <div
-                className="relative inline-block cursor-crosshair select-none"
-                onMouseDown={(e) => {
+                className="relative inline-block cursor-crosshair touch-none select-none"
+                onPointerDown={(e) => {
+                  e.currentTarget.setPointerCapture(e.pointerId);
                   const rect = e.currentTarget.getBoundingClientRect();
                   const x = e.clientX - rect.left;
                   const y = e.clientY - rect.top;
                   dragStartRef.current = { x, y };
                   setCropRect({ x, y, w: 0, h: 0 });
                 }}
-                onMouseMove={(e) => {
+                onPointerMove={(e) => {
                   if (!dragStartRef.current) return;
                   const rect = e.currentTarget.getBoundingClientRect();
                   const cx = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
@@ -755,7 +855,13 @@ export function ConverterWorkspace() {
                     h: Math.abs(cy - sy),
                   });
                 }}
-                onMouseUp={() => {
+                onPointerUp={(e) => {
+                  if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                    e.currentTarget.releasePointerCapture(e.pointerId);
+                  }
+                  dragStartRef.current = null;
+                }}
+                onPointerCancel={() => {
                   dragStartRef.current = null;
                 }}
               >

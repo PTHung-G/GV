@@ -113,6 +113,7 @@ export function ReleaseDialog({
   const [selectedCode, setSelectedCode] = useState('');
   const [compareQuestion, setCompareQuestion] = useState<number | null>(null);
   const [busy, setBusy] = useState<'' | 'ai-key' | 'preview' | 'publish' | 'docx' | 'zip' | 'replacements'>('');
+  const [zipProgress, setZipProgress] = useState('');
   const [error, setError] = useState('');
   const [releases, setReleases] = useState<Summary[]>([]);
   const [published, setPublished] = useState<{ id: string; title: string } | null>(null);
@@ -207,7 +208,7 @@ export function ReleaseDialog({
   const rulesFor = (section: number): SectionShuffle =>
     sectionRules.find(rule => rule.section === section) ?? {
       section,
-      questions: shuffleQuestions && !/tự luận/i.test(source.sections.find(part => part.section === section)?.label ?? ''),
+      questions: shuffleQuestions && !/tự luận|writing|essay/i.test(source.sections.find(part => part.section === section)?.label ?? ''),
       choices: shuffleOptions && source.questions.some(q => q.section === section && q.hasChoices),
       statements: shuffleOptions && source.questions.some(q => q.section === section && q.hasStatements),
     };
@@ -586,13 +587,17 @@ export function ReleaseDialog({
   const downloadBundleZip = async (format: 'docx' | 'pdf') => {
     if (!preview || !preview.variants.length) return;
     setBusy('zip');
+    setZipProgress('');
     setError('');
     try {
       const { zipSync } = await import('fflate');
       const files: Record<string, Uint8Array> = {};
       const base = safeDocxFilename(snapshot.title).replace(/\.docx$/i, '');
       const showNums = snapshot.docSettings?.showPageNumbers ?? true;
-      for (const v of preview.variants) {
+      const totalVariants = preview.variants.length;
+      for (let i = 0; i < totalVariants; i += 1) {
+        const v = preview.variants[i];
+        setZipProgress(`${i + 1}/${totalVariants}`);
         const examBody = studentVariantHtml(v.code, v.examHtml);
         if (format === 'docx') {
           files[`De-${v.code}.docx`] = await exportDocxBuffer({
@@ -624,6 +629,22 @@ export function ReleaseDialog({
               : undefined,
           });
           files[`De-${v.code}.pdf`] = new Uint8Array(await pdfBlob.arrayBuffer());
+          if (v.answerKey.length > 0) {
+            const keyBlob = await exportPdfBlob({
+              title: `${snapshot.title} — Đáp án Mã ${v.code}`,
+              html: exportPrintHtml(
+                `${snapshot.title} — Đáp án Mã ${v.code}`,
+                answerVariantHtml(v.code, renderAnswerKeyHtml(v.answerKey, document)),
+                { settings: snapshot.docSettings },
+              ),
+              showPageNumbers: showNums,
+              footerPrefix: `Đáp án Mã ${v.code}`,
+              fontFamily: snapshot.docSettings
+                ? printFontStackForChoice(snapshot.docSettings.font)
+                : undefined,
+            });
+            files[`DapAn-${v.code}.pdf`] = new Uint8Array(await keyBlob.arrayBuffer());
+          }
         }
       }
       const zipped = zipSync(files, { level: 6 });
@@ -642,6 +663,7 @@ export function ReleaseDialog({
       setError(err instanceof Error ? err.message : 'Không đóng gói được tệp ZIP.');
     } finally {
       setBusy('');
+      setZipProgress('');
     }
   };
 
@@ -927,7 +949,28 @@ export function ReleaseDialog({
                           <summary className="cursor-pointer text-[12px] font-semibold text-ink">Ghim câu và nhóm ngữ liệu</summary>
                             <div className="mt-2.5 space-y-2 text-[12px]">
                               <div className="space-y-1.5">
-                                <span className="font-medium text-ink">Nhóm câu chung ngữ liệu</span>
+                                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                  <span className="font-medium text-ink">Nhóm câu chung ngữ liệu</span>
+                                  {source.suggestedGroups && source.suggestedGroups.length > 0 ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setGroups(source.suggestedGroups!.map((g) => g.questionNos));
+                                        setPinned((prev) => {
+                                          const next = new Set(prev);
+                                          source.suggestedGroups!.forEach((g) => {
+                                            if (g.pinned) g.questionNos.forEach((n) => next.add(n));
+                                          });
+                                          return [...next];
+                                        });
+                                        invalidate();
+                                      }}
+                                      className="rounded-sm border border-accent/40 bg-accent-soft px-2 py-0.5 text-[11px] font-medium text-accent hover:bg-accent hover:text-white"
+                                    >
+                                      Tự động gom {source.suggestedGroups.length} nhóm ngữ liệu
+                                    </button>
+                                  ) : null}
+                                </div>
                                 <div className="grid grid-cols-2 gap-1.5">
                                   <select aria-label="Câu đầu của nhóm" className="min-w-0 rounded border border-line bg-surface px-1.5 py-1"
                                     value={groupStart ?? ''} onChange={event => {
@@ -1272,6 +1315,9 @@ export function ReleaseDialog({
                               void downloadDocx({
                                 title: `${snapshot.title} — ${isKey ? 'Đáp án ' : ''}Mã đề ${variant.code}`,
                                 html: isKey ? variantKeyHtml : studentVariantHtml(variant.code, variant.examHtml),
+                                settings: snapshot.docSettings,
+                                showPageNumbers: snapshot.docSettings?.showPageNumbers ?? true,
+                                footerPrefix: `${isKey ? 'Đáp án ' : ''}Mã đề ${variant.code}`,
                                 filename: safeDocxFilename(
                                   `${snapshot.title} - ${isKey ? 'Dap an ' : ''}Ma de ${variant.code}`,
                                 ),
@@ -1297,6 +1343,31 @@ export function ReleaseDialog({
                     </div>
                   )}
                 </div>
+
+                {!reviewingReplacements && variant && variant.answerKey.length > 0
+                  ? (() => {
+                      const counts: Record<string, number> = { A: 0, B: 0, C: 0, D: 0 };
+                      let totalMc = 0;
+                      for (const q of variant.answerKey) {
+                        const ans = (q.answer ?? '').trim().toUpperCase();
+                        if ((q.type === 'mc' || (!q.type && !q.steps?.length && !q.statements)) && ans in counts) {
+                          counts[ans] += 1;
+                          totalMc += 1;
+                        }
+                      }
+                      if (!totalMc) return null;
+                      return (
+                        <div className="flex flex-wrap items-center gap-2 border-b border-line bg-surface-2/70 px-3 py-1 text-[11px] text-ink-3">
+                          <span>Phân bố đáp án mã {variant.code}:</span>
+                          {(['A', 'B', 'C', 'D'] as const).map((letter) => (
+                            <span key={letter} className="rounded-sm border border-line bg-surface px-1.5 py-0.5 font-mono text-ink-2 tabular-nums">
+                              <b>{letter}</b>: {counts[letter]}
+                            </span>
+                          ))}
+                        </div>
+                      );
+                    })()
+                  : null}
 
                 {!reviewingReplacements && previewWarnings.length > 0 ? (
                   <div className="border-b border-warn-line bg-warn-soft px-3 py-1.5 text-[11.5px] text-warn">
@@ -1507,7 +1578,7 @@ export function ReleaseDialog({
                         className="inline-flex h-9 items-center gap-1.5 rounded-md border border-line bg-surface px-3 text-[12px] font-medium text-ink hover:bg-surface-2 disabled:opacity-40"
                       >
                         {busy === 'zip' ? <Loader2 className="size-4 animate-spin" /> : <FolderArchive className="size-4 text-accent" />}
-                        <span>ZIP / Excel đáp án</span>
+                        <span>{busy === 'zip' && zipProgress ? `Đang nén (${zipProgress})…` : 'ZIP / Excel đáp án'}</span>
                         <ChevronDown className="size-3.5 text-ink-3" />
                       </button>
                     )}
@@ -1551,7 +1622,7 @@ export function ReleaseDialog({
                             <button
                               type="button"
                               onClick={() => { close(); downloadMasterKeyExcel(); }}
-                              className="flex w-full items-center gap-2 rounded-sm px-2.5 py-1.5 text-left text-emerald-700 hover:bg-surface-2"
+                              className="flex w-full items-center gap-2 rounded-sm px-2.5 py-1.5 text-left text-ok hover:bg-surface-2"
                             >
                               <FileSpreadsheet className="size-3.5" />
                               <span>Excel bảng đáp án tổng hợp (.xlsx)</span>

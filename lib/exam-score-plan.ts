@@ -187,7 +187,7 @@ export function readScorePlan(
       }
     }
     if (
-      /^(?:phần|section|part)\s+(?:[ivxlcdm]+|\d+|[a-z])(?=[\s.:)–-]|$)/iu.test(
+      /^(?:(?:phần|section|part)\s+(?:[ivxlcdm]+|\d+|[a-z])(?=[\s.:)–-]|$)|phần\s+(?:trắc\s+nghiệm|tự\s+luận|đọc\s+hiểu|làm\s+văn|viết|nghe|nói|trả\s+lời\s+ngắn|đúng\s*\/?\s*sai|kiến\s+thức\s+ngôn\s+ngữ)\b)/iu.test(
         line,
       )
     ) {

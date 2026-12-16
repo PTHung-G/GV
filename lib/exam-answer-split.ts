@@ -3,10 +3,10 @@ import { parseFragment, serialize, type DefaultTreeAdapterMap } from 'parse5';
 type ChildNode = DefaultTreeAdapterMap['childNode'];
 
 const ANSWER_SECTION_HEADING_RE =
-  /^(?:(?:(?:PHẦN|PART|SECTION)\s+[IVX\dA-Z]+\s*[.:–-]\s*)?(?:HƯỚNG\s+DẪN\s+CHẤM(?:\s+VÀ\s+(?:THANG\s+ĐIỂM|BIỂU\s+ĐIỂM))?|ĐÁP\s+ÁN(?:\s+(?:VÀ\s+)?(?:HƯỚNG\s+DẪN\s+CHẤM|THANG\s+ĐIỂM|BIỂU\s+ĐIỂM|LỜI\s+GIẢI(?:\s+CHI\s+TIẾT)?))?|BẢNG\s+ĐÁP\s+ÁN(?:\s+VÀ\s+THANG\s+ĐIỂM)?|ĐÁP\s+ÁN\s*[-–—]\s*(?:THANG\s+ĐIỂM|BIỂU\s+ĐIỂM|HƯỚNG\s+DẪN\s+CHẤM)|LỜI\s+GIẢI\s+CHI\s+TIẾT|THANG\s+ĐIỂM\s+VÀ\s+HƯỚNG\s+DẪN\s+CHẤM|ANSWER\s+KEY(?:\s+(?:AND|&)\s+(?:MARKING\s+SCHEME|EXPLANATIONS?))?|MARKING\s+SCHEME|SUGGESTED\s+ANSWERS?))\b/iu;
+  /^(?:(?:(?:PHẦN|PART|SECTION)\s+[IVX\dA-Z]+\s*[.:–-]\s*)?(?:HƯỚNG\s+DẪN\s+CHẤM(?:\s+VÀ\s+(?:THANG\s+ĐIỂM|BIỂU\s+ĐIỂM))?|ĐÁP\s+ÁN(?:\s+(?:VÀ\s+)?(?:HƯỚNG\s+DẪN\s+CHẤM|THANG\s+ĐIỂM|BIỂU\s+ĐIỂM|LỜI\s+GIẢI(?:\s+CHI\s+TIẾT)?))?|BẢNG\s+ĐÁP\s+ÁN(?:\s+VÀ\s+THANG\s+ĐIỂM)?|ĐÁP\s+ÁN\s*[-–—]\s*(?:THANG\s+ĐIỂM|BIỂU\s+ĐIỂM|HƯỚNG\s+DẪN\s+CHẤM)|LỜI\s+GIẢI\s+CHI\s+TIẾT|THANG\s+ĐIỂM\s+VÀ\s+HƯỚNG\s+DẪN\s+CHẤM|ANSWER\s+KEY(?:\s+(?:AND|&)\s+(?:MARKING\s+SCHEME|EXPLANATIONS?))?|MARKING\s+SCHEME|SUGGESTED\s+ANSWERS?|(?:AUDIO\s+|LISTENING\s+)?(?:TAPESCRIPT|TRANSCRIPT|SCRIPT)))\b/iu;
 
 const POST_END_KEY_HINT_RE =
-  /(?:HƯỚNG\s+DẪN\s+CHẤM|ĐÁP\s+ÁN\s+(?:VÀ\s+)?(?:THANG\s+ĐIỂM|BIỂU\s+ĐIỂM|HƯỚNG\s+DẪN)|BẢNG\s+ĐÁP\s+ÁN|LỜI\s+GIẢI\s+CHI\s+TIẾT|\bĐáp\s+án\b|\bANSWER\s+KEY\b|\bMARKING\s+SCHEME\b|\bSUGGESTED\s+ANSWERS?\b)/iu;
+  /(?:HƯỚNG\s+DẪN\s+CHẤM|ĐÁP\s+ÁN\s+(?:VÀ\s+)?(?:THANG\s+ĐIỂM|BIỂU\s+ĐIỂM|HƯỚNG\s+DẪN)|BẢNG\s+ĐÁP\s+ÁN|LỜI\s+GIẢI\s+CHI\s+TIẾT|\bĐáp\s+án\b|\bANSWER\s+KEY\b|\bMARKING\s+SCHEME\b|\bSUGGESTED\s+ANSWERS?\b|\b(?:AUDIO\s+|LISTENING\s+)?(?:TAPESCRIPT|TRANSCRIPT)\b)/iu;
 
 export function isExamEndMarker(value: string): boolean {
   return /^[-–—−_=\s]*(?:HẾT|(?:THE\s+)?END)[-–—−_=\s]*$/iu.test(value);
@@ -100,9 +100,11 @@ export function splitEmbeddedAnswerKey(html: string): SplitExamResult {
       const txt = nodePlainText(children[i]).replace(/\s+/g, ' ').trim();
       if (!isExamEndMarker(txt)) continue;
       let afterEnd = i + 1;
-      if (
+      while (
         afterEnd < children.length &&
-        /không được sử dụng tài liệu|cán bộ coi thi/iu.test(nodePlainText(children[afterEnd]))
+        /không được sử dụng tài liệu|cán bộ coi thi|no\s+(?:reference\s+)?materials\s+(?:are\s+)?allowed|candidates?\s+are\s+not\s+allowed|invigilator|proctor/iu.test(
+          nodePlainText(children[afterEnd]),
+        )
       ) {
         afterEnd += 1;
       }

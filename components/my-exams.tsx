@@ -14,6 +14,7 @@ import {
   FolderPlus,
   Loader2,
   MoreHorizontal,
+  Pencil,
   Plus,
   Search,
   Star,
@@ -22,6 +23,8 @@ import {
 } from 'lucide-react';
 import { downloadDocx } from '@/lib/docx-export';
 import { importDocxFile } from '@/lib/docx-import';
+import { loadDocSettings } from '@/lib/doc-settings';
+import { escapeHtml } from '@/lib/math';
 import { Dialog } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { useAuth } from '@/lib/auth-context';
@@ -58,17 +61,32 @@ const CUSTOM_SUBJECT_SUGGESTIONS = [
   'Quản trị kinh doanh',
 ];
 
+type SortOrder = 'updated-desc' | 'updated-asc' | 'title-asc';
+
+function countExamQuestionsQuick(html: string): number {
+  if (!html) return 0;
+  const plain = html.replace(/<[^>]+>/g, '\n');
+  const matches = plain.match(/(?:^|\n)\s*(?:Câu|Bài|Question)\s+\d+\b/gi);
+  if (matches && matches.length > 0) return matches.length;
+  return (html.match(/class="[^"]*\bdoc-question\b/gi) ?? []).length;
+}
+
 export function MyExams() {
   const { user, openDialog } = useAuth();
   const router = useRouter();
   const { docs, ready, create, update, duplicate, remove } = useDocs();
   const [query, setQuery] = useState('');
+  const [sortOrder, setSortOrder] = useState<SortOrder>('updated-desc');
   const [subjectFilter, setSubjectFilter] = useState<string>('all');
   const [folderFilter, setFolderFilter] = useState<string>('all');
   const [customFolders, setCustomFolders] = useState<string[]>([]);
   const [newFolderOpen, setNewFolderOpen] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
-  const [folderTarget, setFolderTarget] = useState<{ id: string; title: string; folder: string } | null>(null);
+  const [renamingFolder, setRenamingFolder] = useState<{ from: string; to: string } | null>(null);
+  const [confirmDeleteFolder, setConfirmDeleteFolder] = useState<string | null>(null);
+  const [folderTarget, setFolderTarget] = useState<{ ids: string[]; label: string; folder: string } | null>(null);
+  const [checkedIds, setCheckedIds] = useState<Set<string>>(() => new Set());
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<{ id: string; title: string } | null>(null);
   const [importingDocx, setImportingDocx] = useState(false);
@@ -114,9 +132,11 @@ export function MyExams() {
         const pa = a.pinned ? 1 : 0;
         const pb = b.pinned ? 1 : 0;
         if (pa !== pb) return pb - pa;
+        if (sortOrder === 'updated-asc') return a.updatedAt > b.updatedAt ? 1 : -1;
+        if (sortOrder === 'title-asc') return a.title.localeCompare(b.title, 'vi');
         return a.updatedAt < b.updatedAt ? 1 : -1;
       });
-  }, [docs]);
+  }, [docs, sortOrder]);
 
   const availableFolders = useMemo(() => {
     const counts = new Map<string, number>();
@@ -190,6 +210,51 @@ export function MyExams() {
     setNewFolderOpen(false);
   };
 
+  const activeFolderName = folderFilter.startsWith('folder:') ? folderFilter.slice(7) : null;
+
+  const commitRenameFolder = () => {
+    if (!renamingFolder) return;
+    const from = renamingFolder.from;
+    const to = renamingFolder.to.trim().slice(0, 120);
+    setRenamingFolder(null);
+    if (!to || to === from) return;
+    for (const d of exams) {
+      if ((d.folder ?? '').trim() === from) {
+        update(d.id, { folder: to });
+      }
+    }
+    setCustomFolders((prev) => Array.from(new Set(prev.map((f) => (f === from ? to : f)))));
+    setFolderFilter(`folder:${to}`);
+  };
+
+  const deleteActiveFolder = (folderName: string) => {
+    for (const d of exams) {
+      if ((d.folder ?? '').trim() === folderName) {
+        update(d.id, { folder: undefined });
+      }
+    }
+    setCustomFolders((prev) => prev.filter((f) => f !== folderName));
+    setConfirmDeleteFolder(null);
+    setFolderFilter('all');
+  };
+
+  const openDocxPicker = () => {
+    if (!user) {
+      openDialog('Đăng nhập để nhập tệp Word (.docx)');
+      return;
+    }
+    docxInputRef.current?.click();
+  };
+
+  const toggleChecked = (id: string) => {
+    setCheckedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
   const selected = exams.find((doc) => doc.id === selectedId) ?? null;
 
   const newDoc = () => {
@@ -224,10 +289,17 @@ export function MyExams() {
     setImportError('');
     try {
       const imported = await importDocxFile(file);
+      if (imported.warnings?.length) {
+        try {
+          window.sessionStorage.setItem('sdt.importWarnings', JSON.stringify(imported.warnings));
+        } catch {
+          /* ignore */
+        }
+      }
       const id = create({
         title: imported.title,
         content: imported.html,
-        subject: 'toan',
+        subject: '',
       });
       router.push(`/doc/${id}`);
     } catch (err) {
@@ -242,7 +314,7 @@ export function MyExams() {
     if (!doc) return;
     const blob = new Blob(
       [
-        `<!doctype html><html lang="vi"><head><meta charset="utf-8"><title>${title}</title><style>body{font-family:'Times New Roman',serif;width:21cm;margin:0;padding:2cm}</style></head><body>${doc.content}</body></html>`,
+        `<!doctype html><html lang="vi"><head><meta charset="utf-8"><title>${escapeHtml(title)}</title><style>body{font-family:'Times New Roman',serif;width:21cm;margin:0;padding:2cm}</style></head><body>${doc.content}</body></html>`,
       ],
       { type: 'text/html' },
     );
@@ -251,7 +323,7 @@ export function MyExams() {
     a.href = url;
     a.download = `${title.replace(/[^\p{L}\p{N}\s-]/gu, '').trim() || 'de-thi'}.html`;
     a.click();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const aside = <DocDetails doc={selected} onClose={() => setSelectedId(null)} />;
@@ -289,7 +361,7 @@ export function MyExams() {
               <button
                 type="button"
                 disabled={importingDocx}
-                onClick={() => docxInputRef.current?.click()}
+                onClick={openDocxPicker}
                 className="inline-flex h-8.5 items-center gap-1.5 rounded-md border border-line bg-surface px-3 text-[12.5px] font-medium text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink disabled:opacity-50"
               >
                 {importingDocx ? (
@@ -320,8 +392,8 @@ export function MyExams() {
 
           {/* Search + Jenni Subject/Pin Filter Bar */}
           <div className="mt-5 space-y-2.5">
-            <div role="search">
-              <label className="relative block">
+            <div role="search" className="flex flex-col gap-2 sm:flex-row">
+              <label className="relative block flex-1">
                 <Search
                   className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-4"
                   aria-hidden
@@ -334,6 +406,16 @@ export function MyExams() {
                   className="h-9.5 w-full rounded-md border border-line bg-surface-2 pr-3 pl-9 text-[13.5px] outline-none transition-colors placeholder:text-ink-4 focus:border-accent focus:bg-surface"
                 />
               </label>
+              <select
+                aria-label="Sắp xếp đề thi"
+                value={sortOrder}
+                onChange={(e) => setSortOrder(e.target.value as SortOrder)}
+                className="h-9.5 shrink-0 rounded-md border border-line bg-surface-2 px-2.5 text-[12.5px] font-medium text-ink-2 outline-none focus:border-accent focus:bg-surface"
+              >
+                <option value="updated-desc">Mới sửa nhất</option>
+                <option value="updated-asc">Cũ nhất</option>
+                <option value="title-asc">Tên A → Z</option>
+              </select>
             </div>
 
             {/* Folders / Exam Categories Bar */}
@@ -443,6 +525,86 @@ export function MyExams() {
               </datalist>
             </div>
 
+            {activeFolderName ? (
+              <div className="flex flex-wrap items-center gap-2 rounded-md border border-line bg-surface-2 px-2.5 py-1.5 text-[12px]">
+                <Folder className="size-3.5 text-accent" aria-hidden />
+                {renamingFolder && renamingFolder.from === activeFolderName ? (
+                  <form
+                    className="inline-flex items-center gap-1"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      commitRenameFolder();
+                    }}
+                  >
+                    <input
+                      autoFocus
+                      value={renamingFolder.to}
+                      onChange={(e) =>
+                        setRenamingFolder((prev) => (prev ? { ...prev, to: e.target.value } : null))
+                      }
+                      aria-label="Tên mới cho thư mục"
+                      className="h-6.5 w-44 rounded-sm border border-accent bg-surface px-2 text-[12px] text-ink outline-none"
+                    />
+                    <button
+                      type="submit"
+                      className="h-6.5 rounded-sm bg-accent px-2 text-[11px] font-semibold text-white"
+                    >
+                      Lưu
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRenamingFolder(null)}
+                      className="h-6.5 rounded-sm px-1.5 text-[11px] text-ink-3 hover:bg-surface-3"
+                    >
+                      Huỷ
+                    </button>
+                  </form>
+                ) : (
+                  <span className="font-medium text-ink">Thư mục: {activeFolderName}</span>
+                )}
+                <div className="ml-auto flex items-center gap-1.5">
+                  {confirmDeleteFolder === activeFolderName ? (
+                    <>
+                      <span className="text-[11.5px] text-ink-3">Bỏ thư mục (giữ nguyên các đề)?</span>
+                      <button
+                        type="button"
+                        onClick={() => deleteActiveFolder(activeFolderName)}
+                        className="h-6 rounded-sm bg-danger px-2 text-[11px] font-semibold text-white"
+                      >
+                        Xác nhận
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteFolder(null)}
+                        className="h-6 rounded-sm px-1.5 text-[11px] text-ink-3 hover:bg-surface-3"
+                      >
+                        Huỷ
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setRenamingFolder({ from: activeFolderName, to: activeFolderName })
+                        }
+                        className="inline-flex h-6 items-center gap-1 rounded-sm px-2 text-[11.5px] text-ink-2 hover:bg-surface-3 hover:text-ink"
+                      >
+                        <Pencil className="size-3" /> Đổi tên
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteFolder(activeFolderName)}
+                        className="inline-flex h-6 items-center gap-1 rounded-sm px-2 text-[11.5px] text-danger hover:bg-danger-soft"
+                      >
+                        <Trash2 className="size-3" /> Xoá thư mục
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            ) : null}
+
             {exams.length > 0 && dynamicFilters.length > 1 ? (
               <div className="flex flex-wrap items-center gap-1.5">
                 {dynamicFilters.map((f) => (
@@ -497,7 +659,7 @@ export function MyExams() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => docxInputRef.current?.click()}
+                      onClick={openDocxPicker}
                       className="inline-flex h-8.5 items-center gap-1.5 rounded-md border border-line-strong bg-surface px-3 text-[12.5px] font-medium text-ink hover:bg-surface-3"
                     >
                       <FileUp className="size-3.5 text-accent" /> Nhập tệp Word (.docx)
@@ -513,23 +675,113 @@ export function MyExams() {
               </div>
             </div>
           ) : (
-            <ul className="mt-4 space-y-1">
+            <>
+              {checkedIds.size > 0 ? (
+                <div className="mt-4 flex flex-wrap items-center gap-2 rounded-md border border-accent/40 bg-accent-soft px-3 py-2 text-[12px]">
+                  <span className="font-semibold text-accent">Đã chọn {checkedIds.size} đề</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const allVisibleChecked = filtered.every((d) => checkedIds.has(d.id));
+                      if (allVisibleChecked) setCheckedIds(new Set());
+                      else setCheckedIds(new Set(filtered.map((d) => d.id)));
+                    }}
+                    className="rounded-sm px-2 py-0.5 text-ink-2 hover:bg-surface/70 hover:text-ink"
+                  >
+                    {filtered.every((d) => checkedIds.has(d.id)) ? 'Bỏ chọn tất cả' : 'Chọn tất cả đang hiện'}
+                  </button>
+                  <div className="ml-auto flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setFolderTarget({
+                          ids: Array.from(checkedIds),
+                          label: `${checkedIds.size} đề đã chọn`,
+                          folder: '',
+                        })
+                      }
+                      className="inline-flex h-7 items-center gap-1 rounded-md border border-line bg-surface px-2.5 font-medium text-ink hover:bg-surface-2"
+                    >
+                      <Folder className="size-3.5 text-accent" /> Chuyển thư mục
+                    </button>
+                    {confirmBulkDelete ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            for (const id of checkedIds) remove(id);
+                            if (selectedId && checkedIds.has(selectedId)) setSelectedId(null);
+                            setCheckedIds(new Set());
+                            setConfirmBulkDelete(false);
+                          }}
+                          className="h-7 rounded-md bg-danger px-2.5 font-semibold text-white"
+                        >
+                          Xác nhận xoá {checkedIds.size} đề
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmBulkDelete(false)}
+                          className="h-7 rounded-md px-2 text-ink-2 hover:bg-surface/70"
+                        >
+                          Huỷ
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmBulkDelete(true)}
+                        className="inline-flex h-7 items-center gap-1 rounded-md border border-danger/30 bg-surface px-2.5 font-medium text-danger hover:bg-danger-soft"
+                      >
+                        <Trash2 className="size-3.5" /> Xoá đã chọn
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      aria-label="Huỷ chọn"
+                      onClick={() => {
+                        setCheckedIds(new Set());
+                        setConfirmBulkDelete(false);
+                      }}
+                      className="grid size-7 place-items-center rounded-md text-ink-3 hover:bg-surface/70 hover:text-ink"
+                    >
+                      <X className="size-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+              <ul className="mt-4 space-y-1">
               {filtered.map((doc) => {
                 const isPinned = Boolean(doc.pinned);
+                const isChecked = checkedIds.has(doc.id);
+                const qCount = countExamQuestionsQuick(doc.content);
                 return (
                   <li key={doc.id}>
                     <div
                       className={cn(
                         'group relative flex items-center gap-3 rounded-md border p-2.5 transition-colors',
-                        selectedId === doc.id
-                          ? 'border-line-strong bg-surface shadow-[var(--shadow-xs)]'
-                          : 'border-transparent hover:border-line hover:bg-surface-2',
+                        isChecked
+                          ? 'border-accent/50 bg-accent-soft/40'
+                          : selectedId === doc.id
+                            ? 'border-line-strong bg-surface shadow-[var(--shadow-xs)]'
+                            : 'border-transparent hover:border-line hover:bg-surface-2',
                       )}
                     >
                       <Link
                         href={`/doc/${doc.id}`}
-                        aria-label={`Mở đề ${doc.title}`}
+                        aria-label={doc.title}
                         className="absolute inset-0 rounded-md"
+                      />
+                      <input
+                        type="checkbox"
+                        checked={isChecked}
+                        onChange={() => toggleChecked(doc.id)}
+                        aria-label={`Chọn ${doc.title}`}
+                        className={cn(
+                          'relative z-10 size-4 shrink-0 cursor-pointer accent-accent transition-opacity',
+                          checkedIds.size > 0 || isChecked
+                            ? 'opacity-100'
+                            : 'max-sm:opacity-70 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100',
+                        )}
                       />
                       <div className="pointer-events-none flex min-w-0 flex-1 items-center gap-3 text-left">
                         <span className="grid size-9 shrink-0 place-items-center rounded-md border border-line bg-surface-2 text-ink-3">
@@ -561,6 +813,11 @@ export function MyExams() {
                             {doc.grade ? (
                               <span className="rounded-sm bg-surface-3 px-1.5 py-0.5 font-medium text-ink-2">
                                 Lớp {doc.grade}
+                              </span>
+                            ) : null}
+                            {qCount > 0 ? (
+                              <span className="rounded-sm bg-surface-3 px-1.5 py-0.5 font-medium text-ink-2 tabular-nums">
+                                {qCount} câu
                               </span>
                             ) : null}
                             <span>sửa {relativeTime(doc.updatedAt)}</span>
@@ -630,7 +887,7 @@ export function MyExams() {
                               <button
                                 type="button"
                                 onClick={() => {
-                                  setFolderTarget({ id: doc.id, title: doc.title, folder: doc.folder ?? '' });
+                                  setFolderTarget({ ids: [doc.id], label: doc.title, folder: doc.folder ?? '' });
                                   close();
                                 }}
                                 className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-[13.5px] hover:bg-surface-3"
@@ -659,7 +916,17 @@ export function MyExams() {
                               <button
                                 type="button"
                                 onClick={() => {
-                                  void downloadDocx({ title: doc.title, html: doc.content });
+                                  void downloadDocx({
+                                    title: doc.title,
+                                    html: doc.content,
+                                    settings: loadDocSettings(doc.id),
+                                  }).catch((err) =>
+                                    setImportError(
+                                      err instanceof Error
+                                        ? err.message
+                                        : 'Không xuất được tệp Word (.docx).',
+                                    ),
+                                  );
                                   close();
                                 }}
                                 className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-[13.5px] hover:bg-surface-3"
@@ -694,7 +961,8 @@ export function MyExams() {
                   </li>
                 );
               })}
-            </ul>
+              </ul>
+            </>
           )}
         </div>
       </div>
@@ -725,16 +993,19 @@ export function MyExams() {
           <h2 id="doc-folder-title" className="text-base font-semibold text-ink">
             Chuyển thư mục đề thi
           </h2>
-          <p className="mt-1 truncate text-xs text-ink-3">{folderTarget.title}</p>
+          <p className="mt-1 truncate text-xs text-ink-3">{folderTarget.label}</p>
           <form
             className="mt-3 space-y-3"
             onSubmit={(e) => {
               e.preventDefault();
               const nextFolder = folderTarget.folder.trim().slice(0, 120);
-              update(folderTarget.id, { folder: nextFolder || undefined });
+              for (const id of folderTarget.ids) {
+                update(id, { folder: nextFolder || undefined });
+              }
               if (nextFolder) {
                 setCustomFolders((prev) => (prev.includes(nextFolder) ? prev : [...prev, nextFolder]));
               }
+              if (folderTarget.ids.length > 1) setCheckedIds(new Set());
               setFolderTarget(null);
             }}
           >

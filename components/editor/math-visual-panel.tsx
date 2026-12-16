@@ -10,6 +10,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import {
   BBT_PRESETS,
+  GRAPH_CURVE_COLORS,
   GRAPH_PRESETS,
   renderFunctionGraphSvg,
   renderSolid3dSvg,
@@ -141,7 +142,7 @@ export function MathVisualPanel({
             {label}
           </button>
         ))}
-        <span className="ml-auto self-center text-[11px] text-emerald-700 font-medium">
+        <span className="ml-auto self-center text-[11px] font-medium text-ok">
           Vẽ SVG trực tiếp · Không tốn Credit AI
         </span>
       </div>
@@ -174,7 +175,13 @@ export function MathVisualPanel({
                           ...prev,
                           curves: [
                             ...prev.curves,
-                            { expr: 'x', color: prev.curves.length === 1 ? '#2563eb' : '#dc2626' },
+                            {
+                              expr: 'x',
+                              color:
+                                GRAPH_CURVE_COLORS[
+                                  prev.curves.length % GRAPH_CURVE_COLORS.length
+                                ],
+                            },
                           ],
                         }))
                       }
@@ -433,9 +440,9 @@ export function MathVisualPanel({
         </div>
 
         {/* Live SVG Preview */}
-        <div className="flex flex-col justify-between gap-2.5 rounded-lg border border-line bg-white p-3">
+        <div className="flex flex-col justify-between gap-2.5 rounded-lg border border-line bg-surface p-3">
           <div
-            className="flex min-h-[210px] items-center justify-center overflow-auto"
+            className="doc-page-paper flex min-h-[210px] items-center justify-center overflow-auto rounded-md border border-line/60 p-2"
             dangerouslySetInnerHTML={{ __html: svgMarkup }}
           />
           <div className="flex items-center gap-2 border-t border-line/70 pt-2">

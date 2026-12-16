@@ -48,27 +48,32 @@ const TOTAL_SHADE = { type: ShadingType.CLEAR, color: 'auto', fill: 'F8FAFC' };
 
 type LevelSpec = { key: SpecRow['level']; short: string };
 
-function resolveLevels(m: ExamMatrix): { isPrimary: boolean; levels: LevelSpec[] } {
+const PRIMARY_LEVELS: LevelSpec[] = [
+  { key: 'Mức 1', short: 'M1' },
+  { key: 'Mức 2', short: 'M2' },
+  { key: 'Mức 3', short: 'M3' },
+];
+
+const STANDARD_LEVELS: LevelSpec[] = [
+  { key: 'Nhận biết', short: 'Biết' },
+  { key: 'Thông hiểu', short: 'Hiểu' },
+  { key: 'Vận dụng', short: 'VD' },
+  { key: 'Vận dụng cao', short: 'VDC' },
+];
+
+function resolveLevels(m: ExamMatrix): { isPrimary: boolean; isMixed: boolean; levels: LevelSpec[] } {
   const hasPrimary = m.rows.some((r) => r.level.startsWith('Mức '));
   const hasStandard = m.rows.some((r) => !r.level.startsWith('Mức '));
   if (hasPrimary && !hasStandard) {
-    return {
-      isPrimary: true,
-      levels: [
-        { key: 'Mức 1', short: 'M1' },
-        { key: 'Mức 2', short: 'M2' },
-        { key: 'Mức 3', short: 'M3' },
-      ],
-    };
+    return { isPrimary: true, isMixed: false, levels: PRIMARY_LEVELS };
   }
   const hasVdc = m.rows.some((r) => r.level === 'Vận dụng cao');
-  const levels: LevelSpec[] = [
-    { key: 'Nhận biết', short: 'Biết' },
-    { key: 'Thông hiểu', short: 'Hiểu' },
-    { key: 'Vận dụng', short: 'VD' },
-  ];
-  if (hasVdc) levels.push({ key: 'Vận dụng cao', short: 'VDC' });
-  return { isPrimary: false, levels };
+  const standard = hasVdc ? STANDARD_LEVELS : STANDARD_LEVELS.slice(0, 3);
+  if (hasPrimary && hasStandard) {
+    const usedPrimary = PRIMARY_LEVELS.filter((p) => m.rows.some((r) => r.level === p.key));
+    return { isPrimary: false, isMixed: true, levels: [...standard, ...usedPrimary] };
+  }
+  return { isPrimary: false, isMixed: false, levels: standard };
 }
 
 function makeCell(
@@ -119,25 +124,42 @@ function fmtPct(part: number, whole: number): string {
 function buildOfficialMatrixTable(m: ExamMatrix): Table {
   const { levels } = resolveLevels(m);
   const L = levels.length;
-  const tnkqForms: Array<{ key: SpecRow['form']; label: string }> = [
+  const allTnkqForms: Array<{ key: SpecRow['form']; label: string }> = [
     { key: 'Trắc nghiệm', label: 'Nhiều lựa chọn' },
     { key: 'Đúng/sai', label: 'Đúng – Sai' },
     { key: 'Trả lời ngắn', label: 'Trả lời ngắn' },
   ];
-  const allForms: SpecRow['form'][] = [...tnkqForms.map((f) => f.key), 'Tự luận'];
+  const usedForms = new Set(m.rows.map((r) => r.form));
+  const tnkqForms = usedForms.size > 0
+    ? allTnkqForms.filter((f) => usedForms.has(f.key))
+    : allTnkqForms;
+  const hasEssay = usedForms.size === 0 || usedForms.has('Tự luận');
+  const allForms: SpecRow['form'][] = [...tnkqForms.map((f) => f.key), ...(hasEssay ? (['Tự luận'] as const) : [])];
+  if (allForms.length === 0) allForms.push('Trắc nghiệm');
   const total = totals(m);
   const topics = Array.from(new Set(m.rows.map((r) => r.topic)));
 
-  // 4-row official nested header (CV 7991)
+  const hasTnkq = tnkqForms.length > 0;
+  const headerDepth = hasTnkq ? 4 : 3;
+
+  // A4 landscape usable width = 16838 - 1440 = 15398 twips
+  const USABLE_TWIPS = 15398;
+  const ttW = 540;
+  const topicW = 2800;
+  const pctW = 1100;
+  const numericCols = allForms.length * L + L;
+  const colW = Math.max(420, Math.floor((USABLE_TWIPS - ttW - topicW - pctW) / Math.max(1, numericCols)));
+  const columnWidths = [ttW, topicW, ...new Array<number>(numericCols).fill(colW), pctW];
+
   const headerRow1 = new TableRow({
     tableHeader: true,
     cantSplit: true,
     children: [
-      makeCell('TT', { bold: true, rowSpan: 4, shade: HEADER_SHADE, size: 19 }),
-      makeCell('Chương / Chủ đề', { bold: true, rowSpan: 4, shade: HEADER_SHADE, size: 19 }),
+      makeCell('TT', { bold: true, rowSpan: headerDepth, shade: HEADER_SHADE, size: 19 }),
+      makeCell('Chương / Chủ đề', { bold: true, rowSpan: headerDepth, shade: HEADER_SHADE, size: 19 }),
       makeCell('Mức độ đánh giá', { bold: true, colSpan: allForms.length * L, shade: HEADER_SHADE, size: 19 }),
       makeCell('Tổng', { bold: true, colSpan: L, shade: HEADER_SHADE, size: 19 }),
-      makeCell('Tỉ lệ % điểm', { bold: true, rowSpan: 4, shade: HEADER_SHADE, size: 19 }),
+      makeCell('Tỉ lệ % điểm', { bold: true, rowSpan: headerDepth, shade: HEADER_SHADE, size: 19 }),
     ],
   });
 
@@ -145,29 +167,35 @@ function buildOfficialMatrixTable(m: ExamMatrix): Table {
     tableHeader: true,
     cantSplit: true,
     children: [
-      makeCell('TNKQ', { bold: true, colSpan: tnkqForms.length * L, shade: HEADER_SHADE, size: 19 }),
-      makeCell('Tự luận', { bold: true, colSpan: L, rowSpan: 2, shade: HEADER_SHADE, size: 19 }),
+      ...(hasTnkq ? [makeCell('TNKQ', { bold: true, colSpan: tnkqForms.length * L, shade: HEADER_SHADE, size: 19 })] : []),
+      ...(hasEssay ? [makeCell('Tự luận', { bold: true, colSpan: L, rowSpan: hasTnkq ? 2 : 1, shade: HEADER_SHADE, size: 19 })] : []),
       ...levels.map((lv) =>
-        makeCell(lv.short, { bold: true, rowSpan: 3, shade: SUBHEADER_SHADE, size: 18 }),
+        makeCell(lv.short, { bold: true, rowSpan: headerDepth - 1, shade: SUBHEADER_SHADE, size: 18 }),
       ),
     ],
   });
 
-  const headerRow3 = new TableRow({
-    tableHeader: true,
-    cantSplit: true,
-    children: tnkqForms.map((f) =>
-      makeCell(f.label, { bold: true, colSpan: L, shade: SUBHEADER_SHADE, size: 18 }),
-    ),
-  });
-
-  const headerRow4 = new TableRow({
-    tableHeader: true,
-    cantSplit: true,
-    children: allForms.flatMap(() =>
-      levels.map((lv) => makeCell(lv.short, { bold: true, shade: SUBHEADER_SHADE, size: 17 })),
-    ),
-  });
+  const headerRows: TableRow[] = [headerRow1, headerRow2];
+  if (hasTnkq) {
+    headerRows.push(
+      new TableRow({
+        tableHeader: true,
+        cantSplit: true,
+        children: tnkqForms.map((f) =>
+          makeCell(f.label, { bold: true, colSpan: L, shade: SUBHEADER_SHADE, size: 18 }),
+        ),
+      }),
+    );
+  }
+  headerRows.push(
+    new TableRow({
+      tableHeader: true,
+      cantSplit: true,
+      children: allForms.flatMap(() =>
+        levels.map((lv) => makeCell(lv.short, { bold: true, shade: SUBHEADER_SHADE, size: 17 })),
+      ),
+    }),
+  );
 
   const sumRows = (rows: SpecRow[]) =>
     rows.reduce(
@@ -260,7 +288,8 @@ function buildOfficialMatrixTable(m: ExamMatrix): Table {
 
   return new Table({
     width: { size: 100, type: WidthType.PERCENTAGE },
-    rows: [headerRow1, headerRow2, headerRow3, headerRow4, ...bodyRows, footerCount, footerPoints, footerPct],
+    columnWidths,
+    rows: [...headerRows, ...bodyRows, footerCount, footerPoints, footerPct],
   });
 }
 
@@ -326,7 +355,7 @@ function buildSpecificationTable(m: ExamMatrix): Table {
 
 export function matrixWord(m: ExamMatrix) {
   const total = totals(m);
-  const { isPrimary } = resolveLevels(m);
+  const { isPrimary, isMixed } = resolveLevels(m);
 
   const heading = (text: string, pageBreakBefore = false) =>
     new Paragraph({
@@ -366,7 +395,13 @@ export function matrixWord(m: ExamMatrix) {
           },
         },
         children: [
-          heading(isPrimary ? 'Ma trận đề kiểm tra (Thông tư 27)' : 'Khung ma trận đề kiểm tra định kỳ (CV 7991)'),
+          heading(
+            isPrimary
+              ? 'Ma trận đề kiểm tra (Thông tư 27)'
+              : isMixed
+                ? 'Khung ma trận đề kiểm tra'
+                : 'Khung ma trận đề kiểm tra định kỳ',
+          ),
           subtitle(),
           buildOfficialMatrixTable(m),
           new Paragraph({

@@ -394,7 +394,7 @@ export function ShareDialog({
             </div>
             {pubError ? <p className="mt-1.5 text-[11.5px] text-danger">{pubError}</p> : null}
             {pubStatus ? (
-              <p className="mt-2 text-[12px] font-medium text-emerald-700">
+              <p className="mt-2 text-[12px] font-medium text-ok">
                 {pubStatus.status === 'approved'
                   ? `Đã đăng công khai tại /exams/${pubStatus.slug}`
                   : 'Đã gửi duyệt thành công! Đề sẽ hiển thị công khai sau khi được phê duyệt.'}

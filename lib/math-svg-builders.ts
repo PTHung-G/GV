@@ -6,6 +6,8 @@
  *   4. Interactive 3D solids (`Chóp`, `Lăng trụ`, `Hộp`, `Trụ`, `Nón`, `Cầu`) with hidden dashed edges.
  */
 
+export const GRAPH_CURVE_COLORS = ['#111827', '#2563eb', '#dc2626'] as const;
+
 function esc(s: string): string {
   return s
     .replace(/&/g, '&amp;')

@@ -274,7 +274,9 @@ export function DocsProvider({ children }: { children: React.ReactNode }) {
           if (typeof data.revision === 'number') state.revision = data.revision;
           state.saved = outgoing;
           if (!state.enabled) return;
-          localStorage.setItem(`sdt.docs.account.${owner}`, JSON.stringify({ revision: state.revision, documents: JSON.parse(state.pending), dirty: state.pending !== state.saved }));
+          try {
+            localStorage.setItem(`sdt.docs.account.${owner}`, JSON.stringify({ revision: state.revision, documents: JSON.parse(state.pending), dirty: state.pending !== state.saved }));
+          } catch { /* ignore storage quota */ }
         }
         if (state.enabled) { setSaveStatus('saved'); setError(''); }
       } catch (cause) {
@@ -390,7 +392,9 @@ export function DocsProvider({ children }: { children: React.ReactNode }) {
       state.revision = saved.revision;
       state.saved = JSON.stringify(docs);
       state.enabled = true;
-      localStorage.setItem(`sdt.docs.account.${owner}`, JSON.stringify({ revision: state.revision, documents: docs, dirty: false }));
+      try {
+        localStorage.setItem(`sdt.docs.account.${owner}`, JSON.stringify({ revision: state.revision, documents: docs, dirty: false }));
+      } catch { /* ignore storage quota */ }
       setSaveStatus('saved');
     } catch (cause) {
       setSaveStatus('error');
@@ -460,10 +464,12 @@ export function DocsProvider({ children }: { children: React.ReactNode }) {
         {legacy.length > 0 ? <p>Có {legacy.length} tài liệu cũ trên trình duyệt dùng chung. Chỉ nhập nếu thuộc tài khoản {user.email}.
           {' '}<button className="underline" onClick={() => {
             setDocs((current) => mergeImportedDocuments(current, legacy));
-            localStorage.setItem(`sdt.docs.import-dismissed.${owner}`, '1'); setLegacy([]);
+            try { localStorage.setItem(`sdt.docs.import-dismissed.${owner}`, '1'); } catch { /* ignore */ }
+            setLegacy([]);
           }}>Xác nhận nhập vào tài khoản này</button>
           {' · '}<button className="underline" onClick={() => {
-            localStorage.setItem(`sdt.docs.import-dismissed.${owner}`, '1'); setLegacy([]);
+            try { localStorage.setItem(`sdt.docs.import-dismissed.${owner}`, '1'); } catch { /* ignore */ }
+            setLegacy([]);
           }}>Không nhập</button>
         </p> : null}
         {recovery ? <p>Có bản nháp chưa lưu khác với phiên bản máy chủ. Không tự ghi đè dữ liệu thiết bị khác.

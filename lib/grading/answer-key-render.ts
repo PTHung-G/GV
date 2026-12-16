@@ -70,7 +70,6 @@ export function renderAnswerKeyHtml(questions: AnswerKeyQuestion[], document: Do
   const section = document.createElement('div');
   section.setAttribute('data-answer-key', '');
   section.setAttribute('data-answer-key-version', '1');
-  section.style.breakInside = 'avoid';
 
   const heading = document.createElement('h1');
   heading.textContent = 'HƯỚNG DẪN CHẤM VÀ THANG ĐIỂM';
@@ -96,15 +95,14 @@ export function renderAnswerKeyHtml(questions: AnswerKeyQuestion[], document: Do
     label.appendChild(b);
     section.appendChild(label);
 
-    const table = document.createElement('table');
-    table.setAttribute('border', '1');
-    table.setAttribute('data-answer-grid', '');
-    table.style.borderCollapse = 'collapse';
-    table.style.width = '100%';
-    const tbody = document.createElement('tbody');
-
     if (choiceQuestions.some((q) => q.reviewNotes?.length)) {
+      const table = document.createElement('table');
+      table.setAttribute('border', '1');
+      table.setAttribute('data-answer-grid', '');
       table.setAttribute('data-key-choices', '');
+      table.style.borderCollapse = 'collapse';
+      table.style.width = '100%';
+      const tbody = document.createElement('tbody');
       const header = document.createElement('tr');
       for (const col of ['Câu', 'Đáp án', 'Điểm']) header.appendChild(boldCell(col));
       tbody.appendChild(header);
@@ -113,29 +111,42 @@ export function renderAnswerKeyHtml(questions: AnswerKeyQuestion[], document: Do
         row.append(annotate(boldCell(q.label), q), boldCell(q.answer, true), textCell(q.points ?? '', true));
         tbody.appendChild(row);
       }
+      table.appendChild(tbody);
+      section.appendChild(table);
     } else {
-      const rowLabels = document.createElement('tr');
-      rowLabels.appendChild(boldCell('Câu', true));
-      const rowAnswers = document.createElement('tr');
-      rowAnswers.appendChild(boldCell('Đáp án', true));
+      const CHUNK_SIZE = 10;
+      for (let offset = 0; offset < choiceQuestions.length; offset += CHUNK_SIZE) {
+        const chunk = choiceQuestions.slice(offset, offset + CHUNK_SIZE);
+        const table = document.createElement('table');
+        table.setAttribute('border', '1');
+        table.setAttribute('data-answer-grid', '');
+        table.style.borderCollapse = 'collapse';
+        table.style.width = '100%';
+        table.style.breakInside = 'avoid';
+        if (offset + CHUNK_SIZE < choiceQuestions.length) table.style.marginBottom = '6px';
+        const tbody = document.createElement('tbody');
 
-      for (const q of choiceQuestions) {
-        const n = /(\d+)/.exec(q.label)?.[1] ?? q.label;
-        rowLabels.appendChild(annotate(boldCell(n, true), q));
-        rowAnswers.appendChild(boldCell(q.answer, true));
-      }
+        const rowLabels = document.createElement('tr');
+        rowLabels.appendChild(boldCell('Câu', true));
+        const rowAnswers = document.createElement('tr');
+        rowAnswers.appendChild(boldCell('Đáp án', true));
+        const rowPoints = document.createElement('tr');
+        rowPoints.appendChild(boldCell('Điểm', true));
 
-      tbody.appendChild(rowLabels);
-      tbody.appendChild(rowAnswers);
-      const rowPoints = document.createElement('tr');
-      rowPoints.appendChild(boldCell('Điểm', true));
-      for (const q of choiceQuestions) {
-        rowPoints.appendChild(textCell(q.points ?? '', true));
+        for (const q of chunk) {
+          const n = /(\d+)/.exec(q.label)?.[1] ?? q.label;
+          rowLabels.appendChild(annotate(boldCell(n, true), q));
+          rowAnswers.appendChild(boldCell(q.answer, true));
+          rowPoints.appendChild(textCell(q.points ?? '', true));
+        }
+
+        tbody.appendChild(rowLabels);
+        tbody.appendChild(rowAnswers);
+        tbody.appendChild(rowPoints);
+        table.appendChild(tbody);
+        section.appendChild(table);
       }
-      tbody.appendChild(rowPoints);
     }
-    table.appendChild(tbody);
-    section.appendChild(table);
   }
 
   if (tfQuestions.length) {

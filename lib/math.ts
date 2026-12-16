@@ -191,7 +191,7 @@ export function renderMathInHtml(
   html: string,
   options: { output?: MathOutputMode } = {},
 ): string {
-  if (!html.includes('$')) return html;
+  if (!html.includes('$') && !html.includes('\\(') && !html.includes('\\[')) return html;
   const fragment = parseFragment(html);
   walkAndRenderMath(fragment, options.output ?? 'htmlAndMathml');
   return serialize(fragment);

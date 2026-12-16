@@ -162,7 +162,7 @@ export function SharedExamView({ token }: { token: string }) {
             <Loader2 className="size-6 animate-spin text-accent" />
           </div>
         ) : error || !data ? (
-          <div className="mx-auto max-w-md rounded-xl border border-line bg-surface p-8 text-center">
+          <div className="mx-auto max-w-md rounded-lg border border-line bg-surface p-8 text-center">
             <h1 className="text-lg font-semibold text-ink">Không mở được liên kết chia sẻ</h1>
             <p className="mt-2 text-sm text-ink-3">{error || 'Đề thi không tồn tại.'}</p>
             <Link
@@ -175,7 +175,7 @@ export function SharedExamView({ token }: { token: string }) {
         ) : (
           <div className="space-y-5">
             {/* Top Banner */}
-            <header className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-line bg-surface p-4 sm:p-5">
+            <header className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-line bg-surface p-4 sm:p-5">
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2 text-xs text-ink-3">
                   <span className="rounded-full bg-accent-soft px-2.5 py-0.5 font-semibold text-accent">
@@ -238,9 +238,9 @@ export function SharedExamView({ token }: { token: string }) {
 
             <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_340px]">
               {/* Crisp A4 Exam Sheet */}
-              <article className="overflow-x-auto rounded-xl border border-line bg-white p-6 text-slate-900 shadow-xs sm:p-10">
+              <article className="doc-page-paper overflow-x-auto rounded-lg border border-line p-6 shadow-xs sm:p-10">
                 <div
-                  className="doc-surface mx-auto max-w-[720px] font-serif text-[15px] leading-relaxed [&_figure]:my-4 [&_figure_img]:mx-auto [&_figure_svg]:mx-auto [&_h1]:mb-3 [&_h1]:text-center [&_h1]:text-xl [&_h1]:font-bold [&_h3]:mt-5 [&_h3]:mb-2 [&_h3]:font-bold [&_p]:mb-2 [&_table]:my-3 [&_table]:w-full [&_table]:border-collapse [&_td]:border [&_td]:border-slate-300 [&_td]:px-2.5 [&_td]:py-1.5 [&_th]:border [&_th]:border-slate-300 [&_th]:bg-slate-50 [&_th]:px-2.5 [&_th]:py-1.5 [&_.doc-grid]:my-2 [&_.doc-grid]:grid [&_.doc-grid]:grid-cols-2 [&_.doc-grid]:gap-2 [&_.doc-header]:mb-4 [&_.doc-header]:grid [&_.doc-header]:grid-cols-2 [&_.doc-header]:gap-4 [&_.doc-header]:text-center"
+                  className="doc-surface mx-auto max-w-[720px] font-serif text-[15px] leading-relaxed [&_figure]:my-4 [&_figure_img]:mx-auto [&_figure_svg]:mx-auto [&_h1]:mb-3 [&_h1]:text-center [&_h1]:text-xl [&_h1]:font-bold [&_h3]:mt-5 [&_h3]:mb-2 [&_h3]:font-bold [&_p]:mb-2 [&_table]:my-3 [&_table]:w-full [&_table]:border-collapse [&_td]:border [&_td]:border-current/25 [&_td]:px-2.5 [&_td]:py-1.5 [&_th]:border [&_th]:border-current/25 [&_th]:bg-black/5 [&_th]:px-2.5 [&_th]:py-1.5 [&_.doc-grid]:my-2 [&_.doc-grid]:grid [&_.doc-grid]:grid-cols-2 [&_.doc-grid]:gap-2 [&_.doc-header]:mb-4 [&_.doc-header]:grid [&_.doc-header]:grid-cols-2 [&_.doc-header]:gap-4 [&_.doc-header]:text-center"
                   dangerouslySetInnerHTML={{
                     __html: activeTab === 'key' && renderedKeyHtml ? renderedKeyHtml : renderedExamHtml,
                   }}
@@ -248,7 +248,7 @@ export function SharedExamView({ token }: { token: string }) {
               </article>
 
               {/* Colleague Review Comments Panel */}
-              <aside className="rounded-xl border border-line bg-surface p-4">
+              <aside className="rounded-lg border border-line bg-surface p-4">
                 <h2 className="flex items-center gap-1.5 text-[14px] font-semibold text-ink">
                   <MessageSquare className="size-4 text-accent" />
                   Góp ý phản biện ({data.comments.length})

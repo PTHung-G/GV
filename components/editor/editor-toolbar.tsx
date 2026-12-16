@@ -60,6 +60,7 @@ function ToolButton({
       aria-label={label}
       title={label}
       disabled={disabled}
+      onMouseDown={(e) => e.preventDefault()}
       onClick={onClick}
       className={cn(toolBtn, className)}
     >
@@ -157,6 +158,7 @@ export function EditorToolbar({
   referenceOpen = false,
   onToggleReference,
   onOpenSettings,
+  onExportPdf,
 }: {
   onInsert: (snippet: string) => void;
   onPageBreak: () => void;
@@ -175,6 +177,7 @@ export function EditorToolbar({
   referenceOpen?: boolean;
   onToggleReference?: () => void;
   onOpenSettings?: () => void;
+  onExportPdf?: () => void;
 }) {
   const [format, setFormat] = useState<string>('Văn bản thường');
   const savedRangeRef = useRef<Range | null>(null);
@@ -192,9 +195,17 @@ export function EditorToolbar({
 
   const exec = (cmd: string, value?: string) => {
     const surface = document.getElementById('doc-surface');
-    surface?.focus();
     const sel = window.getSelection();
-    if (surface && sel && savedRangeRef.current && surface.contains(savedRangeRef.current.commonAncestorContainer)) {
+    const hasLiveSurfaceSelection =
+      Boolean(surface && sel && sel.rangeCount > 0 && surface.contains(sel.getRangeAt(0).commonAncestorContainer));
+    surface?.focus();
+    if (
+      surface &&
+      sel &&
+      !hasLiveSurfaceSelection &&
+      savedRangeRef.current &&
+      surface.contains(savedRangeRef.current.commonAncestorContainer)
+    ) {
       sel.removeAllRanges();
       sel.addRange(savedRangeRef.current);
     }
@@ -210,7 +221,7 @@ export function EditorToolbar({
       const k = e.key.toLowerCase();
       if (k === 'p') {
         e.preventDefault();
-        window.print();
+        onExportPdf?.();
         return;
       }
       const surface = document.getElementById('doc-surface');
@@ -241,7 +252,7 @@ export function EditorToolbar({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onPageBreak, onUndo, onRedo]);
+  }, [onPageBreak, onUndo, onRedo, onExportPdf]);
 
   return (
     <div

@@ -2,12 +2,12 @@
 
 import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, FileDown, GraduationCap, Layers, Loader2, Printer, Sparkles, X } from 'lucide-react';
+import { ChevronDown, FileDown, FolderArchive, GraduationCap, Layers, Loader2, Printer, Sparkles, X } from 'lucide-react';
 import { basePath } from '@/lib/api-url';
 import { printFontStackForChoice } from '@/lib/doc-settings';
 import { exportKeyStatus, exportPrintHtml, type ExportSnapshot } from '@/lib/editor-export';
 import { splitEmbeddedAnswerKey } from '@/lib/exam-answer-split';
-import { downloadDocx, safeDocxFilename } from '@/lib/docx-export';
+import { downloadDocx, exportDocxBuffer, safeDocxFilename } from '@/lib/docx-export';
 import { downloadTextFile, exportExamToLatex, exportExamToMarkdown } from '@/lib/exam-text-export';
 import { downloadPdf } from '@/lib/pdf-download';
 import { Dropdown } from '@/components/ui/dropdown';
@@ -17,7 +17,7 @@ import { cn } from '@/lib/utils';
 
 export type { ExportSnapshot } from '@/lib/editor-export';
 
-type Artifact = 'exam' | 'key' | 'sheet';
+type Artifact = 'exam' | 'key' | 'combined' | 'sheet';
 
 export function ExportDialog({
   snapshot,
@@ -32,6 +32,7 @@ export function ExportDialog({
 }) {
   const [artifact, setArtifact] = useState<Artifact>('exam');
   const [reviewedKey, setReviewedKey] = useState(true);
+  const [allowStaleKey, setAllowStaleKey] = useState(false);
   const [includeExplanations, setIncludeExplanations] = useState(false);
   const [warning, setWarning] = useState('');
   const detected = useMemo(
@@ -49,6 +50,8 @@ export function ExportDialog({
   const [ready, setReady] = useState(false);
   const frame = useRef<HTMLIFrameElement>(null);
   const modal = useRef<HTMLElement>(null);
+  const lastSheetKeyRef = useRef<string>('');
+  const lastLoadedHtmlRef = useRef<string>('');
 
   useEffect(() => {
     setCounts(detected);
@@ -77,10 +80,14 @@ export function ExportDialog({
   const status = exportKeyStatus(snapshot);
   const keyAllowed =
     Boolean(snapshot.answerKey?.content?.trim()) &&
-    (status === 'current' || (status === 'unverified' && reviewedKey));
+    (status === 'current' ||
+      (status === 'unverified' && reviewedKey) ||
+      (status === 'stale' && allowStaleKey));
 
   const generateSheet = useCallback(
     async (nextCounts = counts) => {
+      const attemptKey = `${nextCounts.mc}:${nextCounts.tf}:${nextCounts.short}`;
+      lastSheetKeyRef.current = attemptKey;
       if (nextCounts.mc + nextCounts.tf + nextCounts.short < 1) {
         setSheet('');
         setError('Phiếu tô OMR chỉ dành cho phần trắc nghiệm (A–D, Đúng/Sai, Trả lời ngắn).');
@@ -88,7 +95,6 @@ export function ExportDialog({
       }
       setPending(true);
       setError('');
-      setReady(false);
       try {
         const response = await fetch(basePath('/api/editor/export-sheet'), {
           method: 'POST',
@@ -102,7 +108,10 @@ export function ExportDialog({
         if (!response.ok || typeof data.html !== 'string') {
           throw new Error(data.error || 'Không tạo được phiếu tô trắc nghiệm.');
         }
-        setSheet(data.html);
+        setSheet((prev) => {
+          if (prev !== data.html) setReady(false);
+          return data.html!;
+        });
       } catch (e) {
         setError(e instanceof Error ? e.message : 'Không tạo được phiếu tô trắc nghiệm.');
       } finally {
@@ -113,10 +122,11 @@ export function ExportDialog({
   );
 
   useEffect(() => {
-    if (artifact === 'sheet' && !sheet && !pending) {
+    const attemptKey = `${counts.mc}:${counts.tf}:${counts.short}`;
+    if (artifact === 'sheet' && !sheet && !pending && !error && lastSheetKeyRef.current !== attemptKey) {
       void generateSheet(counts);
     }
-  }, [artifact, counts, generateSheet, pending, sheet]);
+  }, [artifact, counts, error, generateSheet, pending, sheet]);
 
   const handleGenerateKeyByAi = async () => {
     if (aiBusy) return;
@@ -153,6 +163,11 @@ export function ExportDialog({
     [snapshot.content],
   );
 
+  const combinedContent = useMemo(() => {
+    if (!keyAllowed || !snapshot.answerKey?.content?.trim()) return '';
+    return `${cleanStudentContent}<div class="page-break" data-page-break="true"></div>${snapshot.answerKey.content}`;
+  }, [keyAllowed, snapshot.answerKey?.content, cleanStudentContent]);
+
   const html = useMemo(() => {
     if (artifact === 'sheet') return sheet;
     const printOpts = snapshot.docSettings ? { settings: snapshot.docSettings } : {};
@@ -161,10 +176,16 @@ export function ExportDialog({
         ? exportPrintHtml(`${snapshot.title} — Đáp án & barem`, snapshot.answerKey?.content ?? '', printOpts)
         : '';
     }
+    if (artifact === 'combined') {
+      return combinedContent
+        ? exportPrintHtml(`${snapshot.title} — Đề & Đáp án`, combinedContent, printOpts)
+        : '';
+    }
     return exportPrintHtml(snapshot.title, cleanStudentContent, printOpts);
-  }, [artifact, sheet, keyAllowed, snapshot.title, snapshot.answerKey?.content, snapshot.docSettings, cleanStudentContent]);
+  }, [artifact, sheet, keyAllowed, combinedContent, snapshot.title, snapshot.answerKey?.content, snapshot.docSettings, cleanStudentContent]);
 
   const switchArtifact = (next: Artifact) => {
+    if (next === artifact) return;
     setArtifact(next);
     setReady(false);
     setError('');
@@ -248,7 +269,8 @@ export function ExportDialog({
                 [
                   ['exam', '1. Đề thi (Phát học sinh)'],
                   ['key', '2. Đáp án & Barem (Giáo viên)'],
-                  ['sheet', '3. Phiếu tô OMR (Học sinh tô)'],
+                  ['combined', '3. Đề + Đáp án (gộp)'],
+                  ['sheet', '4. Phiếu tô OMR'],
                 ] as const
               ).map(([id, label]) => (
                 <button
@@ -328,7 +350,7 @@ export function ExportDialog({
             ) : null}
           </div>
 
-          {artifact === 'key' && status === 'unverified' ? (
+          {(artifact === 'key' || artifact === 'combined') && status === 'unverified' ? (
             <label className="mb-3 flex items-center gap-2 rounded-md border border-warn-line bg-warn-soft px-3 py-2 text-[12.5px] text-warn">
               <input
                 type="checkbox"
@@ -336,6 +358,17 @@ export function ExportDialog({
                 onChange={(e) => setReviewedKey(e.target.checked)}
               />
               <span>Đáp án cũ chưa gắn mã phiên bản — tích để cho phép in và tải về.</span>
+            </label>
+          ) : null}
+
+          {(artifact === 'key' || artifact === 'combined') && status === 'stale' && snapshot.answerKey?.content?.trim() ? (
+            <label className="mb-3 flex items-center gap-2 rounded-md border border-warn-line bg-warn-soft px-3 py-2 text-[12.5px] text-warn">
+              <input
+                type="checkbox"
+                checked={allowStaleKey}
+                onChange={(e) => setAllowStaleKey(e.target.checked)}
+              />
+              <span>Dùng tạm bản đáp án cũ (đề đã chỉnh sửa — nhớ đối chiếu lại trước khi chấm).</span>
             </label>
           ) : null}
 
@@ -355,7 +388,7 @@ export function ExportDialog({
           ) : null}
 
           <div className="min-h-0 flex-1 overflow-hidden rounded-md border border-line bg-surface-2">
-            {artifact === 'key' && !keyAllowed ? (
+            {(artifact === 'key' || artifact === 'combined') && !keyAllowed ? (
               <div className="grid h-full place-items-center p-6 text-center">
                 <div className="max-w-md space-y-3">
                   <p className="text-[14.5px] font-semibold text-ink">
@@ -416,9 +449,12 @@ export function ExportDialog({
                 key={artifact}
                 ref={frame}
                 title="Xem trước bản in"
-                sandbox="allow-same-origin allow-modals"
+                sandbox="allow-same-origin"
                 srcDoc={html}
-                onLoad={() => setReady(true)}
+                onLoad={() => {
+                  lastLoadedHtmlRef.current = html;
+                  setReady(true);
+                }}
                 className="h-full w-full bg-surface"
               />
             ) : null}
@@ -453,12 +489,20 @@ export function ExportDialog({
               <div className="inline-flex items-center">
                 <button
                   type="button"
-                  disabled={docxBusy || (artifact === 'key' && !keyAllowed)}
+                  disabled={docxBusy || ((artifact === 'key' || artifact === 'combined') && !keyAllowed)}
                   onClick={() => {
                     const targetHtml =
-                      artifact === 'key' ? (snapshot.answerKey?.content ?? '') : cleanStudentContent;
+                      artifact === 'key'
+                        ? (snapshot.answerKey?.content ?? '')
+                        : artifact === 'combined'
+                          ? combinedContent
+                          : cleanStudentContent;
                     const targetTitle =
-                      artifact === 'key' ? `${snapshot.title} — Đáp án` : snapshot.title;
+                      artifact === 'key'
+                        ? `${snapshot.title} — Đáp án`
+                        : artifact === 'combined'
+                          ? `${snapshot.title} — Đề & Đáp án`
+                          : snapshot.title;
                     if (!targetHtml.trim()) return;
                     triggerSilentBankSync();
                     setDocxBusy(true);
@@ -495,7 +539,7 @@ export function ExportDialog({
                     <button
                       type="button"
                       aria-label="Chọn định dạng xuất khác"
-                      disabled={docxBusy || (artifact === 'key' && !keyAllowed)}
+                      disabled={docxBusy || ((artifact === 'key' || artifact === 'combined') && !keyAllowed)}
                       onClick={toggle}
                       className="inline-flex h-9 items-center justify-center rounded-r-md border border-l-0 border-line-strong bg-surface px-2 text-ink-2 hover:bg-surface-3 hover:text-ink disabled:opacity-40"
                     >
@@ -505,9 +549,17 @@ export function ExportDialog({
                 >
                   {(close) => {
                     const targetHtml =
-                      artifact === 'key' ? (snapshot.answerKey?.content ?? '') : cleanStudentContent;
+                      artifact === 'key'
+                        ? (snapshot.answerKey?.content ?? '')
+                        : artifact === 'combined'
+                          ? combinedContent
+                          : cleanStudentContent;
                     const targetTitle =
-                      artifact === 'key' ? `${snapshot.title} — Đáp án` : snapshot.title;
+                      artifact === 'key'
+                        ? `${snapshot.title} — Đáp án`
+                        : artifact === 'combined'
+                          ? `${snapshot.title} — Đề & Đáp án`
+                          : snapshot.title;
                     const baseName = safeDocxFilename(targetTitle).replace(/\.docx$/i, '');
                     return (
                       <div className="space-y-0.5 text-[12.5px]">
@@ -548,6 +600,53 @@ export function ExportDialog({
                           <span className="font-medium">LaTeX (.tex)</span>
                           <span className="text-[11px] text-ink-3">Tương thích Overleaf / MiKTeX</span>
                         </button>
+                        {keyAllowed && snapshot.answerKey?.content?.trim() ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              close();
+                              triggerSilentBankSync();
+                              setDocxBusy(true);
+                              setError('');
+                              void (async () => {
+                                const { zipSync } = await import('fflate');
+                                const examBuf = await exportDocxBuffer({
+                                  title: snapshot.title,
+                                  html: cleanStudentContent,
+                                  settings: snapshot.docSettings,
+                                  showPageNumbers: snapshot.docSettings?.showPageNumbers ?? true,
+                                });
+                                const keyBuf = await exportDocxBuffer({
+                                  title: `${snapshot.title} — Đáp án`,
+                                  html: snapshot.answerKey!.content,
+                                  settings: snapshot.docSettings,
+                                  showPageNumbers: snapshot.docSettings?.showPageNumbers ?? true,
+                                });
+                                const examSlug = safeDocxFilename(snapshot.title).replace(/\.docx$/i, '');
+                                const zipped = zipSync(
+                                  { [`${examSlug}.docx`]: examBuf, [`${examSlug}-dap-an.docx`]: keyBuf },
+                                  { level: 6 },
+                                );
+                                const copy = new Uint8Array(zipped.byteLength);
+                                copy.set(zipped);
+                                const url = URL.createObjectURL(new Blob([copy.buffer], { type: 'application/zip' }));
+                                const a = document.createElement('a');
+                                a.href = url;
+                                a.download = `${examSlug}-tron-bo.zip`;
+                                document.body.appendChild(a);
+                                a.click();
+                                a.remove();
+                                window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+                              })()
+                                .catch(() => setError('Không đóng gói được tệp ZIP trọn bộ.'))
+                                .finally(() => setDocxBusy(false));
+                            }}
+                            className="flex w-full items-center gap-2 rounded-sm px-2.5 py-1.5 text-left text-accent hover:bg-surface-2"
+                          >
+                            <FolderArchive className="size-3.5 shrink-0" />
+                            <span className="font-medium">ZIP trọn bộ (Đề + Đáp án .docx)</span>
+                          </button>
+                        ) : null}
                         <button
                           type="button"
                           onClick={() => {
@@ -573,7 +672,13 @@ export function ExportDialog({
                 if (!html) return;
                 if (artifact !== 'sheet') triggerSilentBankSync();
                 const suffix =
-                  artifact === 'key' ? ' — Đáp án' : artifact === 'sheet' ? ' — Phiếu OMR' : '';
+                  artifact === 'key'
+                    ? ' — Đáp án'
+                    : artifact === 'combined'
+                      ? ' — Đề & Đáp án'
+                      : artifact === 'sheet'
+                        ? ' — Phiếu OMR'
+                        : '';
                 setPdfBusy(true);
                 setError('');
                 void downloadPdf({

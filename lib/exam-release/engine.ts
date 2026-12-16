@@ -69,19 +69,35 @@ function extractTfStatements(
   nodes: Node[],
   content: string,
 ): { items: NonNullable<Question["tfStatements"]>; containerEnd: number } | null {
+  const tailAfter = (endOffset: number) =>
+    nodes
+      .filter((n) => n.sourceCodeLocation && n.sourceCodeLocation.startOffset >= endOffset)
+      .map(text)
+      .join(" ");
+
+  const looksLikeOrderingPrompt = (endOffset: number) => {
+    const tail = tailAfter(endOffset);
+    if (!tail.trim()) return false;
+    return (
+      /\bA[.:)]\s/.test(tail) && /\bB[.:)]\s/.test(tail)
+    ) || /[a-e]\s*[-–—→]\s*[a-e]\s*[-–—→]\s*[a-e]/i.test(tail);
+  };
+
   const tryElements = (
     elems: Node[],
     orderedList: boolean,
+    requireParen: boolean,
   ): NonNullable<Question["tfStatements"]> | null => {
     if (elems.length !== 4) return null;
     const out: NonNullable<Question["tfStatements"]> = [];
+    const markerRe = requireParen ? /^\s*([a-d])\s*\)/ : /^\s*([a-d])\s*[.)]/i;
     for (let j = 0; j < 4; j++) {
       const el = elems[j];
       const loc = el.sourceCodeLocation;
       if (!loc) return null;
       const expected = "abcd"[j];
       const t = texts(el).find((x) => x.value.trim());
-      const m = t && /^\s*([a-d])\s*[.)]/i.exec(t.value);
+      const m = t && markerRe.exec(t.value);
       if (m && m[1].toLowerCase() === expected && t?.sourceCodeLocation) {
         const p = t.sourceCodeLocation.startOffset + m[0].indexOf(m[1]);
         if (content[p]?.toLowerCase() !== expected) return null;
@@ -107,10 +123,11 @@ function extractTfStatements(
 
   for (const n of nodes.slice(1)) {
     const cls = attr(n, "class").split(/\s+/);
-    if (cls.includes("doc-tf-list") || ("tagName" in n && n.tagName === "ol")) {
+    const isTfList = cls.includes("doc-tf-list");
+    if (isTfList || ("tagName" in n && n.tagName === "ol")) {
       const items = children(n).filter((c) => "tagName" in c && text(c).trim());
-      const parsed = tryElements(items, "tagName" in n && n.tagName === "ol");
-      if (parsed && n.sourceCodeLocation) {
+      const parsed = tryElements(items, "tagName" in n && n.tagName === "ol", !isTfList);
+      if (parsed && n.sourceCodeLocation && !looksLikeOrderingPrompt(n.sourceCodeLocation.endOffset)) {
         return { items: parsed, containerEnd: n.sourceCodeLocation.endOffset };
       }
     }
@@ -119,9 +136,9 @@ function extractTfStatements(
   for (let startIdx = 1; startIdx <= nodes.length - 4; startIdx++) {
     const slice = nodes.slice(startIdx, startIdx + 4);
     if (slice.some((n) => !("tagName" in n) || !text(n).trim())) continue;
-    const parsed = tryElements(slice, false);
+    const parsed = tryElements(slice, false, true);
     const lastLoc = slice[3].sourceCodeLocation;
-    if (parsed && lastLoc) {
+    if (parsed && lastLoc && !looksLikeOrderingPrompt(lastLoc.endOffset)) {
       return { items: parsed, containerEnd: lastLoc.endOffset };
     }
   }
@@ -414,12 +431,52 @@ function questionLabel(q: Question) {
   return q.section ? `Phần ${q.section} · Câu ${q.displayNo}` : `Câu ${q.displayNo}`;
 }
 
+function detectSuggestedGroups(html: string, questions: Question[]) {
+  const ast = parseFragment(html, { sourceCodeLocationInfo: true });
+  const suggested: Array<{ questionNos: number[]; pinned: boolean; label: string }> = [];
+  const used = new Set<number>();
+  const rangeRe = /(?:(?:các\s+)?câu|questions?)\s+(\d+)\s*(?:[-–—]|to|through|đến|tới)\s*(?:(?:câu|question)\s*)?(\d+)/iu;
+  for (const node of ast.childNodes) {
+    if (!("tagName" in node) || !node.sourceCodeLocation) continue;
+    if (isSectionHeaderNode(node) || isStandardInstruction(node)) continue;
+    const txt = text(node).replace(/\s+/g, " ").trim();
+    if (!txt || Q_MARKER_RE.test(txt)) continue;
+    const m = rangeRe.exec(txt);
+    if (!m) continue;
+    const lo = Number(m[1]);
+    const hi = Number(m[2]);
+    if (!Number.isInteger(lo) || !Number.isInteger(hi) || hi <= lo || hi - lo > 25) continue;
+    const startOffset = node.sourceCodeLocation.startOffset;
+    const matchStart = questions.findIndex(
+      (q) => q.start >= startOffset && q.displayNo === lo,
+    );
+    if (matchStart < 0) continue;
+    const span = hi - lo + 1;
+    const slice = questions.slice(matchStart, matchStart + span);
+    if (
+      slice.length !== span ||
+      slice.some((q, idx) => q.displayNo !== lo + idx || q.section !== slice[0].section || used.has(q.no))
+    ) {
+      continue;
+    }
+    const questionNos = slice.map((q) => q.no);
+    questionNos.forEach((n) => used.add(n));
+    suggested.push({
+      questionNos,
+      pinned: true,
+      label: `Câu ${lo}–${hi}`,
+    });
+  }
+  return suggested;
+}
+
 export function describeReleaseSource(content: string) {
   const html = normalizeContainerDivs(content);
   const headers = parseFragment(html).childNodes.filter(isSectionHeaderNode).map(node => text(node).trim());
   try {
     const questions = parse(html);
     const protectedNos = referencedQuestions(html, questions);
+    const suggestedGroups = detectSuggestedGroups(html, questions);
     return {
       questions: questions.map(q => {
         const source = protectedNos.has(q.displayNo) ? null : replacementSource(html, q);
@@ -437,9 +494,10 @@ export function describeReleaseSource(content: string) {
         section, label: headers[section - 1] ?? "Toàn đề",
         count: questions.filter(q => q.section === section).length,
       })),
+      suggestedGroups,
     };
   } catch {
-    return { questions: [], sections: [] };
+    return { questions: [], sections: [], suggestedGroups: [] };
   }
 }
 
@@ -715,7 +773,10 @@ export function buildReleaseVariants(input: ReleaseInput, paperOnly = false): Re
       );
       if (before.length) {
         if (input.groups?.some((g) => g.questionNos[0] === first.no)) {
-          first.start = before[0].sourceCodeLocation!.startOffset;
+          const firstNonInstruction = before.find((n) => !isStandardInstruction(n));
+          if (firstNonInstruction?.sourceCodeLocation) {
+            first.start = firstNonInstruction.sourceCodeLocation.startOffset;
+          }
         } else if (before.some(node =>
           /(?:đọc|dựa vào|sử dụng|cho)\s+(?:đoạn|ngữ liệu|văn bản|bảng|hình|thông tin|dữ kiện)|(?:dùng|chung)\s+cho\s+(?:các\s+)?câu|(?:read|based\s+on|use)\s+the\s+(?:following|passage|text|advertisement|leaflet|announcement|table|chart|figure|diagram)|for\s+questions?\s+\d+/iu.test(text(node)) ||
           ("tagName" in node && (["figure", "table", "blockquote"].includes(node.tagName) || attr(node, "class").split(/\s+/).includes("doc-context")))
@@ -819,9 +880,18 @@ export function buildReleaseVariants(input: ReleaseInput, paperOnly = false): Re
           i += g.questionNos.length - 1;
         } else units.push([qs[i]]);
       }
+      const hasClozeNumbering = (u: Question[]) => {
+        if (u.length < 2) return false;
+        const firstSlice = workingContent.slice(u[0].start, u[u.length - 1].end);
+        const plain = text(parseFragment(firstSlice));
+        const hasRange = /(?:from\s+(?:question\s+)?\d+\s+to\s+(?:question\s+)?\d+|questions?\s+\d+\s*(?:[-–—]|to)\s*\d+|từ\s+câu\s+\d+\s+đến\s+câu\s+\d+|câu\s+\d+\s*[-–—]\s*\d+)/iu.test(plain);
+        if (hasRange) return true;
+        return u.some((q) => new RegExp(`(?:_{2,}|\\.{3,}|…)\\s*\\(${q.displayNo}\\)|\\(${q.displayNo}\\)\\s*(?:_{2,}|\\.{3,}|…)`, "u").test(plain));
+      };
       const pinned = (u: Question[]) =>
         u.some((q) => input.pinnedQuestionNos?.includes(q.no)) ||
-        groups.some((g) => g.pinned && g.questionNos[0] === u[0].no);
+        groups.some((g) => g.pinned && g.questionNos[0] === u[0].no) ||
+        hasClozeNumbering(u);
       // Equal-sized unit slots preserve every pinned question's absolute position.
       const buckets = new Map<number, Question[][]>();
       for (const size of new Set(units.map((u) => u.length)))
