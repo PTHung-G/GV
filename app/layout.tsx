@@ -8,11 +8,12 @@ import { WelcomeBonusDialog } from '@/components/welcome-bonus-dialog';
 import { FeedbackPromoBanner } from '@/components/feedback/feedback-promo-banner';
 import { GlobalAiDrawer } from '@/components/global-ai-drawer';
 import { SelectPickerEvents } from '@/components/ui/select-picker-events';
-import { APP_NAME, APP_TAGLINE, BUSINESS } from '@/lib/site';
+import { APP_NAME, APP_TAGLINE, BUSINESS, SITE_URL } from '@/lib/site';
 
 const base = process.env.NEXT_PUBLIC_BASE_PATH ?? '';
 
 export const metadata: Metadata = {
+  metadataBase: new URL(SITE_URL),
   title: {
     default: `${APP_NAME} — ${APP_TAGLINE}`,
     template: `%s · ${APP_NAME}`,
@@ -33,11 +34,29 @@ export const metadata: Metadata = {
     title: `${APP_NAME} — ${APP_TAGLINE}`,
     description:
       'Trợ lý AI giúp giáo viên soạn đề thi, tổ chức ngân hàng câu hỏi, trộn mã đề và chấm bài nhanh trên cả trắc nghiệm OMR lẫn tự luận.',
+    images: [
+      {
+        url: `${base}/landing/hero-editor.png`,
+        width: 2880,
+        height: 1800,
+        alt: `${APP_NAME} — Giao diện soạn đề thi A4 và chấm bài OMR`,
+      },
+    ],
+  },
+  twitter: {
+    card: 'summary_large_image',
+    title: `${APP_NAME} — ${APP_TAGLINE}`,
+    description:
+      'Soạn đề thi AI chuẩn A4, trộn tối đa 30 mã đề, OCR PDF và chấm phiếu OMR tự động cho giáo viên Việt Nam.',
+    images: [`${base}/landing/hero-editor.png`],
   },
 };
 
 export const viewport: Viewport = {
-  themeColor: '#ffffff',
+  themeColor: [
+    { media: '(prefers-color-scheme: light)', color: '#ffffff' },
+    { media: '(prefers-color-scheme: dark)', color: '#181a20' },
+  ],
   width: 'device-width',
   initialScale: 1,
 };

@@ -108,6 +108,28 @@ export function AppShell({
     return () => window.removeEventListener('keydown', onKey);
   }, [drawerOpen]);
 
+  // Open the navigation rail when Ctrl+K / Cmd+K is pressed while the sidebar is collapsed.
+  useEffect(() => {
+    if (railVisible) return;
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        if (window.location.pathname.startsWith('/doc/')) return;
+        event.preventDefault();
+        if (wide) setLeftOpen(true);
+        else setDrawerOpen(true);
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            const input = document.getElementById('sidebar-search') as HTMLInputElement | null;
+            input?.focus();
+            input?.select();
+          });
+        });
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [railVisible, wide, setLeftOpen]);
+
   const state = useMemo<ShellState>(
     () => ({
       leftOpen,
@@ -123,7 +145,7 @@ export function AppShell({
 
   return (
     <ShellContext.Provider value={state}>
-      <div className="flex h-dvh overflow-hidden bg-[var(--shell-canvas)] text-ink">
+      <div data-app-shell="" className="flex h-full min-h-0 flex-1 overflow-hidden bg-[var(--shell-canvas)] text-ink">
         {/* Decorative: the labelled control is the close button, and Escape works
             too. A second button here would duplicate that label and sit under the
             drawer itself. */}

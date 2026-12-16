@@ -12,17 +12,22 @@ const schema = 'structured-exam-generation: {"blocks":[{"key":"q1","html":"<p>CÃ
 test.describe('structured generation and history backend', () => {
   let oldKey: string | undefined;
   let oldDelay: string | undefined;
+  let oldOffline: string | undefined;
   test.beforeEach(() => {
     oldKey = process.env.AI_API_KEY;
     oldDelay = process.env.AI_OFFLINE_DELAY_MS;
+    oldOffline = process.env.AI_FORCE_OFFLINE;
     delete process.env.AI_API_KEY;
     process.env.AI_OFFLINE_DELAY_MS = '0';
+    process.env.AI_FORCE_OFFLINE = '1';
   });
   test.afterEach(() => {
     if (oldKey === undefined) delete process.env.AI_API_KEY;
     else process.env.AI_API_KEY = oldKey;
     if (oldDelay === undefined) delete process.env.AI_OFFLINE_DELAY_MS;
     else process.env.AI_OFFLINE_DELAY_MS = oldDelay;
+    if (oldOffline === undefined) delete process.env.AI_FORCE_OFFLINE;
+    else process.env.AI_FORCE_OFFLINE = oldOffline;
   });
 
   test('streams valid local-key JSON even when history contains old action/planner schemas', async () => {

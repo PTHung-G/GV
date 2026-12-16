@@ -12,11 +12,12 @@ import {
   FilePlus2,
   FileText,
   FileUp,
-  Gamepad2,
   Layers,
   Loader2,
   Plus,
+  ScanLine,
   Sparkles,
+  Table2,
   Users,
 } from 'lucide-react';
 import { useAuth } from '@/lib/auth-context';
@@ -105,7 +106,6 @@ type QuickModule = {
 };
 
 const QUICK_MODULES: QuickModule[] = [
-  { href: '/games', title: 'Trò chơi lớp học', subtitle: 'Ôn bài trên máy chiếu hoặc điện thoại', unit: '', Icon: Gamepad2, tone: 'bg-ok-soft text-ok' },
   {
     href: '/my-exams',
     title: 'Đề thi của tôi',
@@ -113,6 +113,22 @@ const QUICK_MODULES: QuickModule[] = [
     unit: 'đề',
     Icon: FileText,
     tone: 'bg-accent-soft text-accent',
+  },
+  {
+    href: '/chuyen-doi',
+    title: 'Chuyển PDF / Ảnh',
+    subtitle: 'OCR PDF sang đề chỉnh sửa',
+    unit: '',
+    Icon: FileUp,
+    tone: 'bg-accent-soft text-accent',
+  },
+  {
+    href: '/ma-tran',
+    title: 'Ma trận đề thi',
+    subtitle: 'Chuẩn CV 7991 & bản đặc tả',
+    unit: '',
+    Icon: Table2,
+    tone: 'bg-surface-3 text-ink',
   },
   {
     href: '/question-bank',
@@ -125,7 +141,7 @@ const QUICK_MODULES: QuickModule[] = [
   {
     href: '/exam-releases',
     title: 'Bộ mã đề & OMR',
-    subtitle: 'Trộn nhiều mã & phiếu tô',
+    subtitle: 'Trộn tối đa 30 mã & phiếu tô',
     unit: 'bộ',
     Icon: Layers,
     tone: 'bg-accent-soft text-accent',
@@ -202,7 +218,7 @@ export function FeatureHall() {
       fetch(basePath('/api/grading/sessions'), { cache: 'no-store' })
         .then((r) => (r.ok ? r.json() : null))
         .catch(() => null),
-      fetch(basePath('/api/question-bank'), { cache: 'no-store' })
+      fetch(basePath('/api/question-bank?count=1'), { cache: 'no-store' })
         .then((r) => (r.ok ? r.json() : null))
         .catch(() => null),
     ]).then(([cls, rel, ses, bnk]) => {
@@ -210,7 +226,13 @@ export function FeatureHall() {
       setClassCount(Array.isArray(cls?.classes) ? cls.classes.length : 0);
       setReleases(Array.isArray(rel?.releases) ? (rel.releases as ReleaseLite[]) : []);
       setSessions(Array.isArray(ses?.sessions) ? (ses.sessions as SessionSummary[]) : []);
-      setBankCount(Array.isArray(bnk?.bank?.questions) ? bnk.bank.questions.length : 0);
+      setBankCount(
+        typeof bnk?.count === 'number'
+          ? bnk.count
+          : Array.isArray(bnk?.bank?.questions)
+            ? bnk.bank.questions.length
+            : 0,
+      );
     });
     return () => {
       active = false;
@@ -301,7 +323,14 @@ export function FeatureHall() {
     setDocxError('');
     try {
       const imported = await importDocxFile(file);
-      const id = create({ title: imported.title, content: imported.html });
+      if (imported.warnings?.length) {
+        try {
+          window.sessionStorage.setItem('sdt.importWarnings', JSON.stringify(imported.warnings));
+        } catch {
+          /* ignore */
+        }
+      }
+      const id = create({ title: imported.title, content: imported.html, subject: '' });
       router.push(`/doc/${id}`);
     } catch (err) {
       setDocxError(err instanceof Error ? err.message : 'Không đọc được tệp .docx.');
@@ -448,6 +477,95 @@ export function FeatureHall() {
             ) : null}
           </div>
 
+          {/* 0. Two Flagship Pillars Side-by-Side: Soạn đề thi & Chấm bài thi */}
+          <section className="mt-4 grid gap-3 md:grid-cols-2" aria-label="Hai tính năng chính">
+            <div className="flex flex-col justify-between gap-3 rounded-lg border border-accent/30 bg-surface p-4 shadow-[var(--shadow-xs)]">
+              <div className="flex items-start gap-3">
+                <span className="grid size-9 shrink-0 place-items-center rounded-md bg-accent-soft text-accent">
+                  <Sparkles className="size-4.5" aria-hidden />
+                </span>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <h2 className="text-[15px] font-semibold text-ink">Soạn đề thi</h2>
+                    {user ? (
+                      <span className="rounded-sm bg-accent-soft px-1.5 py-0.5 text-[10.5px] font-semibold text-accent tabular-nums">
+                        {exams.length} đề
+                      </span>
+                    ) : null}
+                  </div>
+                  <p className="mt-0.5 text-[12.5px] leading-snug text-ink-3">
+                    Soạn trực tiếp trên trang A4 với AI, ma trận CV 7991, OCR PDF, vẽ hình SVG và trộn tới 30 mã đề.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => (user ? openNew() : openDialog('Đăng nhập để soạn đề mới'))}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-md bg-accent px-3 text-[12.5px] font-semibold text-white transition-colors hover:bg-accent-hover"
+                >
+                  <FilePlus2 className="size-3.5" aria-hidden /> Tạo đề mới
+                </button>
+                <Link
+                  href="/my-exams"
+                  className="inline-flex h-8 items-center gap-1 rounded-md border border-line bg-surface-2 px-3 text-[12.5px] font-medium text-ink-2 transition-colors hover:border-line-strong hover:text-ink"
+                >
+                  Đề của tôi <ArrowRight className="size-3.5" aria-hidden />
+                </Link>
+              </div>
+            </div>
+
+            <div className="flex flex-col justify-between gap-3 rounded-lg border border-ok/30 bg-surface p-4 shadow-[var(--shadow-xs)]">
+              <div className="flex items-start gap-3">
+                <span className="grid size-9 shrink-0 place-items-center rounded-md bg-ok-soft text-ok">
+                  <ScanLine className="size-4.5" aria-hidden />
+                </span>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <h2 className="text-[15px] font-semibold text-ink">Chấm bài thi</h2>
+                    {user ? (
+                      <span className="rounded-sm bg-ok-soft px-1.5 py-0.5 text-[10.5px] font-semibold text-ok tabular-nums">
+                        {sessions.length} đợt
+                      </span>
+                    ) : null}
+                    {user && pendingReviews > 0 ? (
+                      <span className="rounded-sm bg-warn-soft px-1.5 py-0.5 text-[10.5px] font-semibold text-warn tabular-nums">
+                        {pendingReviews} cần duyệt
+                      </span>
+                    ) : null}
+                  </div>
+                  <p className="mt-0.5 text-[12.5px] leading-snug text-ink-3">
+                    Quét phiếu OMR bằng điện thoại hoặc tải PDF nhiều trang, chấm gợi ý tự luận AI và xuất bảng điểm Excel.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {user ? (
+                  <Link
+                    href="/grading/new"
+                    className="inline-flex h-8 items-center gap-1.5 rounded-md bg-ok px-3 text-[12.5px] font-semibold text-white transition-opacity hover:opacity-90"
+                  >
+                    <Plus className="size-3.5" aria-hidden /> Tạo đợt chấm
+                  </Link>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => openDialog('Đăng nhập để tạo đợt chấm bài')}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-md bg-ok px-3 text-[12.5px] font-semibold text-white transition-opacity hover:opacity-90"
+                  >
+                    <Plus className="size-3.5" aria-hidden /> Tạo đợt chấm
+                  </button>
+                )}
+                <Link
+                  href="/grading"
+                  className="inline-flex h-8 items-center gap-1 rounded-md border border-line bg-surface-2 px-3 text-[12.5px] font-medium text-ink-2 transition-colors hover:border-line-strong hover:text-ink"
+                >
+                  Danh sách đợt chấm <ArrowRight className="size-3.5" aria-hidden />
+                </Link>
+              </div>
+            </div>
+          </section>
+
           {/* 1. Multi-Subject AI Exam Composer with Integrated Footer Bar */}
           <section className="mt-4 overflow-hidden rounded-lg border border-line-strong bg-surface shadow-[var(--shadow-sm)] transition-colors focus-within:border-accent">
             <div className="px-4 pt-3.5 pb-3">
@@ -532,7 +650,13 @@ export function FeatureHall() {
                 <button
                   type="button"
                   disabled={importingDocx}
-                  onClick={() => docxInputRef.current?.click()}
+                  onClick={() => {
+                    if (!user) {
+                      openDialog('Đăng nhập để nhập đề từ Word (.docx)');
+                      return;
+                    }
+                    docxInputRef.current?.click();
+                  }}
                   className="inline-flex h-8 items-center gap-1.5 rounded-md border border-line bg-surface px-2.5 text-[12.5px] font-medium text-ink-2 transition-colors hover:border-line-strong hover:text-ink disabled:opacity-50"
                 >
                   {importingDocx ? (
@@ -566,9 +690,9 @@ export function FeatureHall() {
             </div>
           </section>
 
-          {/* 2. Compact 4-Card Live KPI & Quick-Module Strip */}
+          {/* 2. Balanced 6-Card Live KPI & Quick-Module Strip */}
           <section className="mt-4" aria-label="Lối tắt chức năng">
-            <div className="grid grid-cols-2 gap-2.5 xl:grid-cols-5">
+            <div className="grid grid-cols-2 gap-2.5 md:grid-cols-3">
               {QUICK_MODULES.map(({ href, title, subtitle, unit, Icon, tone }) => {
                 const numericCount = !user
                   ? null
@@ -617,7 +741,7 @@ export function FeatureHall() {
                 const cardClass =
                   'group flex flex-col items-start rounded-lg border border-line bg-surface p-3 text-left shadow-[var(--shadow-xs)] transition-all hover:border-line-strong hover:shadow-[var(--shadow-sm)]';
 
-                return user || href === '/games' ? (
+                return user ? (
                   <Link key={href} href={href} className={cardClass}>
                     {content}
                   </Link>
@@ -682,11 +806,11 @@ export function FeatureHall() {
                                 <span>{relativeTime(doc.updatedAt)}</span>
                                 <span>·</span>
                                 {hasKey ? (
-                                  <span className="inline-flex items-center gap-1 rounded-sm bg-ok-soft px-1.5 py-0.2 text-[10.5px] font-medium text-ok">
+                                  <span className="inline-flex items-center gap-1 rounded-sm bg-ok-soft px-1.5 py-0.5 text-[10.5px] font-medium text-ok">
                                     <CheckCircle2 className="size-2.5" /> Đã có barem
                                   </span>
                                 ) : (
-                                  <span className="rounded-sm bg-surface-3 px-1.5 py-0.2 text-[10.5px] text-ink-3">
+                                  <span className="rounded-sm bg-surface-3 px-1.5 py-0.5 text-[10.5px] text-ink-3">
                                     Chưa có barem
                                   </span>
                                 )}
@@ -732,23 +856,6 @@ export function FeatureHall() {
                     </Link>
                   </div>
                 </div>
-
-                {pendingReviews > 0 && firstAttentionSession ? (
-                  <div className="mt-3 flex items-center justify-between gap-2 rounded-md border border-warn-line bg-warn-soft px-3 py-2">
-                    <p className="flex items-center gap-1.5 text-[12px] font-medium text-ink">
-                      <AlertCircle className="size-3.5 shrink-0 text-warn" aria-hidden />
-                      <span>
-                        <strong className="font-semibold text-warn">{pendingReviews} bài</strong> đọc chưa chắc đang chờ duyệt.
-                      </span>
-                    </p>
-                    <Link
-                      href={`/grading/${firstAttentionSession.id}`}
-                      className="shrink-0 rounded-md bg-accent px-2.5 py-1 text-[11.5px] font-semibold text-white transition-colors hover:bg-accent-hover"
-                    >
-                      Duyệt ngay
-                    </Link>
-                  </div>
-                ) : null}
 
                 {prioritizedSessions.length === 0 && releases.length === 0 ? (
                   <div className="my-auto py-8 text-center">

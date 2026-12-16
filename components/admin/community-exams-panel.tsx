@@ -111,7 +111,7 @@ export function CommunityExamsPanel({
               className={cn(
                 'h-8 rounded-md border px-3 text-xs font-medium transition-colors',
                 status === t.id
-                  ? 'border-ink bg-ink text-white'
+                  ? 'border-accent bg-accent text-white'
                   : 'border-line bg-surface text-ink-2 hover:bg-surface-2 hover:text-ink',
               )}
             >

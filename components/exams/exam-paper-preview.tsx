@@ -48,7 +48,7 @@ export function ExamPaperPreview({ lines, scale = 0.262 }: { lines: string[]; sc
                       display: 'block',
                       height: '6px',
                       width: `${92 - (i % 4) * 11}%`,
-                      background: 'var(--color-surface-3)',
+                      background: 'rgba(17, 19, 24, 0.08)',
                       borderRadius: 2,
                     }}
                   />

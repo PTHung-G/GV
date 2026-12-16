@@ -28,6 +28,7 @@ export function ExamDetail({ exam }: { exam: CommunityExam }) {
   const [copied, setCopied] = useState(false);
   const [bookmarked, setBookmarked] = useState(false);
   const [dlBusy, setDlBusy] = useState(false);
+  const [dlError, setDlError] = useState('');
 
   useEffect(() => {
     let active = true;
@@ -155,12 +156,12 @@ export function ExamDetail({ exam }: { exam: CommunityExam }) {
 
   const content = (
     <div className="mx-auto w-full max-w-(--page-max) px-(--gutter) py-8 sm:py-10">
-      <Link href="/exams" className="inline-flex items-center gap-1.5 text-[14px] text-ink-3 hover:text-ink">
+      <Link href="/exams" className="no-print inline-flex items-center gap-1.5 text-[14px] text-ink-3 hover:text-ink">
         <ArrowLeft className="size-4" aria-hidden />
         Đề thi cộng đồng
       </Link>
 
-      <div className="mt-5 flex flex-wrap items-start justify-between gap-6">
+      <div className="no-print mt-5 flex flex-wrap items-start justify-between gap-6">
         <div className="min-w-0 max-w-3xl">
           <h1 className="font-display text-3xl leading-tight font-semibold tracking-tight">{exam.title}</h1>
           <div className="mt-4 flex flex-wrap items-center gap-2 text-[13px] text-ink-2">
@@ -211,7 +212,7 @@ export function ExamDetail({ exam }: { exam: CommunityExam }) {
             className={`inline-flex h-10 items-center gap-1.5 rounded-md border px-3 text-[13.5px] font-medium transition-colors ${
               bookmarked
                 ? 'border-accent bg-accent-soft text-accent'
-                : 'border-line-strong bg-white text-ink hover:bg-surface-2'
+                : 'border-line-strong bg-surface text-ink hover:bg-surface-2'
             }`}
           >
             <Bookmark className={`size-4 ${bookmarked ? 'fill-current' : ''}`} aria-hidden />
@@ -220,7 +221,7 @@ export function ExamDetail({ exam }: { exam: CommunityExam }) {
           <button
             type="button"
             onClick={share}
-            className="inline-flex h-10 items-center gap-2 rounded-md border border-line-strong bg-white px-3.5 text-[14px] font-medium hover:bg-surface-2"
+            className="inline-flex h-10 items-center gap-2 rounded-md border border-line-strong bg-surface px-3.5 text-[14px] font-medium text-ink hover:bg-surface-2"
           >
             <Share2 className="size-4" aria-hidden />
             {copied ? 'Đã sao liên kết' : 'Chia sẻ'}
@@ -233,7 +234,7 @@ export function ExamDetail({ exam }: { exam: CommunityExam }) {
                 type="button"
                 disabled={dlBusy}
                 onClick={toggle}
-                className="inline-flex h-10 items-center gap-1.5 rounded-md border border-line-strong bg-white px-3.5 text-[14px] font-medium hover:bg-surface-2 disabled:opacity-50"
+                className="inline-flex h-10 items-center gap-1.5 rounded-md border border-line-strong bg-surface px-3.5 text-[14px] font-medium text-ink hover:bg-surface-2 disabled:opacity-50"
               >
                 {dlBusy ? <Loader2 className="size-4 animate-spin" /> : <Download className="size-4" aria-hidden />}
                 <span>Tải xuống</span>
@@ -252,10 +253,13 @@ export function ExamDetail({ exam }: { exam: CommunityExam }) {
                     type="button"
                     onClick={() => {
                       close();
+                      setDlError('');
                       setDlBusy(true);
-                      void downloadDocx({ title: exam.title, html: rawHtml, showPageNumbers: true }).finally(() =>
-                        setDlBusy(false),
-                      );
+                      void downloadDocx({ title: exam.title, html: rawHtml, showPageNumbers: true })
+                        .catch((err) =>
+                          setDlError(err instanceof Error ? err.message : 'Không tải được tệp Word.'),
+                        )
+                        .finally(() => setDlBusy(false));
                     }}
                     className="flex w-full items-center justify-between rounded-sm px-2.5 py-1.5 text-left text-ink hover:bg-surface-2"
                   >
@@ -265,6 +269,7 @@ export function ExamDetail({ exam }: { exam: CommunityExam }) {
                     type="button"
                     onClick={() => {
                       close();
+                      setDlError('');
                       setDlBusy(true);
                       void downloadDocx({
                         title: exam.title,
@@ -272,7 +277,11 @@ export function ExamDetail({ exam }: { exam: CommunityExam }) {
                         html: rawHtml,
                         showPageNumbers: true,
                         mathMode: 'latex',
-                      }).finally(() => setDlBusy(false));
+                      })
+                        .catch((err) =>
+                          setDlError(err instanceof Error ? err.message : 'Không tải được tệp Word.'),
+                        )
+                        .finally(() => setDlBusy(false));
                     }}
                     className="flex w-full items-center justify-between rounded-sm px-2.5 py-1.5 text-left text-ink hover:bg-surface-2"
                   >
@@ -282,12 +291,17 @@ export function ExamDetail({ exam }: { exam: CommunityExam }) {
                     type="button"
                     onClick={() => {
                       close();
+                      setDlError('');
                       setDlBusy(true);
                       void downloadPdf({
                         title: exam.title,
                         html: exportPrintHtml(exam.title, rawHtml),
                         showPageNumbers: true,
-                      }).finally(() => setDlBusy(false));
+                      })
+                        .catch((err) =>
+                          setDlError(err instanceof Error ? err.message : 'Không tải được tệp PDF.'),
+                        )
+                        .finally(() => setDlBusy(false));
                     }}
                     className="flex w-full items-center justify-between rounded-sm px-2.5 py-1.5 text-left text-ink hover:bg-surface-2"
                   >
@@ -302,16 +316,6 @@ export function ExamDetail({ exam }: { exam: CommunityExam }) {
                     className="flex w-full items-center justify-between rounded-sm px-2.5 py-1.5 text-left text-ink hover:bg-surface-2"
                   >
                     <span>LaTeX (.tex)</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      close();
-                      window.print();
-                    }}
-                    className="flex w-full items-center justify-between rounded-sm border-t border-line/70 px-2.5 py-1.5 text-left text-ink-2 hover:bg-surface-2"
-                  >
-                    <span>In nhanh</span>
                   </button>
                 </div>
               );
@@ -329,12 +333,17 @@ export function ExamDetail({ exam }: { exam: CommunityExam }) {
         </div>
       </div>
 
+      {dlError ? (
+        <p role="alert" className="no-print mt-4 rounded-md border border-danger/30 bg-danger-soft px-3 py-2 text-sm text-danger">
+          {dlError}
+        </p>
+      ) : null}
       {!exam.content ? (
-        <p className="mt-5 border-l-2 border-warn-line bg-warn-soft px-3 py-2 text-sm text-warn">
+        <p className="no-print mt-5 border-l-2 border-warn-line bg-warn-soft px-3 py-2 text-sm text-warn">
           Chỉ có bản xem trước, chưa có toàn bộ câu hỏi và đáp án. Bản sao cần được bổ sung, xác nhận đầy đủ trước khi dùng để chấm bài.
         </p>
       ) : null}
-      <div className="mt-8 rounded-sm border border-line bg-white p-8 shadow-[var(--shadow-sm)] sm:p-12">
+      <div className="doc-page-paper mt-8 rounded-sm border border-line p-8 shadow-[var(--shadow-sm)] sm:p-12">
         {renderedHtml ? (
           <article
             className="doc-page mx-auto max-w-[720px] text-[15.5px] leading-[1.75]"

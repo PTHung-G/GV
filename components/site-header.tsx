@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AlertTriangle, ChevronDown, Coins, LayoutGrid, LogOut, Menu, MessageSquareHeart, ShieldCheck, UserRound, X } from 'lucide-react';
 import { useAuth } from '@/lib/auth-context';
 import { useDocs } from '@/lib/docs-store';
@@ -31,10 +31,10 @@ export function BrandLink({ className }: { className?: string }) {
     <Link
       href="/"
       aria-label={`${APP_NAME} - về trang chủ`}
-      className={cn('flex w-fit shrink-0 items-center gap-2 rounded-md px-1.5 py-1 hover:bg-surface-3', className)}
+      className={cn('flex min-w-0 w-fit items-center gap-2 rounded-md px-1.5 py-1 hover:bg-surface-3', className)}
     >
       <Logo className="size-7 shrink-0" />
-      <Wordmark className="text-[15px] font-semibold tracking-tight text-ink" />
+      <Wordmark className="max-w-[130px] truncate text-[15px] font-semibold tracking-tight text-ink sm:max-w-none" />
     </Link>
   );
 }
@@ -127,11 +127,11 @@ function AccountMenu() {
       ) : null}
       <Link
         href="/account"
-        title={`Số dư ${user.credits.toLocaleString('vi-VN')} credit AI — bấm để quản lý`}
+        title={`Số dư ${(user.credits ?? 0).toLocaleString('vi-VN')} credit AI — bấm để quản lý`}
         className="flex h-8 items-center gap-1.5 rounded-full border border-line bg-surface-2 px-2.5 text-[12.5px] font-semibold tabular-nums text-ink transition-colors hover:border-line-strong hover:bg-surface-3"
       >
         <Coins className="size-3.5 text-accent" aria-hidden />
-        <span>{user.credits.toLocaleString('vi-VN')}</span>
+        <span>{(user.credits ?? 0).toLocaleString('vi-VN')}</span>
         <span className="hidden text-[11px] font-medium text-ink-3 sm:inline">cr</span>
       </Link>
       <Dropdown
@@ -171,7 +171,7 @@ function AccountMenu() {
               <div className="mt-2 flex items-center justify-between rounded-md border border-line bg-surface-2 px-2.5 py-1.5 text-[12px]">
                 <span className="text-ink-3">Số dư Credit</span>
                 <span className="font-semibold tabular-nums text-ink">
-                  {user.credits.toLocaleString('vi-VN')} cr
+                  {(user.credits ?? 0).toLocaleString('vi-VN')} cr
                 </span>
               </div>
             </div>
@@ -265,24 +265,40 @@ function MainNav({ className }: { className?: string }) {
 
 const MOBILE_LINKS = [
   { href: '/hub', label: 'Sảnh tính năng' },
-  { href: '/exams', label: 'Đề thi cộng đồng' },
   { href: '/my-exams', label: 'Đề thi của tôi' },
+  { href: '/chuyen-doi', label: 'Chuyển PDF / Ảnh' },
+  { href: '/ma-tran', label: 'Ma trận đề thi' },
   { href: '/question-bank', label: 'Kho câu hỏi' },
-  { href: '/grading', label: 'Chấm bài thi' },
   { href: '/exam-releases', label: 'Bộ mã đề' },
+  { href: '/grading', label: 'Chấm bài thi' },
   { href: '/classes', label: 'Quản lý lớp học' },
+  { href: '/exams', label: 'Đề thi cộng đồng' },
   { href: '/account', label: 'Tài khoản & Credit' },
   { href: '/about', label: 'Giới thiệu' },
 ];
 
 export function SiteHeader() {
   const [mobileOpen, setMobileOpen] = useState(false);
+  const pathname = usePathname();
   const { user } = useAuth();
 
+  useEffect(() => {
+    setMobileOpen(false);
+  }, [pathname]);
+
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [mobileOpen]);
+
   return (
-    <header className="sticky top-0 z-30 border-b border-line bg-surface">
+    <header className="no-print sticky top-0 z-30 border-b border-line bg-surface">
       <div className="grid h-14 grid-cols-[1fr_auto_1fr] items-center gap-2 px-(--gutter)">
-        <div className="flex items-center justify-start gap-1">
+        <div className="flex min-w-0 items-center justify-start gap-1">
           <button
             type="button"
             onClick={() => setMobileOpen((v) => !v)}

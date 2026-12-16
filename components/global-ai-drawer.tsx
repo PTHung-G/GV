@@ -54,6 +54,9 @@ export function GlobalAiDrawer() {
 
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const conversationIdRef = useRef('');
+  conversationIdRef.current = conversationId;
+  const prevUserIdRef = useRef<string | null>(null);
 
   // Restore open state across page navigations
   useEffect(() => {
@@ -78,8 +81,8 @@ export function GlobalAiDrawer() {
   };
 
   const loadConversation = useCallback(
-    async (selectedId?: string, fresh = false) => {
-      if (!user) return;
+    async (selectedId?: string, fresh = false): Promise<string | null> => {
+      if (!user) return null;
       setLoading(true);
       try {
         const res = fresh
@@ -96,16 +99,19 @@ export function GlobalAiDrawer() {
               ),
               { cache: 'no-store' },
             );
-        if (!res.ok) return;
+        if (!res.ok) return null;
         const data = (await res.json()) as {
           conversation?: { id: string; messages: ChatMessage[] };
           conversations?: ConversationSession[];
         };
+        let resolvedId: string | null = null;
         if (data.conversation?.id) {
-          setConversationId(data.conversation.id);
+          resolvedId = data.conversation.id;
+          conversationIdRef.current = resolvedId;
+          setConversationId(resolvedId);
           setMessages(Array.isArray(data.conversation.messages) ? data.conversation.messages : []);
           try {
-            window.sessionStorage.setItem(STORAGE_CONV_KEY, data.conversation.id);
+            window.sessionStorage.setItem(STORAGE_CONV_KEY, resolvedId);
           } catch {
             /* ignore */
           }
@@ -113,8 +119,9 @@ export function GlobalAiDrawer() {
         if (Array.isArray(data.conversations)) {
           setSessions(data.conversations);
         }
+        return resolvedId;
       } catch {
-        /* ignore */
+        return null;
       } finally {
         setLoading(false);
       }
@@ -122,11 +129,32 @@ export function GlobalAiDrawer() {
     [user],
   );
 
+  // Clear drawer state when the user logs out or switches account
+  useEffect(() => {
+    const nextId = user?.id ?? null;
+    if (prevUserIdRef.current && prevUserIdRef.current !== nextId) {
+      abortRef.current?.abort();
+      setOpen(false);
+      setShowHistory(false);
+      setConversationId('');
+      conversationIdRef.current = '';
+      setMessages([]);
+      setSessions([]);
+      try {
+        window.sessionStorage.removeItem(STORAGE_OPEN_KEY);
+        window.sessionStorage.removeItem(STORAGE_CONV_KEY);
+      } catch {
+        /* ignore */
+      }
+    }
+    prevUserIdRef.current = nextId;
+  }, [user?.id]);
+
   useEffect(() => {
     if (open && user && !pageCtx.isEditor) {
-      void loadConversation(conversationId || undefined);
+      void loadConversation(conversationIdRef.current || undefined);
     }
-  }, [open, user, pageCtx.isEditor, loadConversation, conversationId]);
+  }, [open, user, pageCtx.isEditor, loadConversation]);
 
   useEffect(() => {
     if (!scrollRef.current) return;
@@ -141,10 +169,14 @@ export function GlobalAiDrawer() {
       return;
     }
 
-    let activeConvId = conversationId;
+    let activeConvId = conversationIdRef.current;
     if (!activeConvId) {
-      await loadConversation();
-      return;
+      setBusy(true);
+      activeConvId = (await loadConversation()) ?? (await loadConversation(undefined, true)) ?? '';
+      if (!activeConvId) {
+        setBusy(false);
+        return;
+      }
     }
 
     const userMsgId = `u_${Date.now()}`;
@@ -159,11 +191,15 @@ export function GlobalAiDrawer() {
     ]);
 
     try {
-      await fetch(basePath(`/api/conversations/${activeConvId}/turns`), {
+      const turnRes = await fetch(basePath(`/api/conversations/${activeConvId}/turns`), {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ turnId: botMsgId, prompt }),
       });
+      if (!turnRes.ok) {
+        const errBody = (await turnRes.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(errBody?.error || 'Không lưu được lượt hội thoại.');
+      }
 
       const controller = new AbortController();
       abortRef.current = controller;
@@ -221,8 +257,19 @@ export function GlobalAiDrawer() {
     }
   };
 
-  // The editor and game workshop provide their own AI entry points.
-  if (pageCtx.isEditor || pathname === '/' || pathname === '/games' || pathname.startsWith('/games/')) return null;
+  // Hide on the editor, game workshop, landing page, capture/pair screens, and public share views.
+  if (
+    pageCtx.isEditor ||
+    pathname === '/' ||
+    pathname === '/games' ||
+    pathname.startsWith('/games/') ||
+    pathname.startsWith('/grading/capture') ||
+    pathname.startsWith('/grading/pair') ||
+    pathname.startsWith('/exam-releases/capture') ||
+    pathname.startsWith('/share/')
+  ) {
+    return null;
+  }
 
   return (
     <>
@@ -237,9 +284,9 @@ export function GlobalAiDrawer() {
             setOpenPersist(true);
           }}
           aria-label="Mở Trợ lý AI"
-          className="no-print fixed right-4 bottom-4 z-40 inline-flex h-11 items-center gap-2 rounded-full border border-accent/30 bg-accent px-4 text-[13px] font-semibold text-white shadow-lg transition-transform hover:scale-[1.03] hover:bg-accent-hover"
+          className="no-print fixed right-4 bottom-4 z-30 inline-flex h-11 items-center gap-2 rounded-full border border-accent/30 bg-accent px-4 text-[13px] font-semibold text-white shadow-lg transition-transform hover:scale-[1.03] hover:bg-accent-hover"
         >
-          <Logo className="size-5 shrink-0 rounded-sm bg-white/95 p-0.5" />
+          <Logo className="size-5 shrink-0 rounded-sm bg-surface/95 p-0.5" />
           <span>Trợ lý AI</span>
         </button>
       )}
@@ -247,7 +294,7 @@ export function GlobalAiDrawer() {
       {open && (
         <aside
           aria-label="Trợ lý AI toàn trang"
-          className="no-print fixed right-3 bottom-3 z-50 flex h-[min(580px,calc(100dvh-5rem))] w-[min(410px,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-lg border border-line bg-surface shadow-2xl"
+          className="no-print fixed right-3 bottom-3 z-40 flex h-[min(580px,calc(100dvh-5rem))] w-[min(410px,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-lg border border-line bg-surface shadow-2xl"
         >
           {/* Header */}
           <div className="flex items-center justify-between gap-2 border-b border-line bg-surface-2/80 px-3 py-2.5">

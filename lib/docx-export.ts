@@ -1209,7 +1209,8 @@ async function convertListNode(
   depth = 0,
 ): Promise<DocxBlock[]> {
   const tag = listEl.tagName.toLowerCase();
-  const startAttr = Number(attrOf(listEl, 'start'));
+  const rawStart = attrOf(listEl, 'start').trim();
+  const startAttr = rawStart ? Number(rawStart) : Number.NaN;
   let idx = tag === 'ol' && Number.isInteger(startAttr) ? startAttr : 1;
   const indentLeft = 420 + depth * 320;
   const blocks: DocxBlock[] = [];

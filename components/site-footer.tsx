@@ -5,7 +5,7 @@ const linkClass = 'text-[15px] text-ink-3 transition-colors hover:text-ink';
 
 export function SiteFooter() {
   return (
-    <footer className="border-t border-line bg-surface-2">
+    <footer className="no-print border-t border-line bg-surface-2">
       <div className="mx-auto grid w-full max-w-(--page-max) gap-10 px-(--gutter) py-14 sm:grid-cols-2 md:grid-cols-4 md:py-16 lg:grid-cols-[1fr_auto_auto_auto_auto] lg:gap-x-12 xl:gap-x-20">
         <div className="sm:col-span-2 md:col-span-4 lg:col-span-1">
           {/* The mark lives in the header only; the footer carries the name in text. */}

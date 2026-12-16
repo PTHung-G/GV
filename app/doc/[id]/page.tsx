@@ -9,7 +9,7 @@ export const metadata: Metadata = {
 export default async function DocPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   return (
-    <div className="editor-shell flex h-dvh flex-col overflow-hidden bg-surface-2">
+    <div data-app-shell="" className="editor-shell flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-surface-2">
       <EditorWorkspace docId={id} />
     </div>
   );

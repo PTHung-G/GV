@@ -28,6 +28,7 @@ test.beforeAll(() => {
   const dependencies: Record<string, unknown> = {
     'node:crypto': { randomUUID },
     './http': { HttpError },
+    './credits': { markAiUsageFailed: async () => {} },
     '@/lib/question-bank/types': { BANK_LIMITS },
     '@/lib/question-bank/validation': validation,
     './model': { providerKind: () => provider, complete: async (input: unknown) => { calls.push(input); observedBanks.push(structuredClone(state)); onReply?.(); return { text: responseText ?? JSON.stringify(responseQueue.length ? responseQueue.shift() : response) }; } },

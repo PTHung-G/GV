@@ -1,7 +1,8 @@
 export const APP_NAME = process.env.NEXT_PUBLIC_APP_NAME?.trim() || 'Hỗ trợ giáo viên';
 export const APP_TAGLINE =
   process.env.NEXT_PUBLIC_APP_TAGLINE?.trim() || 'Soạn đề thi AI, ngân hàng câu hỏi & chấm phiếu OMR';
-export const APP_DOMAIN = process.env.NEXT_PUBLIC_APP_DOMAIN?.trim() || 'hotrogiaovien.vn';
+export const APP_DOMAIN = process.env.NEXT_PUBLIC_APP_DOMAIN?.trim() || 'aisupport.vn';
+export const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL?.trim() || `https://${APP_DOMAIN}`).replace(/\/+$/, '');
 
 export const BUSINESS = {
   name: process.env.NEXT_PUBLIC_BUSINESS_NAME?.trim() || 'Nền tảng Hỗ trợ giáo viên',
@@ -14,7 +15,7 @@ export const BUSINESS = {
 };
 
 export const SUPPORT_PHONE = process.env.NEXT_PUBLIC_SUPPORT_PHONE?.trim() || '';
-export const CONTACT_EMAIL = process.env.NEXT_PUBLIC_CONTACT_EMAIL?.trim() || 'lienhe@hotrogiaovien.vn';
+export const CONTACT_EMAIL = process.env.NEXT_PUBLIC_CONTACT_EMAIL?.trim() || 'lienhe@aisupport.vn';
 export const SUPPORT_ZALO_URL = process.env.NEXT_PUBLIC_SUPPORT_ZALO_URL?.trim() || '';
 export const ZALO_GROUP_URL = process.env.NEXT_PUBLIC_ZALO_GROUP_URL?.trim() || '';
 export const TIKTOK_URL = process.env.NEXT_PUBLIC_TIKTOK_URL?.trim() || '';

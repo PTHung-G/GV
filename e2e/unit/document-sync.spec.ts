@@ -5,7 +5,7 @@ const doc = { id: 'private-a', title: 'Đề riêng A', content: '<p>Câu 1.</p>
 for (const storageKey of ['sdt.docs.v1', 'sdt.docs.account.owner-a']) {
 test(`corrupt browser data at ${storageKey} does not block account loading`, async ({ page }) => {
   await page.addInitScript((key) => localStorage.setItem(key, '{broken-json'), storageKey);
-  await page.route('**/api/auth/me', route => route.fulfill({ json: { user: { id: 'owner-a', name: 'A', email: 'a@example.test', points: 0, avatarColor: '#2383e2' } } }));
+  await page.route('**/api/auth/me', route => route.fulfill({ json: { user: { id: 'owner-a', name: 'A', email: 'a@example.test', credits: 0, points: 0, role: 'user', plan: 'free', avatarColor: '#2383e2' } } }));
   await page.route('**/api/documents', route => route.fulfill({ json: { documents: [doc], revision: 3 } }));
   await page.goto('/my-exams');
   await expect(page.getByRole('link', { name: doc.title, exact: true })).toBeVisible();
@@ -15,7 +15,7 @@ test(`corrupt browser data at ${storageKey} does not block account loading`, asy
 
 test('account library loads server state and does not silently claim legacy browser docs', async ({ page }) => {
   await page.addInitScript((legacy) => localStorage.setItem('sdt.docs.v1', JSON.stringify([legacy])), { ...doc, id: 'legacy', title: 'Đề cũ dùng chung' });
-  await page.route('**/api/auth/me', route => route.fulfill({ json: { user: { id: 'owner-a', name: 'A', email: 'a@example.test', points: 0, avatarColor: '#2383e2' } } }));
+  await page.route('**/api/auth/me', route => route.fulfill({ json: { user: { id: 'owner-a', name: 'A', email: 'a@example.test', credits: 0, points: 0, role: 'user', plan: 'free', avatarColor: '#2383e2' } } }));
   await page.route('**/api/documents', route => route.fulfill({ json: { documents: [doc], revision: 3 } }));
   await page.goto('/my-exams');
   await expect(page.getByRole('link', { name: 'Đề riêng A', exact: true })).toBeVisible();
@@ -25,7 +25,7 @@ test('account library loads server state and does not silently claim legacy brow
 
 test('conflicting server revision leaves visible error and backup instead of retry overwrite', async ({ page }) => {
   let puts = 0;
-  await page.route('**/api/auth/me', route => route.fulfill({ json: { user: { id: 'owner-a', name: 'A', email: 'a@example.test', points: 0, avatarColor: '#2383e2' } } }));
+  await page.route('**/api/auth/me', route => route.fulfill({ json: { user: { id: 'owner-a', name: 'A', email: 'a@example.test', credits: 0, points: 0, role: 'user', plan: 'free', avatarColor: '#2383e2' } } }));
   await page.route('**/api/documents', route => {
     if (route.request().method() === 'PUT') { puts++; return route.fulfill({ status: 409, json: { error: 'Kho đề đã thay đổi trên thiết bị khác.' } }); }
     return route.fulfill({ json: { documents: [doc], revision: 3 } });
@@ -46,7 +46,7 @@ test('newer server revision preserves unresolved browser backup across reload', 
   await page.addInitScript((documents) => {
     if (!localStorage.getItem('sdt.docs.account.owner-a')) localStorage.setItem('sdt.docs.account.owner-a', JSON.stringify({ revision: 2, documents, dirty: true }));
   }, [recovered]);
-  await page.route('**/api/auth/me', route => route.fulfill({ json: { user: { id: 'owner-a', name: 'A', email: 'a@example.test', points: 0, avatarColor: '#2383e2' } } }));
+  await page.route('**/api/auth/me', route => route.fulfill({ json: { user: { id: 'owner-a', name: 'A', email: 'a@example.test', credits: 0, points: 0, role: 'user', plan: 'free', avatarColor: '#2383e2' } } }));
   let puts = 0;
   await page.route('**/api/documents', route => {
     if (route.request().method() === 'PUT') puts++;

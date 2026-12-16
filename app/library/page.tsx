@@ -37,6 +37,7 @@ export default function LibraryStandalonePage() {
   const [query, setQuery] = useState('');
   const [folderFilter, setFolderFilter] = useState('');
   const [uploadFolder, setUploadFolder] = useState('Chung');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
   const loadFiles = useCallback(async () => {
@@ -95,11 +96,11 @@ export default function LibraryStandalonePage() {
   };
 
   const handleDelete = async (id: string) => {
-    if (!window.confirm('Xóa tài liệu này khỏi kho tham khảo?')) return;
     try {
       const res = await fetch(basePath(`/api/libraries/${id}`), { method: 'DELETE' });
       if (!res.ok) throw new Error('Không xóa được tài liệu.');
       setFiles((prev) => prev.filter((f) => f.id !== id));
+      setConfirmDeleteId((cur) => (cur === id ? null : cur));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Không xóa được tài liệu.');
     }
@@ -116,7 +117,7 @@ export default function LibraryStandalonePage() {
           {!ready ? (
             <p className="text-sm text-ink-3">Đang kiểm tra tài khoản…</p>
           ) : !user ? (
-            <div className="rounded-xl border border-line bg-surface p-8 text-center">
+            <div className="rounded-lg border border-line bg-surface p-8 text-center">
               <h1 className="text-lg font-semibold text-ink">Kho tài liệu tham khảo</h1>
               <p className="mt-2 text-sm text-ink-3">
                 Đăng nhập để lưu trữ sách giáo khoa, đề mẫu, tài liệu PDF/Word cho AI trích dẫn khi soạn đề thi.
@@ -223,7 +224,7 @@ export default function LibraryStandalonePage() {
                   <Loader2 className="mr-2 size-4 animate-spin" /> Đang tải kho tài liệu…
                 </div>
               ) : visible.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-line-strong bg-surface-2/40 py-14 text-center text-sm text-ink-3">
+                <div className="rounded-lg border border-dashed border-line-strong bg-surface-2/40 py-14 text-center text-sm text-ink-3">
                   Chưa có tài liệu nào khớp bộ lọc. Bấm <b>Tải tài liệu lên</b> để thêm PDF, Word, TXT hoặc Markdown.
                 </div>
               ) : (
@@ -241,14 +242,33 @@ export default function LibraryStandalonePage() {
                               {f.title}
                             </h3>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => void handleDelete(f.id)}
-                            aria-label={`Xóa ${f.title}`}
-                            className="rounded p-1 text-ink-4 hover:text-danger"
-                          >
-                            <Trash2 className="size-3.5" />
-                          </button>
+                          {confirmDeleteId === f.id ? (
+                            <div className="flex shrink-0 items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => void handleDelete(f.id)}
+                                className="rounded-sm bg-danger px-2 py-0.5 text-[11px] font-semibold text-white"
+                              >
+                                Xoá
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(null)}
+                                className="rounded-sm px-1.5 py-0.5 text-[11px] text-ink-3 hover:bg-surface-2"
+                              >
+                                Huỷ
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(f.id)}
+                              aria-label={`Xóa ${f.title}`}
+                              className="rounded-sm p-1 text-ink-4 hover:text-danger"
+                            >
+                              <Trash2 className="size-3.5" />
+                            </button>
+                          )}
                         </div>
                         <p className="mt-1 line-clamp-2 text-[12px] text-ink-3">
                           {f.summary || f.fileName}

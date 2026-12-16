@@ -34,6 +34,7 @@ export function ProductWindow() {
           alt="Giao diện thực tế trình soạn đề thi 3 cột với đề Toán 9 chuẩn công thức"
           width={2880}
           height={1800}
+          fetchPriority="high"
           className="block h-auto w-full object-cover object-top"
         />
       </div>

@@ -70,7 +70,7 @@ export function Sidebar() {
   const { user, openDialog, logout } = useAuth();
   const alertBadge = useAdminAlertBadge(user?.role === 'admin');
   const { docs, openNew } = useDocs();
-  const { toggleLeft } = useShell();
+  const { toggleLeft, closeLeft } = useShell();
   const [query, setQuery] = useState('');
   const searchRef = useRef<HTMLInputElement>(null);
 
@@ -125,8 +125,8 @@ export function Sidebar() {
 
   return (
     <div className="flex h-full flex-col">
-      {/* Workspace / account chip — aligned h-12 with Jenni editor header */}
-      <div className="flex h-12 shrink-0 items-center gap-2 border-b border-line px-2.5">
+      {/* Workspace / account chip — aligned h-14 with ShellHeader and aside header */}
+      <div className="flex h-14 shrink-0 items-center gap-2 border-b border-line px-2.5">
         {user ? (
           <Dropdown
             align="start"
@@ -158,7 +158,7 @@ export function Sidebar() {
                     <Coins className="size-4 text-ink-3" /> Tài khoản &amp; Credit
                   </span>
                   <span className="font-mono text-[11.5px] font-semibold tabular-nums text-accent">
-                    {user.credits.toLocaleString('vi-VN')} cr
+                    {(user.credits ?? 0).toLocaleString('vi-VN')} cr
                   </span>
                 </Link>
                 {user.role === 'admin' ? (
@@ -256,6 +256,7 @@ export function Sidebar() {
         <div className="flex h-8.5 items-center gap-2 rounded-md border border-line bg-surface px-2.5 transition-colors focus-within:border-accent">
           <Search className="size-3.5 shrink-0 text-ink-4" aria-hidden />
           <input
+            id="sidebar-search"
             ref={searchRef}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
@@ -273,7 +274,11 @@ export function Sidebar() {
         <nav aria-label="Điều hướng chính" className="px-2">
           <button
             type="button"
-            onClick={() => (user ? openNew() : openDialog('Đăng nhập để soạn đề mới'))}
+            onClick={() => {
+              closeLeft();
+              if (user) openNew();
+              else openDialog('Đăng nhập để soạn đề mới');
+            }}
             className="mb-1.5 flex h-8.5 w-full items-center gap-2 rounded-md px-2.5 text-[13px] font-semibold text-accent transition-colors hover:bg-accent-soft"
           >
             <FilePlus2 className="size-4 shrink-0" aria-hidden />
@@ -286,6 +291,7 @@ export function Sidebar() {
               <Link
                 key={item.href}
                 href={item.href}
+                onClick={closeLeft}
                 aria-current={active ? 'page' : undefined}
                 className={cn(
                   'flex items-center gap-2.5 rounded-md px-2.5 py-2 text-[13.5px] transition-colors',
@@ -308,6 +314,7 @@ export function Sidebar() {
               <Link
                 key={item.href}
                 href={item.href}
+                onClick={closeLeft}
                 aria-current={active ? 'page' : undefined}
                 className={cn(
                   'flex items-center gap-2.5 rounded-md px-2.5 py-2 text-[13.5px] transition-colors',
@@ -327,6 +334,7 @@ export function Sidebar() {
               <div className="my-2 h-px bg-line" />
               <Link
                 href="/account"
+                onClick={closeLeft}
                 className={cn(
                   'flex items-center justify-between gap-2 rounded-md px-2.5 py-2 text-[13.5px] transition-colors',
                   pathname === '/account'
@@ -339,12 +347,13 @@ export function Sidebar() {
                   Credit AI
                 </span>
                 <span className="rounded-sm bg-surface-3 px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-ink">
-                  {user.credits.toLocaleString('vi-VN')} cr
+                  {(user.credits ?? 0).toLocaleString('vi-VN')} cr
                 </span>
               </Link>
               {user.role === 'admin' ? (
                 <Link
                   href={alertBadge.count > 0 ? '/admin?tab=pipeline' : '/admin'}
+                  onClick={closeLeft}
                   className={cn(
                     'flex items-center justify-between gap-2 rounded-md px-2.5 py-2 text-[13.5px] font-medium transition-colors',
                     pathname === '/admin'
@@ -382,6 +391,7 @@ export function Sidebar() {
               <li key={doc.id}>
                 <Link
                   href={`/doc/${doc.id}`}
+                  onClick={closeLeft}
                   className={cn(
                     'flex items-center gap-2 rounded-md px-2.5 py-1.5 text-[13px] transition-colors',
                     pathname === `/doc/${doc.id}`

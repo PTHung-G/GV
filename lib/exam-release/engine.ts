@@ -435,7 +435,7 @@ function detectSuggestedGroups(html: string, questions: Question[]) {
   const ast = parseFragment(html, { sourceCodeLocationInfo: true });
   const suggested: Array<{ questionNos: number[]; pinned: boolean; label: string }> = [];
   const used = new Set<number>();
-  const rangeRe = /(?:(?:các\s+)?câu|questions?)\s+(\d+)\s*(?:[-–—]|to|through|đến|tới)\s*(?:(?:câu|question)\s*)?(\d+)/iu;
+  const rangeRe = /(?:(?:các\s+)?câu|questions?|(?:numbered\s+)?blanks?)(?:\s+(?:from|từ))?\s+(\d+)\s*(?:[-–—]|to|through|đến|tới)\s*(?:(?:câu|question)\s*)?(\d+)/iu;
   for (const node of ast.childNodes) {
     if (!("tagName" in node) || !node.sourceCodeLocation) continue;
     if (isSectionHeaderNode(node) || isStandardInstruction(node)) continue;

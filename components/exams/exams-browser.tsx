@@ -32,7 +32,7 @@ function SubjectPill({
       className={cn(
         'inline-flex h-8.5 shrink-0 items-center gap-1.5 rounded-md border px-3 text-[13px] font-medium whitespace-nowrap transition-colors',
         active
-          ? 'border-ink bg-ink text-white'
+          ? 'border-accent bg-accent text-white'
           : 'border-line bg-surface text-ink-2 hover:border-line-strong hover:text-ink',
       )}
     >
@@ -73,7 +73,7 @@ function ExamCard({ exam, view }: { exam: CommunityExam; view: 'grid' | 'list' }
       >
         <div className="w-[74px] shrink-0 overflow-hidden rounded-sm border border-line">
           <div className="aspect-[208/263]">
-            <ExamPaperPreview lines={exam.preview} scale={0.6} />
+            <ExamPaperPreview lines={exam.preview} scale={0.093} />
           </div>
         </div>
         <div className="min-w-0 flex-1">
@@ -173,11 +173,21 @@ export function ExamsBrowser({
   const [limit, setLimit] = useState(PAGE_SIZE);
 
   useEffect(() => {
+    const readLocalBookmarks = () => {
+      try {
+        const raw = JSON.parse(window.localStorage.getItem('sdt.communityBookmarks.v1') ?? '[]');
+        return new Set(Array.isArray(raw) ? raw.filter((s): s is string => typeof s === 'string') : []);
+      } catch {
+        return new Set<string>();
+      }
+    };
+    const localSet = readLocalBookmarks();
     if (!user) {
-      setSavedSlugs(new Set());
-      setSavedOnly(false);
+      setSavedSlugs(localSet);
+      if (localSet.size === 0) setSavedOnly(false);
       return;
     }
+    setSavedSlugs(localSet);
     let cancelled = false;
     fetch(basePath('/api/community-exams/bookmarks'), { cache: 'no-store' })
       .then((r) => (r.ok ? r.json() : null))
@@ -288,7 +298,7 @@ export function ExamsBrowser({
             setLimit(PAGE_SIZE);
           }}
         />
-        {user ? (
+        {user || savedCount > 0 ? (
           <button
             type="button"
             aria-label="Đề đã lưu"
@@ -317,7 +327,10 @@ export function ExamsBrowser({
             </span>
           </button>
         ) : null}
-        {SUBJECTS.map((s) => (
+        {(initialSubject
+          ? SUBJECTS.filter((s) => (subjectCounts.get(s.id) ?? 0) > 0 || s.id === initialSubject)
+          : SUBJECTS
+        ).map((s) => (
           <SubjectPill
             key={s.id}
             active={subject === s.id}

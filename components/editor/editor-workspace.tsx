@@ -2690,7 +2690,7 @@ export function EditorWorkspace({ docId }: { docId: string }) {
                   role="status"
                   aria-live="polite"
                   data-ai-canvas-skeleton=""
-                  className="pointer-events-none absolute inset-x-8 top-12 z-20 mx-auto max-w-[660px] rounded-xl border border-line/80 bg-surface/95 p-6 shadow-xs backdrop-blur-[1px]"
+                  className="pointer-events-none absolute inset-x-8 top-12 z-20 mx-auto max-w-[660px] rounded-lg border border-line/80 bg-surface/95 p-6 shadow-xs backdrop-blur-[1px]"
                 >
                   <div className="mb-4 flex items-center gap-2 text-[13px] font-semibold text-accent">
                     <Loader2 className="size-4 animate-spin" aria-hidden />

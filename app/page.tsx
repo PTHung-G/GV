@@ -19,42 +19,42 @@ import { StartActions } from '@/components/home/start-actions';
 import { basePath } from '@/lib/api-url';
 
 export const metadata: Metadata = {
-  title: 'Soạn đề, đáp án và chấm bài · Hỗ trợ giáo viên',
+  title: { absolute: 'Soạn đề, đáp án và chấm bài · Hỗ trợ giáo viên' },
   description:
-    'Soạn đề thi trên trang A4 chuẩn in, đổi câu tương tự tức thì, tạo đề theo ma trận, trộn mã đề và chấm bài từ ảnh điện thoại.',
+    'Soạn đề thi AI trên trang A4 chuẩn in, lập ma trận CV 7991, OCR PDF sang đề, vẽ hình Toán SVG, trộn tới 30 mã đề, xuất Word MathType/PDF và chấm bài OMR từ ảnh hoặc PDF nhiều trang.',
 };
 
 const QUICK_PILLARS = [
-  'Soạn thảo trực tiếp trên trang A4',
-  'Đáp án & barem tách riêng tự động',
-  'Đổi câu tương tự tức thì',
-  'Quét phiếu OMR & chấm bài từ ảnh',
+  'Soạn thảo A4 & lưu lịch sử phiên bản tự động',
+  'Ma trận CV 7991, OCR PDF & vẽ hình SVG 0 credit',
+  'Trộn tới 30 mã đề · Xuất Word MathType & PDF',
+  'Quét OMR điện thoại, PDF nhiều trang & chỉ số D',
 ];
 
 const WORKFLOW_CARDS = [
   {
     icon: Layers,
-    eyebrow: 'Trộn mã đề',
-    title: 'Sinh nhiều mã đề & phiếu tô OMR theo lớp',
-    body: 'Tự động xáo trộn thứ tự câu, phương án A–D và xuất bộ in kèm danh sách số báo danh học sinh.',
-    href: '/exam-releases',
-    cta: 'Xem bộ phát hành đề',
+    eyebrow: 'Trộn mã đề & Ma trận',
+    title: 'Sinh tối đa 30 mã đề, giữ nhóm ngữ liệu & phiếu OMR',
+    body: 'Tự động xáo trộn câu hỏi và phương án A–D, giữ nguyên đoạn đọc hiểu/cloze, xuất ZIP trọn bộ Word/PDF kèm đáp án và phiếu tô có sẵn SBD.',
+    href: '/ma-tran',
+    cta: 'Lập ma trận & bộ mã đề',
   },
   {
     icon: ScanLine,
-    eyebrow: 'Chấm bài từ ảnh',
-    title: 'Chụp bài bằng điện thoại, duyệt điểm theo từng câu',
-    body: 'Nhận diện phiếu trắc nghiệm và hỗ trợ chấm tự luận theo barem. Giáo viên luôn kiểm tra và chốt điểm cuối cùng.',
+    eyebrow: 'Chấm bài từ ảnh & PDF',
+    title: 'Chụp điện thoại hoặc tải PDF nhiều trang, thống kê chỉ số D',
+    body: 'Nhận diện phiếu trắc nghiệm OMR, gợi ý chấm tự luận theo barem, soi ô tô trực tiếp, phân tích độ phân cách câu hỏi D và xuất Excel nhiều sheet.',
     href: '/grading',
     cta: 'Mở danh sách đợt chấm',
   },
   {
     icon: FileText,
-    eyebrow: 'Đề tham khảo',
-    title: 'Thư viện đề mẫu chuẩn cấu trúc & xuất Word/PDF',
-    body: 'Khởi tạo nhanh từ các đề tham khảo đầy đủ hoặc nhập trực tiếp tệp Word (.docx) đang có để chỉnh sửa tiếp.',
-    href: '/exams',
-    cta: 'Khám phá đề mẫu',
+    eyebrow: 'Chuyển đổi PDF / Ảnh',
+    title: 'Số hoá đề PDF, ảnh chụp & tệp Word (.docx) trong vài giây',
+    body: 'Tải lên đề thi PDF hoặc ảnh scan để AI nhận diện công thức toán/hình vẽ sang trang A4 chỉnh sửa ngay, không cần gõ lại thủ công.',
+    href: '/chuyen-doi',
+    cta: 'Chuyển PDF / Ảnh sang đề',
   },
 ];
 
@@ -167,7 +167,11 @@ export default function HomePage() {
                   </li>
                   <li className="flex items-center gap-2">
                     <Check className="size-4 text-accent" aria-hidden />
-                    Tạo nhanh đề kiểm tra 15 phút, 45 phút, 90 phút theo ma trận tự chọn
+                    Lập ma trận &amp; bản đặc tả chuẩn CV 7991, tự kiểm tra tổng 10 điểm
+                  </li>
+                  <li className="flex items-center gap-2">
+                    <Check className="size-4 text-accent" aria-hidden />
+                    Vẽ đồ thị hàm số, bảng biến thiên &amp; hình không gian SVG trực tiếp (không tốn credit)
                   </li>
                 </ul>
               </div>
@@ -178,6 +182,10 @@ export default function HomePage() {
                 <img
                   src={basePath('/landing/feature-swap.png')}
                   alt="Tính năng Đổi câu tương tự trực tiếp trên câu hỏi Toán 9"
+                  width={1304}
+                  height={1104}
+                  loading="lazy"
+                  decoding="async"
                   className="block h-auto w-full object-cover"
                 />
               </div>
@@ -190,6 +198,10 @@ export default function HomePage() {
                 <img
                   src={basePath('/landing/feature-export.png')}
                   alt="Giao diện Xuất đề, trộn nhiều mã đề và tự động cập nhật đáp án"
+                  width={2304}
+                  height={1620}
+                  loading="lazy"
+                  decoding="async"
                   className="block h-auto w-full object-cover"
                 />
               </div>
@@ -200,12 +212,12 @@ export default function HomePage() {
                   Trộn mã đề &amp; Xuất bản chuẩn A4
                 </span>
                 <h3 className="mt-4 text-2xl font-semibold tracking-tight sm:text-3xl">
-                  Trộn nhiều mã đề độc lập, tự động tách riêng đề và đáp án.
+                  Trộn tới 30 mã đề độc lập, xuất Word MathType &amp; PDF một chạm.
                 </h3>
                 <p className="mt-3 text-[15px] leading-7 text-ink-2">
-                  Xáo trộn thứ tự câu trong từng phần và phương án A–D chỉ với một lần bấm, gắn
-                  danh sách lớp để in sẵn số báo danh trên phiếu tô OMR, hoặc xuất nhanh ra PDF và
-                  Word (.docx).
+                  Xáo trộn thứ tự câu trong từng phần và phương án A–D mà vẫn giữ chặt nhóm đọc hiểu/cloze,
+                  gắn danh sách lớp để in sẵn số báo danh trên phiếu tô OMR, xuất Word (Equation hoặc
+                  MathType), tải PDF trực tiếp và lưu lịch sử phiên bản tự động.
                 </p>
                 <Link
                   href="/my-exams"
@@ -244,6 +256,10 @@ export default function HomePage() {
                 <img
                   src={basePath('/landing/feature-exams.png')}
                   alt="Thư viện đề thi tham khảo nhiều môn học trên hệ thống"
+                  width={2352}
+                  height={1800}
+                  loading="lazy"
+                  decoding="async"
                   className="block h-auto w-full object-cover object-top"
                 />
               </div>
@@ -299,8 +315,9 @@ export default function HomePage() {
                 trước khi chốt bảng điểm.
               </h2>
               <p className="mt-4 max-w-md text-sm leading-7 text-surface/80">
-                Xem riêng điểm trắc nghiệm và tự luận, rà soát bài cần kiểm tra lại trước khi chốt.
-                Mỗi đợt chấm lưu cố định đề và barem tại thời điểm phát hành.
+                Quét phiếu OMR qua camera điện thoại hoặc tải lên file PDF scan nhiều trang, chấm gợi ý
+                tự luận theo barem, xem độ lệch chuẩn và chỉ số phân cách câu hỏi D. Mỗi đợt chấm lưu cố
+                định đề và barem tại thời điểm phát hành.
               </p>
             </div>
             <div className="min-w-0 rounded-lg border border-line bg-surface p-5 text-ink sm:p-6">
