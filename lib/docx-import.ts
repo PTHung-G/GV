@@ -1,11 +1,22 @@
 /**
  * Pure client-side Word (.docx) OOXML Importer.
- * Unpacks standard `.docx` ZIP archives via Web `DecompressionStream('deflate-raw')`,
- * extracts paragraphs, headings, tables, embedded media images, and Office MathML (`<m:oMath>`)
- * into clean, sanitized exam HTML with `$...$` KaTeX notation and `.doc-question` / `.doc-grid` blocks.
+ * Unpacks standard `.docx` ZIP archives via Web `DecompressionStream('deflate-raw')`
+ * (with `fflate` fallback), extracts paragraphs, headings, tables (`colspan`/`rowspan`
+ * + borderless 2-column exam headers), embedded raster images, and Office MathML (`<m:oMath>`)
+ * into clean exam HTML with `$...$` KaTeX notation and `.doc-question` / `.doc-grid` blocks.
+ *
+ * Also detects legacy MathType OLE equations and unsupported WMF/EMF images so they are
+ * surfaced as clear placeholders + structured `warnings` instead of broken `<img>` tags.
  */
 
+import { inflateSync } from 'fflate';
 import { sanitizeExamHtml } from './html-sanitize';
+
+export type DocxImportResult = {
+  title: string;
+  html: string;
+  warnings: string[];
+};
 
 type ZipEntry = {
   name: string;
@@ -38,7 +49,7 @@ async function inflateRawBytes(compressed: Uint8Array): Promise<Uint8Array> {
     const ab = await res.arrayBuffer();
     return new Uint8Array(ab);
   }
-  throw new Error('Trình duyệt không hỗ trợ giải nén tệp .docx.');
+  return inflateSync(compressed);
 }
 
 function parseZipEntries(buffer: ArrayBuffer): Map<string, ZipEntry> {
@@ -100,19 +111,19 @@ async function extractEntryBytes(entry: ZipEntry): Promise<Uint8Array> {
 }
 
 function uint8ToBase64(bytes: Uint8Array): string {
-  let binary = '';
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  if (typeof btoa === 'function') {
+    let binary = '';
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+    }
+    return btoa(binary);
   }
-  return btoa(binary);
+  return Buffer.from(bytes).toString('base64');
 }
 
 function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
 function localTag(node: Element): string {
@@ -134,15 +145,30 @@ function getAttrByLocal(el: Element, name: string): string {
   return '';
 }
 
+/**
+ * Evaluates a WordprocessingML boolean toggle tag (`<w:b/>`, `<w:b w:val="0"/>`,
+ * `<w:i w:val="false"/>`, `<w:u w:val="none"/>`).
+ */
+export function isWordToggleOn(valAttr: string | null | undefined, isUnderline = false): boolean {
+  if (valAttr === null || valAttr === undefined || valAttr === '') return true;
+  const v = valAttr.trim().toLowerCase();
+  if (v === '0' || v === 'false' || v === 'off') return false;
+  if (isUnderline && v === 'none') return false;
+  return true;
+}
+
 const UNICODE_TO_TEX: Record<string, string> = {
   '±': '\\pm ',
   '∓': '\\mp ',
   '×': '\\times ',
   '÷': '\\div ',
+  '·': '\\cdot ',
+  '−': '-',
   '≤': '\\le ',
   '≥': '\\ge ',
   '≠': '\\ne ',
   '≈': '\\approx ',
+  '≡': '\\equiv ',
   '∞': '\\infty ',
   '∈': '\\in ',
   '∉': '\\notin ',
@@ -156,19 +182,32 @@ const UNICODE_TO_TEX: Record<string, string> = {
   '⇒': '\\Rightarrow ',
   '⇔': '\\Leftrightarrow ',
   '→': '\\to ',
+  '←': '\\leftarrow ',
+  '↔': '\\leftrightarrow ',
   '⊥': '\\perp ',
   '∥': '\\parallel ',
   '∠': '\\angle ',
   '△': '\\triangle ',
+  '°': '^\\circ ',
   'α': '\\alpha ',
   'β': '\\beta ',
   'γ': '\\gamma ',
   'Δ': '\\Delta ',
   'δ': '\\delta ',
+  'λ': '\\lambda ',
+  'μ': '\\mu ',
   'π': '\\pi ',
+  'σ': '\\sigma ',
   'φ': '\\varphi ',
+  'ϕ': '\\phi ',
+  'Ω': '\\Omega ',
   'ω': '\\omega ',
 };
+
+const KNOWN_OMML_FUNCS = new Set([
+  'sin', 'cos', 'tan', 'cot', 'sec', 'csc', 'arcsin', 'arccos', 'arctan',
+  'sinh', 'cosh', 'tanh', 'log', 'ln', 'lg', 'lim', 'max', 'min', 'sup', 'inf', 'det', 'exp', 'gcd',
+]);
 
 function convertOmmlNode(node: Element): string {
   const tag = localTag(node);
@@ -183,9 +222,15 @@ function convertOmmlNode(node: Element): string {
   }
 
   if (tag === 'f') {
+    const pr = firstChildByLocal(node, 'fPr');
+    const typeEl = pr ? firstChildByLocal(pr, 'type') : null;
+    const fType = typeEl ? getAttrByLocal(typeEl, 'val') : '';
     const num = firstChildByLocal(node, 'num');
     const den = firstChildByLocal(node, 'den');
-    return `\\frac{${num ? convertOmmlChildren(num) : ''}}{${den ? convertOmmlChildren(den) : ''}}`;
+    const n = num ? convertOmmlChildren(num) : '';
+    const d = den ? convertOmmlChildren(den) : '';
+    if (fType === 'noBar') return `\\binom{${n}}{${d}}`;
+    return `\\frac{${n}}{${d}}`;
   }
 
   if (tag === 'rad') {
@@ -216,11 +261,20 @@ function convertOmmlNode(node: Element): string {
     return `{${base ? convertOmmlChildren(base) : ''}}_{${sub ? convertOmmlChildren(sub) : ''}}^{${sup ? convertOmmlChildren(sup) : ''}}`;
   }
 
+  if (tag === 'sPre') {
+    const base = firstChildByLocal(node, 'e');
+    const sub = firstChildByLocal(node, 'sub');
+    const sup = firstChildByLocal(node, 'sup');
+    const s = sub ? convertOmmlChildren(sub).trim() : '';
+    const p = sup ? convertOmmlChildren(sup).trim() : '';
+    return `{}${s ? `_{${s}}` : ''}${p ? `^{${p}}` : ''}${base ? convertOmmlChildren(base) : ''}`;
+  }
+
   if (tag === 'nary') {
     const pr = firstChildByLocal(node, 'naryPr');
     const chrEl = pr ? firstChildByLocal(pr, 'chr') : null;
     const chr = chrEl ? getAttrByLocal(chrEl, 'val') : '∫';
-    const op = chr === '∑' ? '\\sum' : chr === '∏' ? '\\prod' : '\\int';
+    const op = chr === '∑' ? '\\sum' : chr === '∏' ? '\\prod' : chr === '⋃' ? '\\bigcup' : chr === '⋂' ? '\\bigcap' : '\\int';
     const sub = firstChildByLocal(node, 'sub');
     const sup = firstChildByLocal(node, 'sup');
     const base = firstChildByLocal(node, 'e');
@@ -229,10 +283,56 @@ function convertOmmlNode(node: Element): string {
     return `${op}${subTex ? `_{${subTex}}` : ''}${supTex ? `^{${supTex}}` : ''} ${base ? convertOmmlChildren(base) : ''}`;
   }
 
+  if (tag === 'func') {
+    const fName = firstChildByLocal(node, 'fName');
+    const arg = firstChildByLocal(node, 'e');
+    const rawName = fName ? convertOmmlChildren(fName).trim() : '';
+    const fnTex = KNOWN_OMML_FUNCS.has(rawName) ? `\\${rawName}` : rawName;
+    const argTex = arg ? convertOmmlChildren(arg).trim() : '';
+    return `${fnTex} ${argTex}`.trim();
+  }
+
   if (tag === 'limLow') {
     const base = firstChildByLocal(node, 'e');
     const lim = firstChildByLocal(node, 'lim');
-    return `${base ? convertOmmlChildren(base) : '\\lim'}_{${lim ? convertOmmlChildren(lim) : ''}}`;
+    const baseTex = base ? convertOmmlChildren(base).trim() : '\\lim';
+    const op = KNOWN_OMML_FUNCS.has(baseTex) ? `\\${baseTex}` : baseTex;
+    return `${op}_{${lim ? convertOmmlChildren(lim) : ''}}`;
+  }
+
+  if (tag === 'limUpp') {
+    const base = firstChildByLocal(node, 'e');
+    const lim = firstChildByLocal(node, 'lim');
+    return `\\overset{${lim ? convertOmmlChildren(lim) : ''}}{${base ? convertOmmlChildren(base) : ''}}`;
+  }
+
+  if (tag === 'bar') {
+    const pr = firstChildByLocal(node, 'barPr');
+    const posEl = pr ? firstChildByLocal(pr, 'pos') : null;
+    const pos = posEl ? getAttrByLocal(posEl, 'val') : 'top';
+    const base = firstChildByLocal(node, 'e');
+    const inner = base ? convertOmmlChildren(base) : '';
+    return pos === 'bot' ? `\\underline{${inner}}` : `\\overline{${inner}}`;
+  }
+
+  if (tag === 'groupChr') {
+    const pr = firstChildByLocal(node, 'groupChrPr');
+    const posEl = pr ? firstChildByLocal(pr, 'pos') : null;
+    const chrEl = pr ? firstChildByLocal(pr, 'chr') : null;
+    const pos = posEl ? getAttrByLocal(posEl, 'val') : 'bot';
+    const chr = chrEl ? getAttrByLocal(chrEl, 'val') : '';
+    const base = firstChildByLocal(node, 'e');
+    const inner = base ? convertOmmlChildren(base) : '';
+    if (chr === '→' || chr === '⃗') return `\\overrightarrow{${inner}}`;
+    return pos === 'top' ? `\\overbrace{${inner}}` : `\\underbrace{${inner}}`;
+  }
+
+  if (tag === 'eqArr') {
+    const rows = Array.from(node.children)
+      .filter((c) => localTag(c) === 'e')
+      .map((e) => convertOmmlChildren(e).trim())
+      .filter(Boolean);
+    return rows.length > 1 ? `\\begin{aligned} ${rows.join(' \\\\ ')} \\end{aligned}` : rows[0] ?? '';
   }
 
   if (tag === 'd') {
@@ -247,8 +347,8 @@ function convertOmmlNode(node: Element): string {
     if (beg === '{' && end === '') {
       return `\\begin{cases} ${items.join(' \\\\ ')} \\end{cases}`;
     }
-    const leftTex = beg === '{' ? '\\{' : beg || '(';
-    const rightTex = end === '}' ? '\\}' : end || ')';
+    const leftTex = beg === '{' ? '\\{' : beg === '' ? '.' : beg;
+    const rightTex = end === '}' ? '\\}' : end === '' ? '.' : end;
     return `\\left${leftTex}${items.join(', ')}\\right${rightTex}`;
   }
 
@@ -270,8 +370,11 @@ function convertOmmlNode(node: Element): string {
     const chr = chrEl ? getAttrByLocal(chrEl, 'val') : '';
     const base = firstChildByLocal(node, 'e');
     const inner = base ? convertOmmlChildren(base) : '';
-    if (chr === '⃗' || chr === '→') return `\\overrightarrow{${inner}}`;
-    if (chr === '̂' || chr === '^') return `\\widehat{${inner}}`;
+    if (chr === '\u20d7' || chr === '→') return `\\overrightarrow{${inner}}`;
+    if (chr === '\u0302' || chr === '^') return `\\widehat{${inner}}`;
+    if (chr === '\u0303' || chr === '~') return `\\widetilde{${inner}}`;
+    if (chr === '\u0307') return `\\dot{${inner}}`;
+    if (chr === '\u0308') return `\\ddot{${inner}}`;
     return `\\bar{${inner}}`;
   }
 
@@ -288,10 +391,165 @@ function convertOmmlChildren(parent: Element): string {
   return out;
 }
 
+/**
+ * Splits a single paragraph's raw HTML into horizontal MC options while preserving inline tags
+ * (`<b>`, `<i>`, `<u>`, `<sup>`, `<sub>`), HTML entities (`&lt;` is NOT double-escaped), and
+ * `$...$` LaTeX blocks. Returns null if the expected sequence of labels isn't present.
+ */
+export function splitHorizontalChoicesHtml(
+  html: string,
+  expectedLabels: readonly string[],
+): string[] | null {
+  // Scan outside HTML tags and `$...$` math spans for marker occurrences.
+  const hits: Array<{ label: string; start: number; after: number }> = [];
+  let i = 0;
+  let inMath = false;
+  let mathDelimLen = 0;
+
+  while (i < html.length) {
+    if (html[i] === '<') {
+      const close = html.indexOf('>', i + 1);
+      if (close < 0) break;
+      i = close + 1;
+      continue;
+    }
+    if (html[i] === '$') {
+      const isDouble = html[i + 1] === '$';
+      const len = isDouble ? 2 : 1;
+      if (!inMath) {
+        inMath = true;
+        mathDelimLen = len;
+      } else if (len === mathDelimLen) {
+        inMath = false;
+        mathDelimLen = 0;
+      }
+      i += len;
+      continue;
+    }
+    if (!inMath) {
+      const needed = expectedLabels[hits.length];
+      if (!needed) break;
+      if (html[i] === needed) {
+        // Must be preceded by start-of-string, whitespace, or closing/opening inline tag boundary.
+        const prev = i === 0 ? '' : html[i - 1];
+        const boundaryBefore = i === 0 || /[\s\u00a0\t>]/.test(prev);
+        if (boundaryBefore) {
+          // Allow optional closing inline tag between letter and punctuation (e.g. <b>A</b>. or <b>A.</b>)
+          const rest = html.slice(i + 1);
+          const m = /^(?:<\/?(?:b|strong|i|em|u|span)[^>]*>)*([.:)])(?:<\/?(?:b|strong|i|em|u|span)[^>]*>)*(?:[\s\u00a0\t]+|(?=[$<]))/i.exec(rest);
+          if (m) {
+            // Pull back to include an immediately wrapping opening tag like `<b>` right before `A.`
+            let start = i;
+            const lead = /(?:<(?:b|strong|i|em|u)>)+$/i.exec(html.slice(0, i));
+            if (lead) {
+              const candidateStart = i - lead[0].length;
+              if (candidateStart === 0 || /[\s\u00a0\t>]/.test(html[candidateStart - 1])) {
+                start = candidateStart;
+              }
+            }
+            hits.push({ label: needed, start, after: i + 1 + m[0].length });
+            i = i + 1 + m[0].length;
+            continue;
+          }
+        }
+      }
+    }
+    i += 1;
+  }
+
+  if (hits.length !== expectedLabels.length) return null;
+  // Require the first label to appear right at the beginning (only whitespace/tags before it).
+  const prefixPlain = html.slice(0, hits[0].start).replace(/<[^>]+>/g, '').trim();
+  if (prefixPlain) return null;
+
+  const slices: string[] = [];
+  for (let k = 0; k < hits.length; k += 1) {
+    const end = k + 1 < hits.length ? hits[k + 1].start : html.length;
+    const rawSlice = html.slice(hits[k].after, end).trim();
+    if (!rawSlice) return null;
+    slices.push(`<b>${hits[k].label}.</b> ${rawSlice}`);
+  }
+  return slices;
+}
+
+function buildChoiceGridHtml(cells: string[], columns?: number): string {
+  const maxPlain = Math.max(
+    ...cells.map((c) => c.replace(/<[^>]+>/g, '').replace(/\$\$?[^$]+\$\$?/g, 'xxxx').trim().length),
+    1,
+  );
+  const cols =
+    columns ?? (maxPlain <= 18 && cells.length >= 4 ? 4 : maxPlain <= 42 && cells.length >= 2 ? 2 : 1);
+  const inner = cells.map((c) => `<div class="doc-grid-cell"><p>${c}</p></div>`).join('');
+  return `<div class="doc-grid" data-columns="${cols}">${inner}</div>`;
+}
+
+const HEADER_KEYWORDS_RE =
+  /\b(?:SỞ|PHÒNG|TRƯỜNG|BỘ\s+GIÁO\s+DỤC|ĐỀ\s+THI|ĐỀ\s+KIỂM\s+TRA|MÃ\s+ĐỀ|NĂM\s+HỌC|ĐẠI\s+HỌC|KHOA|TỔ\s+CHUYÊN\s+MÔN|THỜI\s+GIAN\s+LÀM\s+BÀI)\b/iu;
+
+function isTableBorderless(tbl: Element): boolean {
+  const tblPr = firstChildByLocal(tbl, 'tblPr');
+  const tblStyleEl = tblPr ? firstChildByLocal(tblPr, 'tblStyle') : null;
+  const tblStyle = (tblStyleEl ? getAttrByLocal(tblStyleEl, 'val') : '').toLowerCase();
+  const bordersEl = tblPr ? firstChildByLocal(tblPr, 'tblBorders') : null;
+  if (bordersEl) {
+    const sides = ['top', 'bottom', 'left', 'right', 'insideH', 'insideV'];
+    let sawExplicit = false;
+    let allNone = true;
+    for (const side of sides) {
+      const sEl = firstChildByLocal(bordersEl, side);
+      if (!sEl) continue;
+      sawExplicit = true;
+      const val = getAttrByLocal(sEl, 'val').toLowerCase();
+      if (val && val !== 'none' && val !== 'nil') allNone = false;
+    }
+    if (sawExplicit) return allNone;
+  }
+  return !tblStyle.includes('grid');
+}
+
+function isUnsupportedRasterExt(ext: string): boolean {
+  return ['wmf', 'emf', 'tif', 'tiff', 'bmp', 'pct', 'pict'].includes(ext.toLowerCase());
+}
+
+function parseSingleChoiceParagraph(blockHtml: string, expected: string): string | null {
+  const m = /^<p(?:\s[^>]*)?>([\s\S]*)<\/p>$/i.exec(blockHtml.trim());
+  if (!m) return null;
+  const inner = m[1].trim();
+  const plain = inner.replace(/<[^>]+>/g, '').trim();
+  if (!plain.startsWith(expected)) return null;
+  const split = splitHorizontalChoicesHtml(inner, [expected]);
+  return split ? split[0] : null;
+}
+
+/**
+ * Post-processes top-level HTML blocks to group 4 consecutive vertical `A.`/`B.`/`C.`/`D.`
+ * paragraphs (or two 2-choice horizontal rows `A/B` + `C/D`) into a single `.doc-grid`.
+ */
+export function groupVerticalChoiceBlocks(blocks: string[]): string[] {
+  const out: string[] = [];
+  let i = 0;
+  while (i < blocks.length) {
+    if (i + 3 < blocks.length) {
+      const a = parseSingleChoiceParagraph(blocks[i], 'A');
+      const b = a ? parseSingleChoiceParagraph(blocks[i + 1], 'B') : null;
+      const c = b ? parseSingleChoiceParagraph(blocks[i + 2], 'C') : null;
+      const d = c ? parseSingleChoiceParagraph(blocks[i + 3], 'D') : null;
+      if (a && b && c && d) {
+        out.push(buildChoiceGridHtml([a, b, c, d]));
+        i += 4;
+        continue;
+      }
+    }
+    out.push(blocks[i]);
+    i += 1;
+  }
+  return out;
+}
+
 export async function importDocxArrayBuffer(
   buffer: ArrayBuffer,
   fallbackTitle = 'Đề nhập từ Word',
-): Promise<{ title: string; html: string }> {
+): Promise<DocxImportResult> {
   const entries = parseZipEntries(buffer);
   const docEntry = entries.get('word/document.xml');
   if (!docEntry) {
@@ -299,9 +557,16 @@ export async function importDocxArrayBuffer(
   }
 
   const decoder = new TextDecoder('utf-8');
+  const warnings: string[] = [];
+  let mathTypeCount = 0;
+  let unsupportedImgCount = 0;
+  const unsupportedExts = new Set<string>();
 
-  // Map image relationships rId -> base64 data URL
+  // Map image relationships rId -> base64 data URL (or unsupported format tracker).
   const mediaByRelId = new Map<string, string>();
+  const unsupportedMediaByRelId = new Map<string, string>();
+  const oleByRelId = new Map<string, string>();
+
   const relsEntry = entries.get('word/_rels/document.xml.rels');
   if (relsEntry) {
     const relsXml = decoder.decode(await extractEntryBytes(relsEntry));
@@ -310,13 +575,24 @@ export async function importDocxArrayBuffer(
       const id = rel.getAttribute('Id') ?? '';
       const target = rel.getAttribute('Target') ?? '';
       const type = rel.getAttribute('Type') ?? '';
-      if (!id || !target || !type.includes('/image')) continue;
+      if (!id || !target) continue;
+
+      if (type.includes('/oleObject')) {
+        oleByRelId.set(id, target);
+        continue;
+      }
+      if (!type.includes('/image')) continue;
+
       const normalized = target.startsWith('/')
         ? target.slice(1)
         : `word/${target.replace(/^\.\//, '')}`;
-      const imgEntry = entries.get(normalized);
-      if (!imgEntry || imgEntry.uncompressedSize > 4 * 1024 * 1024) continue;
       const ext = normalized.split('.').pop()?.toLowerCase() ?? 'png';
+      if (isUnsupportedRasterExt(ext)) {
+        unsupportedMediaByRelId.set(id, ext);
+        continue;
+      }
+      const imgEntry = entries.get(normalized);
+      if (!imgEntry || imgEntry.uncompressedSize > 6 * 1024 * 1024) continue;
       const mime =
         ext === 'jpg' || ext === 'jpeg'
           ? 'image/jpeg'
@@ -337,13 +613,18 @@ export async function importDocxArrayBuffer(
     xmlDoc.documentElement;
 
   let detectedTitle = '';
-  const htmlBlocks: string[] = [];
+  const rawBlocks: string[] = [];
 
   const convertRun = (run: Element): string => {
     const rPr = firstChildByLocal(run, 'rPr');
-    const isBold = Boolean(rPr && firstChildByLocal(rPr, 'b'));
-    const isItalic = Boolean(rPr && firstChildByLocal(rPr, 'i'));
-    const isUnderline = Boolean(rPr && firstChildByLocal(rPr, 'u'));
+    const bEl = rPr ? firstChildByLocal(rPr, 'b') : null;
+    const iEl = rPr ? firstChildByLocal(rPr, 'i') : null;
+    const uEl = rPr ? firstChildByLocal(rPr, 'u') : null;
+    const sEl = rPr ? firstChildByLocal(rPr, 'strike') : null;
+    const isBold = Boolean(bEl && isWordToggleOn(getAttrByLocal(bEl, 'val')));
+    const isItalic = Boolean(iEl && isWordToggleOn(getAttrByLocal(iEl, 'val')));
+    const isUnderline = Boolean(uEl && isWordToggleOn(getAttrByLocal(uEl, 'val'), true));
+    const isStrike = Boolean(sEl && isWordToggleOn(getAttrByLocal(sEl, 'val')));
     const vertAlignEl = rPr ? firstChildByLocal(rPr, 'vertAlign') : null;
     const vertAlign = vertAlignEl ? getAttrByLocal(vertAlignEl, 'val') : '';
 
@@ -355,7 +636,32 @@ export async function importDocxArrayBuffer(
       } else if (ct === 'tab') {
         inner += '\t';
       } else if (ct === 'br' || ct === 'cr') {
-        inner += '<br/>';
+        const brType = getAttrByLocal(child, 'type');
+        inner += brType === 'page' ? '<div class="page-break" data-page-break="true"></div>' : '<br/>';
+      } else if (ct === 'object') {
+        // Legacy embedded OLE object (commonly MathType Equation.DSMT4 or Equation.3).
+        const ole = Array.from(child.getElementsByTagName('*')).find(
+          (el) => localTag(el) === 'OLEObject',
+        );
+        const progId = (ole ? getAttrByLocal(ole, 'ProgID') : '').toLowerCase();
+        const oleId = ole ? getAttrByLocal(ole, 'id') : '';
+        if (progId.includes('equation') || progId.includes('mathtype') || (oleId && oleByRelId.has(oleId))) {
+          mathTypeCount += 1;
+          inner += '<span class="doc-mathtype-warn">[Công thức MathType]</span>';
+        } else {
+          // Non-equation OLE object: try its fallback raster preview if present.
+          const imgData = Array.from(child.getElementsByTagName('*')).find(
+            (el) => localTag(el) === 'imagedata',
+          );
+          const rId = imgData ? getAttrByLocal(imgData, 'id') : '';
+          const src = rId ? mediaByRelId.get(rId) : undefined;
+          if (src) {
+            inner += `<figure class="doc-figure"><img src="${src}" alt="Hình minh hoạ" /></figure>`;
+          } else {
+            mathTypeCount += 1;
+            inner += '<span class="doc-mathtype-warn">[Đối tượng nhúng Word]</span>';
+          }
+        }
       } else if (ct === 'drawing' || ct === 'pict') {
         const blip = Array.from(child.getElementsByTagName('*')).find(
           (el) => localTag(el) === 'blip' || localTag(el) === 'imagedata',
@@ -364,6 +670,11 @@ export async function importDocxArrayBuffer(
         const src = rId ? mediaByRelId.get(rId) : undefined;
         if (src) {
           inner += `<figure class="doc-figure"><img src="${src}" alt="Hình minh hoạ" /></figure>`;
+        } else if (rId && unsupportedMediaByRelId.has(rId)) {
+          const ext = unsupportedMediaByRelId.get(rId) ?? 'wmf';
+          unsupportedImgCount += 1;
+          unsupportedExts.add(ext.toUpperCase());
+          inner += `<span class="doc-mathtype-warn">[Ảnh ${ext.toUpperCase()} không hiển thị trên web]</span>`;
         }
       }
     }
@@ -371,18 +682,21 @@ export async function importDocxArrayBuffer(
     if (!inner) return '';
     if (vertAlign === 'superscript') inner = `<sup>${inner}</sup>`;
     else if (vertAlign === 'subscript') inner = `<sub>${inner}</sub>`;
+    if (isStrike) inner = `<s>${inner}</s>`;
     if (isUnderline) inner = `<u>${inner}</u>`;
     if (isItalic) inner = `<i>${inner}</i>`;
     if (isBold) inner = `<b>${inner}</b>`;
     return inner;
   };
 
-  const convertParagraph = (p: Element): string => {
+  type ConvertedParagraph = { html: string; twoChoices?: { pair: 'AB' | 'CD'; cells: string[] } };
+
+  const convertParagraph = (p: Element): ConvertedParagraph => {
     const pPr = firstChildByLocal(p, 'pPr');
     const styleEl = pPr ? firstChildByLocal(pPr, 'pStyle') : null;
     const styleVal = (styleEl ? getAttrByLocal(styleEl, 'val') : '').toLowerCase();
     const jcEl = pPr ? firstChildByLocal(pPr, 'jc') : null;
-    const align = jcEl ? getAttrByLocal(jcEl, 'val') : '';
+    const align = (jcEl ? getAttrByLocal(jcEl, 'val') : '').toLowerCase();
 
     let content = '';
     for (const child of Array.from(p.children)) {
@@ -403,35 +717,35 @@ export async function importDocxArrayBuffer(
     }
 
     const plain = content.replace(/<[^>]+>/g, '').trim();
-    if (!plain && !/<(img|figure)\b/i.test(content)) return '';
+    if (!plain && !/<(img|figure|div)\b/i.test(content)) return { html: '' };
 
-    // Check if single line contains 4 horizontal MC options A. ... B. ... C. ... D. ...
-    const fourChoiceMatch = plain.match(
-      /^A[.:)]\s+(.+?)\s+B[.:)]\s+(.+?)\s+C[.:)]\s+(.+?)\s+D[.:)]\s+(.+)$/,
-    );
-    if (fourChoiceMatch) {
-      const cells = [
-        `A. ${escapeHtml(fourChoiceMatch[1].trim())}`,
-        `B. ${escapeHtml(fourChoiceMatch[2].trim())}`,
-        `C. ${escapeHtml(fourChoiceMatch[3].trim())}`,
-        `D. ${escapeHtml(fourChoiceMatch[4].trim())}`,
-      ]
-        .map((c) => `<div class="doc-grid-cell"><p>${c}</p></div>`)
-        .join('');
-      return `<div class="doc-grid">${cells}</div>`;
+    // 4 horizontal options on one line (preserving inline tags & `$...$` without double-escaping).
+    const fourChoices = splitHorizontalChoicesHtml(content, ['A', 'B', 'C', 'D']);
+    if (fourChoices) {
+      return { html: buildChoiceGridHtml(fourChoices) };
+    }
+
+    // 2 horizontal options on one line (`A. ... B. ...` or `C. ... D. ...`) for 2x2 pairing.
+    const abChoices = splitHorizontalChoicesHtml(content, ['A', 'B']);
+    if (abChoices && !/\bC[.:)]\s/.test(plain)) {
+      return { html: `<p>${content.replace(/\t+/g, '&nbsp;&nbsp;&nbsp;&nbsp;')}</p>`, twoChoices: { pair: 'AB', cells: abChoices } };
+    }
+    const cdChoices = splitHorizontalChoicesHtml(content, ['C', 'D']);
+    if (cdChoices && !/\bA[.:)]\s/.test(plain)) {
+      return { html: `<p>${content.replace(/\t+/g, '&nbsp;&nbsp;&nbsp;&nbsp;')}</p>`, twoChoices: { pair: 'CD', cells: cdChoices } };
     }
 
     const cleanedContent = content.replace(/\t+/g, '&nbsp;&nbsp;&nbsp;&nbsp;');
 
     if (styleVal.includes('heading1') || styleVal === 'title' || /^ĐỀ\s+(?:THI|KIỂM TRA)\b/i.test(plain)) {
       if (!detectedTitle && plain.length <= 120) detectedTitle = plain;
-      return `<h1>${cleanedContent}</h1>`;
+      return { html: `<h1>${cleanedContent}</h1>` };
     }
     if (styleVal.includes('heading2') || /^PHẦN\s+[IVXLC\d]+/i.test(plain)) {
-      return `<h3>${cleanedContent}</h3>`;
+      return { html: `<h3>${cleanedContent}</h3>` };
     }
     if (styleVal.includes('heading3')) {
-      return `<h3>${cleanedContent}</h3>`;
+      return { html: `<h3>${cleanedContent}</h3>` };
     }
 
     if (/^(?:Câu|Bài)\s+\d+\b/i.test(plain)) {
@@ -439,46 +753,177 @@ export async function importDocxArrayBuffer(
         /^(\s*(?:<[^>]+>)*\s*)((?:Câu|Bài)\s+\d+[.:)]?)/i,
         '$1<b>$2</b>',
       );
-      return `<p class="doc-question">${bolded}</p>`;
+      return { html: `<p class="doc-question">${bolded}</p>` };
     }
 
-    const styleAttr = align === 'center' ? ' style="text-align:center"' : '';
-    return `<p${styleAttr}>${cleanedContent}</p>`;
+    const cssAlign =
+      align === 'center'
+        ? 'center'
+        : align === 'right' || align === 'end'
+          ? 'right'
+          : align === 'both' || align === 'justify'
+            ? 'justify'
+            : '';
+    const styleAttr = cssAlign ? ` style="text-align:${cssAlign}"` : '';
+    return { html: `<p${styleAttr}>${cleanedContent}</p>` };
   };
 
-  const convertTable = (tbl: Element): string => {
-    const rows: string[] = [];
-    for (const tr of Array.from(tbl.children)) {
-      if (localTag(tr) !== 'tr') continue;
-      const cells: string[] = [];
+  type ParsedCell = {
+    html: string;
+    colSpan: number;
+    rowSpan: number;
+    isHeader: boolean;
+  };
+
+  const convertTable = (tbl: Element, isNearTop: boolean): string => {
+    const trEls = Array.from(tbl.children).filter((c) => localTag(c) === 'tr');
+    if (!trEls.length) return '';
+
+    // Detect borderless 2-column Vietnamese MOET exam header near the top of the file.
+    if (isNearTop && trEls.length === 1 && isTableBorderless(tbl)) {
+      const tcs = Array.from(trEls[0].children).filter((c) => localTag(c) === 'tc');
+      if (tcs.length === 2) {
+        const wholeText = (tbl.textContent ?? '').trim();
+        if (HEADER_KEYWORDS_RE.test(wholeText)) {
+          const colsHtml = tcs.map((tc) => {
+            const ps = Array.from(tc.children)
+              .filter((c) => localTag(c) === 'p')
+              .map((p) => convertParagraph(p).html)
+              .filter(Boolean);
+            return `<div class="doc-header-col">${ps.join('') || '<p>&nbsp;</p>'}</div>`;
+          });
+          return `<div class="doc-header">${colsHtml.join('')}</div>`;
+        }
+      }
+    }
+
+    const parsedRows: ParsedCell[][] = [];
+    const activeVMerge = new Map<number, ParsedCell>();
+
+    for (let rIdx = 0; rIdx < trEls.length; rIdx += 1) {
+      const tr = trEls[rIdx];
+      const trPr = firstChildByLocal(tr, 'trPr');
+      const isHeaderRow = Boolean(trPr && firstChildByLocal(trPr, 'tblHeader'));
+      const rowCells: ParsedCell[] = [];
+      let colCursor = 0;
+
       for (const tc of Array.from(tr.children)) {
         if (localTag(tc) !== 'tc') continue;
+        const tcPr = firstChildByLocal(tc, 'tcPr');
+        const gridSpanEl = tcPr ? firstChildByLocal(tcPr, 'gridSpan') : null;
+        const colSpan = Math.max(1, Number(gridSpanEl ? getAttrByLocal(gridSpanEl, 'val') : 1) || 1);
+        const vMergeEl = tcPr ? firstChildByLocal(tcPr, 'vMerge') : null;
+        const vMergeVal = vMergeEl ? getAttrByLocal(vMergeEl, 'val').toLowerCase() : null;
+
+        if (vMergeEl && vMergeVal !== 'restart') {
+          // Continuation cell of a vertical merge — increment the anchor cell's rowSpan.
+          const anchor = activeVMerge.get(colCursor);
+          if (anchor) anchor.rowSpan += 1;
+          colCursor += colSpan;
+          continue;
+        }
+
         const cellParts: string[] = [];
-        for (const p of Array.from(tc.children)) {
-          if (localTag(p) === 'p') {
-            const pHtml = convertParagraph(p);
+        for (const child of Array.from(tc.children)) {
+          const ct = localTag(child);
+          if (ct === 'p') {
+            const pHtml = convertParagraph(child).html;
             if (pHtml) cellParts.push(pHtml.replace(/^<p[^>]*>|<\/p>$/g, ''));
+          } else if (ct === 'tbl') {
+            const nested = convertTable(child, false);
+            if (nested) cellParts.push(nested);
           }
         }
-        cells.push(`<td>${cellParts.join('<br/>') || '&nbsp;'}</td>`);
+
+        const cell: ParsedCell = {
+          html: cellParts.join('<br/>') || '&nbsp;',
+          colSpan,
+          rowSpan: 1,
+          isHeader: isHeaderRow,
+        };
+        rowCells.push(cell);
+
+        if (vMergeEl && vMergeVal === 'restart') {
+          for (let c = 0; c < colSpan; c += 1) activeVMerge.set(colCursor + c, cell);
+        } else {
+          for (let c = 0; c < colSpan; c += 1) activeVMerge.delete(colCursor + c);
+        }
+        colCursor += colSpan;
       }
-      if (cells.length) rows.push(`<tr>${cells.join('')}</tr>`);
+
+      if (rowCells.length) parsedRows.push(rowCells);
     }
-    return rows.length ? `<table><tbody>${rows.join('')}</tbody></table>` : '';
+
+    if (!parsedRows.length) return '';
+    const rowsHtml = parsedRows
+      .map((cells) => {
+        const tds = cells
+          .map((cell) => {
+            const tag = cell.isHeader ? 'th' : 'td';
+            const attrs = [
+              cell.colSpan > 1 ? ` colspan="${cell.colSpan}"` : '',
+              cell.rowSpan > 1 ? ` rowspan="${cell.rowSpan}"` : '',
+            ].join('');
+            return `<${tag}${attrs}>${cell.html}</${tag}>`;
+          })
+          .join('');
+        return `<tr>${tds}</tr>`;
+      })
+      .join('');
+    return `<table><tbody>${rowsHtml}</tbody></table>`;
   };
+
+  let pendingAb: { html: string; cells: string[] } | null = null;
+  let bodyIndex = 0;
 
   for (const child of Array.from(body.children)) {
     const ct = localTag(child);
     if (ct === 'p') {
-      const pHtml = convertParagraph(child);
-      if (pHtml) htmlBlocks.push(pHtml);
+      const converted = convertParagraph(child);
+      if (converted.twoChoices?.pair === 'AB') {
+        if (pendingAb) rawBlocks.push(pendingAb.html);
+        pendingAb = { html: converted.html, cells: converted.twoChoices.cells };
+        bodyIndex += 1;
+        continue;
+      }
+      if (converted.twoChoices?.pair === 'CD' && pendingAb) {
+        rawBlocks.push(buildChoiceGridHtml([...pendingAb.cells, ...converted.twoChoices.cells], 2));
+        pendingAb = null;
+        bodyIndex += 1;
+        continue;
+      }
+      if (pendingAb) {
+        rawBlocks.push(pendingAb.html);
+        pendingAb = null;
+      }
+      if (converted.html) rawBlocks.push(converted.html);
+      bodyIndex += 1;
     } else if (ct === 'tbl') {
-      const tblHtml = convertTable(child);
-      if (tblHtml) htmlBlocks.push(tblHtml);
+      if (pendingAb) {
+        rawBlocks.push(pendingAb.html);
+        pendingAb = null;
+      }
+      const tblHtml = convertTable(child, bodyIndex < 3);
+      if (tblHtml) rawBlocks.push(tblHtml);
+      bodyIndex += 1;
     }
   }
+  if (pendingAb) rawBlocks.push(pendingAb.html);
 
-  const cleanHtml = sanitizeExamHtml(htmlBlocks.join('\n'));
+  const groupedBlocks = groupVerticalChoiceBlocks(rawBlocks);
+
+  if (mathTypeCount > 0) {
+    warnings.push(
+      `Phát hiện ${mathTypeCount} công thức MathType/đối tượng OLE cũ — hãy mở file trong Word → MathType → Convert Equations sang OMML (hoặc lưu PDF rồi dùng trang Chuyển đổi /chuyen-doi).`,
+    );
+  }
+  if (unsupportedImgCount > 0) {
+    warnings.push(
+      `Có ${unsupportedImgCount} ảnh định dạng ${Array.from(unsupportedExts).join('/')} (thường là ảnh xem trước MathType/clipart cũ) không hiển thị trực tiếp trên trình duyệt — đã thay bằng khung đánh dấu.`,
+    );
+  }
+
+  const cleanHtml = sanitizeExamHtml(groupedBlocks.join('\n'));
   if (!cleanHtml.trim()) {
     throw new Error('Tệp Word đang trống hoặc không có nội dung văn bản đọc được.');
   }
@@ -486,10 +931,11 @@ export async function importDocxArrayBuffer(
   return {
     title: detectedTitle || fallbackTitle,
     html: cleanHtml,
+    warnings,
   };
 }
 
-export async function importDocxFile(file: File): Promise<{ title: string; html: string }> {
+export async function importDocxFile(file: File): Promise<DocxImportResult> {
   const baseName = file.name.replace(/\.docx$/i, '').trim() || 'Đề nhập từ Word';
   const ab = await file.arrayBuffer();
   return importDocxArrayBuffer(ab, baseName);

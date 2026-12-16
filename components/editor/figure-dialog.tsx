@@ -8,6 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Compass,
   ImagePlus,
+  LineChart,
   Loader2,
   RefreshCw,
   Sparkles,
@@ -17,16 +18,19 @@ import {
 import { Dialog } from '@/components/ui/dialog';
 import { basePath } from '@/lib/api-url';
 import { FIGURE_KINDS, FIGURE_META, type FigureKind, type FigureSpec } from '@/lib/geometry/spec';
+import { MathVisualPanel, type MathVisualMode } from './math-visual-panel';
 import { cn } from '@/lib/utils';
 
 type Props = {
   open: boolean;
   initialSpec?: FigureSpec | null;
+  initialTab?: StudioTab;
+  initialMathMode?: MathVisualMode;
   onClose: () => void;
   onInsert: (html: string) => void;
 };
 
-type StudioTab = 'ai' | 'upload' | 'parametric';
+export type StudioTab = 'ai' | 'math' | 'upload' | 'parametric';
 type SizePreset = '45%' | '65%' | '85%' | '100%';
 
 const SIZE_OPTIONS: Array<{ value: SizePreset; label: string }> = [
@@ -121,7 +125,7 @@ async function readAndOptimizeImage(file: File): Promise<{ dataUrl: string; isSv
   });
 }
 
-export function FigureDialog({ open, initialSpec, onClose, onInsert }: Props) {
+export function FigureDialog({ open, initialSpec, initialTab, initialMathMode, onClose, onInsert }: Props) {
   const [tab, setTab] = useState<StudioTab>('ai');
   const [size, setSize] = useState<SizePreset>('65%');
   const [caption, setCaption] = useState('');
@@ -163,14 +167,14 @@ export function FigureDialog({ open, initialSpec, onClose, onInsert }: Props) {
       setCaption(initialSpec.caption ?? '');
       setSize('65%');
     } else if (!initialSpec) {
-      setTab('ai');
+      setTab(initialTab ?? 'ai');
       setCaption('');
       setSize('65%');
       setAiError('');
       setUploadError('');
       setParamError('');
     }
-  }, [open, initialSpec]);
+  }, [open, initialSpec, initialTab]);
 
   // Support Ctrl+V image paste anywhere inside the dialog
   useEffect(() => {
@@ -343,25 +347,25 @@ export function FigureDialog({ open, initialSpec, onClose, onInsert }: Props) {
   const meta = FIGURE_META[kind];
 
   return (
-    <Dialog open={open} onClose={onClose} labelledBy="figure-title" className="max-w-[660px]">
+    <Dialog open={open} onClose={onClose} labelledBy="figure-title" className={tab === 'math' ? 'max-w-[820px]' : 'max-w-[660px]'}>
       <div className="flex items-center justify-between gap-2">
         <div>
           <h2 id="figure-title" className="text-[16px] font-semibold tracking-tight text-ink">
             {initialSpec ? 'Chỉnh sửa hình vẽ' : 'Chèn hình & Đồ thị'}
           </h2>
           <p className="text-[12px] text-ink-3">
-            Vẽ mọi hình minh họa bằng AI, dán ảnh từ GeoGebra/máy tính, hoặc dựng hình chuẩn số liệu.
+            Vẽ bằng AI, dựng trực tiếp đồ thị/BBT/3D không tốn credit, dán ảnh từ GeoGebra, hoặc dựng hình tham số.
           </p>
         </div>
       </div>
 
-      {/* 3-Tab Switcher */}
-      <div className="mt-3 grid grid-cols-3 gap-1 rounded-lg border border-line bg-surface-2 p-1">
+      {/* 4-Tab Switcher */}
+      <div className="mt-3 grid grid-cols-2 gap-1 rounded-lg border border-line bg-surface-2 p-1 sm:grid-cols-4">
         <button
           type="button"
           onClick={() => setTab('ai')}
           className={cn(
-            'flex items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-[12.5px] font-medium transition-colors',
+            'flex items-center justify-center gap-1.5 rounded-md px-2 py-1.5 text-[12px] font-medium transition-colors',
             tab === 'ai' ? 'bg-surface text-ink shadow-xs' : 'text-ink-3 hover:text-ink',
           )}
         >
@@ -370,9 +374,20 @@ export function FigureDialog({ open, initialSpec, onClose, onInsert }: Props) {
         </button>
         <button
           type="button"
+          onClick={() => setTab('math')}
+          className={cn(
+            'flex items-center justify-center gap-1.5 rounded-md px-2 py-1.5 text-[12px] font-medium transition-colors',
+            tab === 'math' ? 'bg-surface text-ink shadow-xs' : 'text-ink-3 hover:text-ink',
+          )}
+        >
+          <LineChart className="size-3.5 text-accent" />
+          Đồ thị · BBT · 3D
+        </button>
+        <button
+          type="button"
           onClick={() => setTab('upload')}
           className={cn(
-            'flex items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-[12.5px] font-medium transition-colors',
+            'flex items-center justify-center gap-1.5 rounded-md px-2 py-1.5 text-[12px] font-medium transition-colors',
             tab === 'upload' ? 'bg-surface text-ink shadow-xs' : 'text-ink-3 hover:text-ink',
           )}
         >
@@ -383,7 +398,7 @@ export function FigureDialog({ open, initialSpec, onClose, onInsert }: Props) {
           type="button"
           onClick={() => setTab('parametric')}
           className={cn(
-            'flex items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-[12.5px] font-medium transition-colors',
+            'flex items-center justify-center gap-1.5 rounded-md px-2 py-1.5 text-[12px] font-medium transition-colors',
             tab === 'parametric' ? 'bg-surface text-ink shadow-xs' : 'text-ink-3 hover:text-ink',
           )}
         >
@@ -391,6 +406,20 @@ export function FigureDialog({ open, initialSpec, onClose, onInsert }: Props) {
           Hình chuẩn số liệu
         </button>
       </div>
+
+      {/* TAB: DIRECT MATH SVG BUILDER (GRAPH / BBT / 3D) */}
+      {tab === 'math' && (
+        <div className="mt-3">
+          <MathVisualPanel
+            initialMode={initialMathMode}
+            onInsertSvg={(svg, cap) => {
+              const capHtml = cap ? `<figcaption>${escapeHtml(cap)}</figcaption>` : '';
+              onInsert(`<figure class="doc-figure" style="max-width:78%;margin-left:auto;margin-right:auto">${svg}${capHtml}</figure><p><br></p>`);
+              onClose();
+            }}
+          />
+        </div>
+      )}
 
       {/* TAB 1: AI VECTOR SVG OR AI IMAGE API */}
       {tab === 'ai' && (
@@ -726,6 +755,7 @@ export function FigureDialog({ open, initialSpec, onClose, onInsert }: Props) {
       )}
 
       {/* Shared Controls: Size on A4 + Caption + Actions */}
+      {tab !== 'math' ? (
       <div className="mt-3 flex flex-wrap items-end justify-between gap-3 border-t border-line pt-3">
         <div className="flex flex-wrap items-end gap-3">
           <label className="flex flex-col gap-1 text-[11.5px] text-ink-3">
@@ -776,6 +806,7 @@ export function FigureDialog({ open, initialSpec, onClose, onInsert }: Props) {
           </button>
         </div>
       </div>
+      ) : null}
     </Dialog>
   );
 }

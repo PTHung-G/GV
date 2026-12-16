@@ -7,6 +7,7 @@ import { basePath } from '@/lib/api-url';
 import {
   TableProperties,
   AlertTriangle,
+  BookOpen,
   Check,
   CheckCircle2,
   CloudOff,
@@ -18,6 +19,7 @@ import {
   FileUp,
   GraduationCap,
   Hash,
+  History,
   Loader2,
   MessageSquareText,
   MoreHorizontal,
@@ -26,6 +28,7 @@ import {
   Presentation,
   Printer,
   Scissors,
+  Search,
   Settings2,
   Share2,
   Sparkles,
@@ -45,9 +48,12 @@ import { auditExamHealth } from '@/lib/exam-review';
 import type { AnswerKeyChatContext } from '@/lib/server/chat-exam-types';
 import {
   DEFAULT_DOC_SETTINGS,
+  fetchDocSettingsFromServer,
   fontStackForChoice,
   loadDocSettings,
+  mmToPx,
   saveDocSettings,
+  syncDocSettingsToServer,
   type DocSettings,
 } from '@/lib/doc-settings';
 import {
@@ -72,7 +78,11 @@ import { splitAcrossPages, unsplitText } from '@/lib/split-text';
 import { EditorToolbar } from './editor-toolbar';
 import { EditorOutline } from './editor-outline';
 import { AiPanel } from './ai-panel';
-import { FigureDialog } from './figure-dialog';
+import { FigureDialog, type StudioTab } from './figure-dialog';
+import type { MathVisualMode } from './math-visual-panel';
+import { FindReplaceBar } from './find-replace-bar';
+import { A4Ruler } from './a4-ruler';
+import { VersionHistoryDialog } from './version-history-dialog';
 import { MathPopover, type MathTarget } from './math-popover';
 import { EmptyDocPromptCard } from './empty-doc-prompt-card';
 import { InlineAiMenu, type InlineAiTarget } from './inline-ai-menu';
@@ -193,6 +203,11 @@ export function EditorWorkspace({ docId }: { docId: string }) {
   const [releaseVisited, setReleaseVisited] = useState(false);
   const closeExport = useCallback(() => setExportSnapshot(null), []);
   const [figureOpen, setFigureOpen] = useState(false);
+  const [figureInit, setFigureInit] = useState<{ tab?: StudioTab; mathMode?: MathVisualMode }>({});
+  const [findBar, setFindBar] = useState<{ open: boolean; replace: boolean }>({ open: false, replace: false });
+  const [versionHistoryOpen, setVersionHistoryOpen] = useState(false);
+  const [importWarnings, setImportWarnings] = useState<string[]>([]);
+  const settingsSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [editingFigure, setEditingFigure] = useState<{ el: HTMLElement; spec: FigureSpec } | null>(
     null,
   );
@@ -247,13 +262,42 @@ export function EditorWorkspace({ docId }: { docId: string }) {
     setSwapNotice(null);
     setSlashMenu((prev) => ({ ...prev, open: false, blockEl: null }));
     setDocSettings(loadDocSettings(docId));
+    try {
+      const pending = window.sessionStorage.getItem('sdt.importWarnings');
+      if (pending) {
+        window.sessionStorage.removeItem('sdt.importWarnings');
+        const parsed = JSON.parse(pending);
+        if (Array.isArray(parsed)) setImportWarnings(parsed.map(String));
+      } else {
+        setImportWarnings([]);
+      }
+    } catch {
+      setImportWarnings([]);
+    }
   }, [docId]);
+
+  useEffect(() => {
+    if (!user || !docId) return;
+    let active = true;
+    void fetchDocSettingsFromServer(docId, basePath).then((remote) => {
+      if (active && remote) setDocSettings(remote);
+    });
+    return () => {
+      active = false;
+    };
+  }, [user, docId]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setPaletteOpen((v) => !v);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        setFindBar({ open: true, replace: false });
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'h') {
+        e.preventDefault();
+        setFindBar({ open: true, replace: true });
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -1195,6 +1239,7 @@ export function EditorWorkspace({ docId }: { docId: string }) {
       title: isAnswerKeyDoc ? exam.title : title.trim() || exam.title,
       content: cleanExamContent,
       subject: exam.subject,
+      docSettings,
       answerKey:
         key && keyContent
           ? {
@@ -1347,8 +1392,16 @@ export function EditorWorkspace({ docId }: { docId: string }) {
     if (isCurrentBlank && !isAnswerKeyDoc) {
       applyTemplate(imported.html, imported.title);
       setEmptyPromptDismissed(true);
+      setImportWarnings(imported.warnings ?? []);
     } else {
       flush();
+      if (imported.warnings?.length) {
+        try {
+          window.sessionStorage.setItem('sdt.importWarnings', JSON.stringify(imported.warnings));
+        } catch {
+          /* ignore */
+        }
+      }
       const newId = create({
         title: imported.title,
         content: imported.html,
@@ -2114,18 +2167,77 @@ export function EditorWorkspace({ docId }: { docId: string }) {
                     >
                       <FileUp className="size-3.5 text-accent" /> Nhập từ tệp Word (.docx)
                     </button>
+                    <Link
+                      href="/chuyen-doi"
+                      onClick={() => {
+                        flush();
+                        close();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-ink-2 hover:bg-surface-3 hover:text-ink"
+                    >
+                      <FileUp className="size-3.5 text-ink-3" /> Chuyển PDF / Ảnh → Đề
+                    </Link>
                     <button
                       type="button"
                       onClick={() => {
                         const liveHtml = pageRef.current ? sanitize(unmath(pageRef.current)) : html;
                         triggerQuickBankSync(liveHtml);
-                        void downloadDocx({ title: title.trim() || doc.title, html: liveHtml });
+                        void downloadDocx({
+                          title: title.trim() || doc.title,
+                          html: liveHtml,
+                          settings: docSettings,
+                          showPageNumbers: docSettings.showPageNumbers,
+                        });
                         close();
                       }}
                       className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-ink-2 hover:bg-surface-3 hover:text-ink"
                     >
                       <FileDown className="size-3.5 text-ink-3" /> Xuất nhanh Word (.docx)
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFindBar({ open: true, replace: true });
+                        close();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-ink-2 hover:bg-surface-3 hover:text-ink"
+                    >
+                      <Search className="size-3.5 text-ink-3" /> Tìm &amp; thay thế (Ctrl+H)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setVersionHistoryOpen(true);
+                        close();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-ink-2 hover:bg-surface-3 hover:text-ink"
+                    >
+                      <History className="size-3.5 text-ink-3" /> Lịch sử phiên bản
+                    </button>
+                    {!isAnswerKeyDoc ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          close();
+                          const guideTitle = `Đề cương ôn tập — ${title.trim() || doc.title}`;
+                          const liveText = (pageRef.current ? pageRef.current.innerText : html.replace(/<[^>]+>/g, ' '))
+                            .replace(/\s+/g, ' ')
+                            .trim()
+                            .slice(0, 6000);
+                          flush();
+                          const newId = create({
+                            title: guideTitle,
+                            subject: doc.subject,
+                            grade: doc.grade,
+                          });
+                          const prompt = `Dựa trên đề thi "${title.trim() || doc.title}" bên dưới, hãy soạn một ĐỀ CƯƠNG ÔN TẬP hoàn chỉnh cho học sinh gồm: (I) Tóm tắt kiến thức & công thức trọng tâm, (II) Các dạng bài tập cốt lõi kèm ví dụ minh họa có lời giải, (III) Bài tập tự luyện tương đương (đổi số liệu, không chép nguyên đề gốc).\n\nNội dung đề gốc:\n${liveText}`;
+                          router.push(`/doc/${newId}?initialPrompt=${encodeURIComponent(prompt)}`);
+                        }}
+                        className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-ink-2 hover:bg-surface-3 hover:text-ink"
+                      >
+                        <BookOpen className="size-3.5 text-accent" /> Tạo đề cương ôn tập
+                      </button>
+                    ) : null}
                     <button
                       type="button"
                       onClick={() => {
@@ -2240,6 +2352,12 @@ export function EditorWorkspace({ docId }: { docId: string }) {
             onInsert={insertSnippet}
             onOpenFigure={() => {
               setEditingFigure(null);
+              setFigureInit({ tab: 'ai' });
+              setFigureOpen(true);
+            }}
+            onOpenMathVisual={(mode) => {
+              setEditingFigure(null);
+              setFigureInit({ tab: 'math', mathMode: mode });
               setFigureOpen(true);
             }}
             onOpenQuickBank={() => {
@@ -2295,6 +2413,38 @@ export function EditorWorkspace({ docId }: { docId: string }) {
               canvasMode === 'focus' ? 'bg-surface' : 'bg-surface-2',
             )}
           >
+            <FindReplaceBar
+              open={findBar.open}
+              showReplaceInitial={findBar.replace}
+              surfaceRef={pageRef}
+              onMutate={() => {
+                if (!pageRef.current) return;
+                const next = capture();
+                setHtml(next);
+                history.pushSnapshot({ html: next, structure: artifactRef.current });
+                scheduleSave();
+              }}
+              onClose={() => setFindBar((prev) => ({ ...prev, open: false }))}
+            />
+            {importWarnings.length > 0 ? (
+              <div className="no-print mx-auto mt-3 flex max-w-3xl items-start justify-between gap-3 rounded-lg border border-warn-line bg-warn-soft px-3.5 py-2 text-[12px] text-warn">
+                <div className="space-y-0.5">
+                  <p className="font-semibold">Lưu ý khi nhập từ tệp Word:</p>
+                  <ul className="list-disc pl-4">
+                    {importWarnings.map((w, i) => (
+                      <li key={i}>{w}</li>
+                    ))}
+                  </ul>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setImportWarnings([])}
+                  className="shrink-0 rounded px-1.5 py-0.5 text-[11px] font-semibold hover:bg-warn/10"
+                >
+                  Đóng
+                </button>
+              </div>
+            ) : null}
             <div
               className={cn(
                 'print-plain flex justify-center px-3',
@@ -2321,12 +2471,30 @@ export function EditorWorkspace({ docId }: { docId: string }) {
                   className="no-print mb-2.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 px-0.5 text-[11px] text-ink-4 select-none"
                 >
                   <span className="font-medium whitespace-nowrap text-ink-3">
-                    Khổ A4 · 210 × 297 mm
+                    Khổ A4 {docSettings.orientation === 'landscape' ? 'ngang · 297 × 210' : 'dọc · 210 × 297'} mm
                   </span>
                   <span className="whitespace-nowrap">
-                    Lề: Trên/Dưới/Trái 20 mm · Phải 15 mm ·{' '}
+                    Lề: {docSettings.margins.top}/{docSettings.margins.right}/{docSettings.margins.bottom}/{docSettings.margins.left} mm ·{' '}
                     <b className="font-semibold text-ink-2">{spacerCount + 1} trang</b>
                   </span>
+                </div>
+              ) : null}
+              {canvasMode === 'a4' && docSettings.showRuler ? (
+                <div
+                  className="no-print overflow-hidden"
+                  style={{
+                    width: Math.round((docSettings.orientation === 'landscape' ? A4_HEIGHT : A4_WIDTH) * effectiveScale),
+                    height: Math.round(20 * effectiveScale),
+                  }}
+                >
+                  <div style={{ transform: `scale(${effectiveScale})`, transformOrigin: 'top left' }}>
+                    <A4Ruler
+                      widthPx={docSettings.orientation === 'landscape' ? A4_HEIGHT : A4_WIDTH}
+                      widthMm={docSettings.orientation === 'landscape' ? 297 : 210}
+                      marginLeftMm={docSettings.margins.left}
+                      marginRightMm={docSettings.margins.right}
+                    />
+                  </div>
                 </div>
               ) : null}
               <div className="relative">
@@ -2403,12 +2571,12 @@ export function EditorWorkspace({ docId }: { docId: string }) {
                 )}
                 style={
                   {
-                    width: A4_WIDTH,
-                    minWidth: A4_WIDTH,
+                    width: docSettings.orientation === 'landscape' ? A4_HEIGHT : A4_WIDTH,
+                    minWidth: docSettings.orientation === 'landscape' ? A4_HEIGHT : A4_WIDTH,
                     minHeight:
                       canvasMode === 'a4'
-                        ? (spacerCount + 1) * A4_HEIGHT + spacerCount * A4_PAGE_GAP
-                        : A4_HEIGHT,
+                        ? (spacerCount + 1) * (docSettings.orientation === 'landscape' ? A4_WIDTH : A4_HEIGHT) + spacerCount * A4_PAGE_GAP
+                        : docSettings.orientation === 'landscape' ? A4_WIDTH : A4_HEIGHT,
                     transform: `scale(${effectiveScale})`,
                     transformOrigin: 'top left',
                     '--doc-font': fontStackForChoice(docSettings.font),
@@ -2418,6 +2586,16 @@ export function EditorWorkspace({ docId }: { docId: string }) {
                   } as React.CSSProperties
                 }
               >
+                {docSettings.watermark.trim() ? (
+                  <div
+                    aria-hidden
+                    className="no-print pointer-events-none absolute inset-0 z-0 flex items-center justify-center overflow-hidden select-none"
+                  >
+                    <span className="-rotate-[35deg] text-[68px] font-bold tracking-widest text-ink/[0.06] uppercase whitespace-nowrap">
+                      {docSettings.watermark.trim()}
+                    </span>
+                  </div>
+                ) : null}
                 <BlockGutterHandle
                   surfaceRef={pageRef}
                   sheetRef={sheetRef}
@@ -2638,14 +2816,17 @@ export function EditorWorkspace({ docId }: { docId: string }) {
                     scheduleSave();
                   }}
                   onBlur={flush}
-                  className="doc-page doc-surface min-h-[1122px] outline-none"
-                  style={{ padding: '75.59px 56.69px 75.59px 75.59px' }}
+                  className="doc-page doc-surface relative z-[1] min-h-[1122px] outline-none"
+                  style={{
+                    padding: `${mmToPx(docSettings.margins.top)}px ${mmToPx(docSettings.margins.right)}px ${mmToPx(docSettings.margins.bottom)}px ${mmToPx(docSettings.margins.left)}px`,
+                  }}
                 />
-                {canvasMode === 'a4' ? (
+                {canvasMode === 'a4' && docSettings.showPageNumbers ? (
                   <div
                     aria-hidden
                     className="no-print pointer-events-none absolute right-0 bottom-5 left-0 text-center font-sans text-[11px] font-medium text-ink-4 select-none"
                   >
+                    {docSettings.footerPrefix.trim() ? `${docSettings.footerPrefix.trim()} — ` : ''}
                     Trang {spacerCount + 1} / {spacerCount + 1}
                   </div>
                 ) : null}
@@ -2775,6 +2956,7 @@ export function EditorWorkspace({ docId }: { docId: string }) {
             onInsertSingleUnit={(unitHtml) => insertSnippet(unitHtml)}
             onOpenFigure={() => {
               setEditingFigure(null);
+              setFigureInit({ tab: 'ai' });
               setFigureOpen(true);
             }}
             onOpenBank={() => setBankPickerOpen(true)}
@@ -2984,9 +3166,33 @@ export function EditorWorkspace({ docId }: { docId: string }) {
         onChange={(next) => {
           setDocSettings(next);
           saveDocSettings(docId, next);
+          if (user) {
+            if (settingsSyncTimerRef.current) clearTimeout(settingsSyncTimerRef.current);
+            settingsSyncTimerRef.current = setTimeout(() => {
+              void syncDocSettingsToServer(docId, next, { basePathFn: basePath });
+            }, 500);
+          }
+        }}
+        onSaveAsDefault={async (next) => {
+          saveDocSettings(docId, next, true);
+          if (user) {
+            await syncDocSettingsToServer(docId, next, { saveAsDefault: true, basePathFn: basePath });
+          }
         }}
         onApplyExamHeader={handleApplyExamHeader}
         onClose={() => setSettingsOpen(false)}
+      />
+
+      <VersionHistoryDialog
+        open={versionHistoryOpen}
+        docId={docId}
+        currentTitle={title.trim() || doc.title}
+        currentContent={pageRef.current ? sanitize(unmath(pageRef.current)) : html}
+        isSignedIn={Boolean(user)}
+        onRestore={(restoredTitle, restoredContent) => {
+          applyTemplate(restoredContent, restoredTitle);
+        }}
+        onClose={() => setVersionHistoryOpen(false)}
       />
 
       <CommandPalette
@@ -3005,7 +3211,12 @@ export function EditorWorkspace({ docId }: { docId: string }) {
         onOpenExport={openExport}
         onExportDocx={() => {
           const liveHtml = pageRef.current ? sanitize(unmath(pageRef.current)) : html;
-          void downloadDocx({ title: title.trim() || doc.title, html: liveHtml });
+          void downloadDocx({
+            title: title.trim() || doc.title,
+            html: liveHtml,
+            settings: docSettings,
+            showPageNumbers: docSettings.showPageNumbers,
+          });
         }}
         onImportDocx={() => docxMenuInputRef.current?.click()}
         onToggleFocusCanvas={() => {
@@ -3023,6 +3234,8 @@ export function EditorWorkspace({ docId }: { docId: string }) {
       <FigureDialog
         open={figureOpen}
         initialSpec={editingFigure?.spec ?? null}
+        initialTab={figureInit.tab}
+        initialMathMode={figureInit.mathMode}
         onClose={() => {
           setFigureOpen(false);
           setEditingFigure(null);

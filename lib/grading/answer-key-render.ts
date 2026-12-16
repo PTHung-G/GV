@@ -270,5 +270,23 @@ export function renderAnswerKeyHtml(questions: AnswerKeyQuestion[], document: Do
     section.appendChild(table);
   }
 
+  const explained = questions.filter((q) => !isEssay(q) && q.explanation && q.explanation.trim());
+  if (explained.length) {
+    const expTitle = document.createElement('h3');
+    expTitle.textContent = 'C. LỜI GIẢI CHI TIẾT';
+    section.appendChild(expTitle);
+    for (const q of explained) {
+      const p = document.createElement('p');
+      p.className = 'doc-explanation';
+      const cleanLbl = /^\d+$/.test(q.label.trim()) ? `Câu ${q.label.trim()}` : q.label;
+      const b = document.createElement('b');
+      const secPrefix = q.sectionNo ? `Phần ${q.sectionNo} · ` : '';
+      b.textContent = `${secPrefix}${cleanLbl} (Đáp án: ${q.answer}): `;
+      p.appendChild(b);
+      p.appendChild(document.createTextNode(q.explanation!.trim()));
+      section.appendChild(p);
+    }
+  }
+
   return section.innerHTML;
 }

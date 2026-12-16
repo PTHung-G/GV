@@ -1,11 +1,14 @@
 'use client';
 
-import { FileText, Sparkles, Type, X } from 'lucide-react';
+import { useState } from 'react';
+import { Check, FileText, Layout, Sparkles, Type, X } from 'lucide-react';
 import { Dialog } from '@/components/ui/dialog';
 import {
   buildExamHeaderHtml,
+  MARGIN_PRESETS,
   type DocFontChoice,
   type DocLeadingChoice,
+  type DocMarginsMm,
   type DocSettings,
   type DocSizeChoice,
 } from '@/lib/doc-settings';
@@ -15,32 +18,40 @@ export function DocSettingsDialog({
   open,
   settings,
   onChange,
+  onSaveAsDefault,
   onApplyExamHeader,
   onClose,
 }: {
   open: boolean;
   settings: DocSettings;
   onChange: (next: DocSettings) => void;
+  onSaveAsDefault?: (next: DocSettings) => Promise<void> | void;
   onApplyExamHeader: (headerHtml: string) => void;
   onClose: () => void;
 }) {
+  const [savedDefault, setSavedDefault] = useState(false);
   const patch = (partial: Partial<DocSettings>) => onChange({ ...settings, ...partial });
+  const patchMargin = (key: keyof DocMarginsMm, raw: string) => {
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return;
+    patch({ margins: { ...settings.margins, [key]: Math.max(8, Math.min(40, Math.round(n))) } });
+  };
 
   return (
     <Dialog
       open={open}
       onClose={onClose}
       labelledBy="doc-settings-title"
-      className="max-w-lg p-0"
+      className="max-w-xl p-0"
     >
-      <div data-doc-settings-dialog="" className="flex max-h-[85dvh] flex-col">
+      <div data-doc-settings-dialog="" className="flex max-h-[88dvh] flex-col">
         <div className="flex items-center justify-between border-b border-line px-5 py-3.5">
           <div>
             <h2 id="doc-settings-title" className="text-[15.5px] font-semibold text-ink">
               Thiết lập đề thi &amp; ngữ cảnh AI
             </h2>
             <p className="text-[12px] text-ink-3">
-              Tuỳ chỉnh trình bày trang đề, tiêu đề chuẩn Bộ GD và quy ước riêng cho AI.
+              Đồng bộ giữa màn hình soạn thảo, file PDF và Word (.docx). Tự lưu theo tài khoản khi đăng nhập.
             </p>
           </div>
           <button
@@ -64,7 +75,7 @@ export function DocSettingsDialog({
                 [
                   { id: 'times', label: 'Times New Roman', hint: 'Chuẩn in ấn Bộ GD' },
                   { id: 'serif', label: 'Georgia Serif', hint: 'Học thuật dịu mắt' },
-                  { id: 'sans', label: 'Inter Sans', hint: 'Hiện đại kiểu Jenni' },
+                  { id: 'sans', label: 'Inter / Arial', hint: 'Hiện đại rõ nét' },
                 ] as Array<{ id: DocFontChoice; label: string; hint: string }>
               ).map((f) => (
                 <button
@@ -88,13 +99,13 @@ export function DocSettingsDialog({
 
             <div className="grid grid-cols-2 gap-3 pt-1">
               <div>
-                <span className="mb-1 block text-[11.5px] font-medium text-ink-3">Cỡ chữ hiển thị</span>
+                <span className="mb-1 block text-[11.5px] font-medium text-ink-3">Cỡ chữ (in Word/PDF)</span>
                 <div className="flex rounded-md bg-surface-2 p-0.5">
                   {(
                     [
-                      { id: '14', label: 'Gọn (14)' },
-                      { id: '15', label: 'Chuẩn (15)' },
-                      { id: '16.5', label: 'Rộng (16.5)' },
+                      { id: '14', label: '11pt' },
+                      { id: '15', label: '12pt' },
+                      { id: '16.5', label: '13pt' },
                     ] as Array<{ id: DocSizeChoice; label: string }>
                   ).map((s) => (
                     <button
@@ -143,7 +154,106 @@ export function DocSettingsDialog({
             </div>
           </section>
 
-          {/* 2. Two-Column Official Exam Header Builder */}
+          {/* 2. Page Layout, Margins, Page Numbers & Watermark */}
+          <section className="space-y-2.5 border-t border-line pt-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="flex items-center gap-1.5 text-[12px] font-semibold tracking-wide text-ink-3 uppercase">
+                <Layout className="size-3.5 text-accent" /> Trang A4, lề &amp; dấu trang
+              </h3>
+              <div className="flex flex-wrap gap-1">
+                {MARGIN_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => patch({ margins: { ...preset.margins } })}
+                    className="rounded border border-line bg-surface-2 px-2 py-0.5 text-[11px] text-ink-2 hover:border-line-strong hover:text-ink"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-5 gap-2 text-[12px]">
+              <div>
+                <span className="text-[11px] text-ink-3">Hướng giấy</span>
+                <select
+                  value={settings.orientation}
+                  onChange={(e) =>
+                    patch({ orientation: e.target.value === 'landscape' ? 'landscape' : 'portrait' })
+                  }
+                  className="mt-0.5 h-8 w-full rounded-md border border-line bg-surface-2 px-2 text-[12px] text-ink outline-none focus:border-accent"
+                >
+                  <option value="portrait">Dọc</option>
+                  <option value="landscape">Ngang</option>
+                </select>
+              </div>
+              {(
+                [
+                  ['top', 'Trên (mm)'],
+                  ['bottom', 'Dưới (mm)'],
+                  ['left', 'Trái (mm)'],
+                  ['right', 'Phải (mm)'],
+                ] as Array<[keyof DocMarginsMm, string]>
+              ).map(([key, label]) => (
+                <label key={key} className="block">
+                  <span className="text-[11px] text-ink-3">{label}</span>
+                  <input
+                    type="number"
+                    min={8}
+                    max={40}
+                    value={settings.margins[key]}
+                    onChange={(e) => patchMargin(key, e.target.value)}
+                    className="mt-0.5 h-8 w-full rounded-md border border-line bg-surface-2 px-2 text-ink outline-none focus:border-accent focus:bg-surface"
+                  />
+                </label>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 pt-0.5 text-[12px]">
+              <label className="block">
+                <span className="text-[11px] text-ink-3">Tiền tố chân trang (tuỳ chọn)</span>
+                <input
+                  value={settings.footerPrefix}
+                  onChange={(e) => patch({ footerPrefix: e.target.value })}
+                  placeholder="VD: Mã đề 101"
+                  className="mt-0.5 h-8 w-full rounded-md border border-line bg-surface-2 px-2.5 text-ink outline-none focus:border-accent focus:bg-surface"
+                />
+              </label>
+              <label className="block">
+                <span className="text-[11px] text-ink-3">Watermark chìm (tuỳ chọn)</span>
+                <input
+                  value={settings.watermark}
+                  onChange={(e) => patch({ watermark: e.target.value })}
+                  placeholder="VD: DỰ THẢO / TÊN TRƯỜNG"
+                  className="mt-0.5 h-8 w-full rounded-md border border-line bg-surface-2 px-2.5 text-ink outline-none focus:border-accent focus:bg-surface"
+                />
+              </label>
+            </div>
+
+            <div className="flex flex-wrap gap-4 pt-0.5 text-[12px] text-ink-2">
+              <label className="inline-flex cursor-pointer items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={settings.showPageNumbers}
+                  onChange={(e) => patch({ showPageNumbers: e.target.checked })}
+                  className="size-3.5 accent-accent"
+                />
+                <span>Đánh số trang (Trang 1 / 4) khi xuất PDF &amp; Word</span>
+              </label>
+              <label className="inline-flex cursor-pointer items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={settings.showRuler}
+                  onChange={(e) => patch({ showRuler: e.target.checked })}
+                  className="size-3.5 accent-accent"
+                />
+                <span>Hiện thước kẻ ngang A4 (cm)</span>
+              </label>
+            </div>
+          </section>
+
+          {/* 3. Two-Column Official Exam Header Builder */}
           <section className="space-y-2.5 border-t border-line pt-4">
             <div className="flex items-center justify-between">
               <h3 className="flex items-center gap-1.5 text-[12px] font-semibold tracking-wide text-ink-3 uppercase">
@@ -213,7 +323,7 @@ export function DocSettingsDialog({
             </div>
           </section>
 
-          {/* 3. Custom AI Context Instructions */}
+          {/* 4. Custom AI Context Instructions */}
           <section className="space-y-1.5 border-t border-line pt-4">
             <h3 className="flex items-center gap-1.5 text-[12px] font-semibold tracking-wide text-ink-3 uppercase">
               <Sparkles className="size-3.5 text-accent" /> Quy ước cố định cho AI trong đề này
@@ -232,7 +342,23 @@ export function DocSettingsDialog({
           </section>
         </div>
 
-        <div className="flex justify-end border-t border-line px-5 py-3">
+        <div className="flex items-center justify-between border-t border-line px-5 py-3">
+          {onSaveAsDefault ? (
+            <button
+              type="button"
+              onClick={() => {
+                void onSaveAsDefault(settings);
+                setSavedDefault(true);
+                setTimeout(() => setSavedDefault(false), 2200);
+              }}
+              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-line bg-surface-2 px-3 text-[12px] font-medium text-ink-2 hover:border-line-strong hover:text-ink"
+            >
+              {savedDefault ? <Check className="size-3.5 text-emerald-600" /> : null}
+              <span>{savedDefault ? 'Đã lưu mặc định' : 'Lưu làm mặc định cho đề mới'}</span>
+            </button>
+          ) : (
+            <div />
+          )}
           <button
             type="button"
             onClick={onClose}

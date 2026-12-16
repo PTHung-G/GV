@@ -17,6 +17,8 @@ import {
   Coins,
   FilePlus2,
   FileText,
+  FileUp,
+  FolderOpen,
   Gamepad2,
   Layers,
   LayoutGrid,
@@ -25,6 +27,7 @@ import {
   LogOut,
   Search,
   ShieldCheck,
+  Table2,
   Users,
 } from 'lucide-react';
 import { useAuth } from '@/lib/auth-context';
@@ -47,8 +50,9 @@ type NavItem = {
 const PRIMARY: NavItem[] = [
   { href: '/hub', label: 'Sảnh tính năng', Icon: LayoutGrid },
   { href: '/my-exams', label: 'Đề thi của tôi', Icon: FileText, also: ['/doc'] },
+  { href: '/chuyen-doi', label: 'Chuyển PDF / Ảnh', Icon: FileUp },
+  { href: '/ma-tran', label: 'Ma trận đề thi', Icon: Table2 },
   { href: '/question-bank', label: 'Kho câu hỏi', Icon: BookOpen },
-  { href: '/games', label: 'Trò chơi lớp học', Icon: Gamepad2 },
   { href: '/exam-releases', label: 'Bộ mã đề', Icon: Layers },
   { href: '/grading', label: 'Chấm bài thi', Icon: ClipboardCheck },
   { href: '/classes', label: 'Quản lý lớp', Icon: Users },
@@ -56,7 +60,9 @@ const PRIMARY: NavItem[] = [
 
 const SECONDARY: NavItem[] = [
   { href: '/exams', label: 'Đề thi cộng đồng', Icon: Library },
+  { href: '/library', label: 'Kho tài liệu', Icon: FolderOpen },
   { href: '/memory', label: 'Trí nhớ trợ lý', Icon: Brain },
+  { href: '/games', label: 'Trò chơi lớp học', Icon: Gamepad2 },
 ];
 
 export function Sidebar() {

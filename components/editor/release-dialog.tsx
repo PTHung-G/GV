@@ -7,6 +7,8 @@ import {
   ChevronRight,
   ExternalLink,
   FileDown,
+  FileSpreadsheet,
+  FolderArchive,
   Loader2,
   Printer,
   Shuffle,
@@ -15,8 +17,11 @@ import {
   X,
 } from 'lucide-react';
 import { basePath } from '@/lib/api-url';
-import { downloadDocx, safeDocxFilename } from '@/lib/docx-export';
-import { downloadPdf } from '@/lib/pdf-download';
+import { printFontStackForChoice } from '@/lib/doc-settings';
+import { downloadDocx, exportDocxBuffer, safeDocxFilename } from '@/lib/docx-export';
+import { downloadPdf, exportPdfBlob } from '@/lib/pdf-download';
+import { downloadXlsxSheet } from '@/lib/roster';
+import { Dropdown } from '@/components/ui/dropdown';
 import { examContentHash } from '@/lib/exam-revision';
 import { parsePoints, type AnswerKeyQuestion } from '@/lib/grading/rubric';
 import { RubricEditorDialog, seedQuestionsFromHtml } from './rubric-editor-dialog';
@@ -43,7 +48,7 @@ type Summary = {
   variantCount?: number;
 };
 
-const CODE_COUNTS = Array.from({ length: 12 }, (_, index) => index + 1);
+const CODE_COUNTS = Array.from({ length: 30 }, (_, index) => index + 1);
 const PAGE_BREAK = '<div class="page-break" data-page-break></div>';
 const RECIPE_LABELS: Record<RecipeId, string> = {
   'square-root': 'Căn bậc hai số học',
@@ -107,7 +112,7 @@ export function ReleaseDialog({
   const [previewView, setPreviewView] = useState<'paper' | 'key' | 'mapping'>('paper');
   const [selectedCode, setSelectedCode] = useState('');
   const [compareQuestion, setCompareQuestion] = useState<number | null>(null);
-  const [busy, setBusy] = useState<'' | 'ai-key' | 'preview' | 'publish' | 'docx' | 'replacements'>('');
+  const [busy, setBusy] = useState<'' | 'ai-key' | 'preview' | 'publish' | 'docx' | 'zip' | 'replacements'>('');
   const [error, setError] = useState('');
   const [releases, setReleases] = useState<Summary[]>([]);
   const [published, setPublished] = useState<{ id: string; title: string } | null>(null);
@@ -461,20 +466,23 @@ export function ReleaseDialog({
   }, [variant]);
 
   const previewHtml = useMemo(() => {
+    const printOpts = snapshot.docSettings ? { settings: snapshot.docSettings } : {};
     if (variant && previewView === 'key') {
       return exportPrintHtml(
         `${snapshot.title} — Đáp án & Barem Mã ${variant.code}`,
         answerVariantHtml(variant.code, variantKeyHtml),
+        printOpts,
       );
     }
     if (variant) {
       return exportPrintHtml(
         `${snapshot.title} — Mã đề ${variant.code}`,
         studentVariantHtml(variant.code, variant.examHtml),
+        printOpts,
       );
     }
-    return exportPrintHtml(snapshot.title, cleanStudentContent);
-  }, [variant, previewView, variantKeyHtml, snapshot.title, cleanStudentContent]);
+    return exportPrintHtml(snapshot.title, cleanStudentContent, printOpts);
+  }, [variant, previewView, variantKeyHtml, snapshot.title, snapshot.docSettings, cleanStudentContent]);
 
   const canGenerate = !busy && !pdfBusy && validCodes && Boolean(snapshot.sourceExamId && snapshot.content.trim()) &&
     (!replacementSelections.length || (reviewRows !== null && pendingReplacements === 0));
@@ -501,7 +509,12 @@ export function ReleaseDialog({
       const content = preview.variants.map(({ code, examHtml, answerKey }) => kind === 'exam'
         ? studentVariantHtml(code, examHtml)
         : answerVariantHtml(code, renderAnswerKeyHtml(answerKey, document))).join(PAGE_BREAK);
-      await downloadPdf({ title, html: exportPrintHtml(title, content) });
+      await downloadPdf({
+        title,
+        html: exportPrintHtml(title, content, { settings: snapshot.docSettings }),
+        showPageNumbers: snapshot.docSettings?.showPageNumbers ?? true,
+        fontFamily: snapshot.docSettings ? printFontStackForChoice(snapshot.docSettings.font) : undefined,
+      });
     } catch (error) {
       setError(error instanceof Error ? error.message : 'Không tạo được tệp PDF.');
     } finally {
@@ -509,15 +522,124 @@ export function ReleaseDialog({
     }
   };
 
-  const downloadBundleWord = async () => {
+  const downloadBundleWord = async (kind: 'exam' | 'key' = 'exam') => {
     if (!preview) return;
     setBusy('docx');
     setError('');
     try {
-      const content = preview.variants.map(v => studentVariantHtml(v.code, v.examHtml)).join(PAGE_BREAK);
-      await downloadDocx({ title: snapshot.title, filename: safeDocxFilename(`${snapshot.title} - Bo ma de`), html: content });
+      const content = preview.variants
+        .map((v) =>
+          kind === 'exam'
+            ? studentVariantHtml(v.code, v.examHtml)
+            : answerVariantHtml(v.code, renderAnswerKeyHtml(v.answerKey, document)),
+        )
+        .join(PAGE_BREAK);
+      const suffix = kind === 'key' ? ' - Dap an bo ma de' : ' - Bo ma de';
+      await downloadDocx({
+        title: `${snapshot.title}${kind === 'key' ? ' — Đáp án' : ''}`,
+        filename: safeDocxFilename(`${snapshot.title}${suffix}`),
+        html: content,
+        settings: snapshot.docSettings,
+        showPageNumbers: snapshot.docSettings?.showPageNumbers ?? true,
+      });
     } catch {
       setError('Không tạo được tệp Word của bộ mã.');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const downloadMasterKeyExcel = () => {
+    if (!preview || !preview.variants.length) return;
+    const hasKeys = preview.variants.some((v) => v.answerKey.length > 0);
+    if (!hasKeys) {
+      setError('Chưa có bảng đáp án để xuất Excel. Hãy tạo hoặc nhập đáp án trước.');
+      return;
+    }
+    const maxLen = Math.max(...preview.variants.map((v) => v.answerKey.length));
+    const header = ['Câu', 'Dạng', ...preview.variants.map((v) => `Mã ${v.code}`)];
+    const typeLabel = (t?: string) =>
+      t === 'tf' ? 'Đúng/Sai' : t === 'short' ? 'TL ngắn' : t === 'essay' ? 'Tự luận' : 'TN';
+    const rows: string[][] = [header];
+    for (let i = 0; i < maxLen; i += 1) {
+      const refQ = preview.variants[0].answerKey[i];
+      const lbl = refQ
+        ? refQ.sectionNo
+          ? `P${refQ.sectionNo} - ${refQ.label}`
+          : refQ.label
+        : `Câu ${i + 1}`;
+      rows.push([
+        lbl,
+        typeLabel(refQ?.type),
+        ...preview.variants.map((v) => v.answerKey[i]?.answer ?? ''),
+      ]);
+    }
+    const base = safeDocxFilename(snapshot.title).replace(/\.docx$/i, '');
+    downloadXlsxSheet({
+      filename: `${base}-bang-dap-an-tong-hop.xlsx`,
+      sheetName: 'BangDapAn',
+      rows,
+      colWidths: [14, 11, ...preview.variants.map(() => 10)],
+    });
+  };
+
+  const downloadBundleZip = async (format: 'docx' | 'pdf') => {
+    if (!preview || !preview.variants.length) return;
+    setBusy('zip');
+    setError('');
+    try {
+      const { zipSync } = await import('fflate');
+      const files: Record<string, Uint8Array> = {};
+      const base = safeDocxFilename(snapshot.title).replace(/\.docx$/i, '');
+      const showNums = snapshot.docSettings?.showPageNumbers ?? true;
+      for (const v of preview.variants) {
+        const examBody = studentVariantHtml(v.code, v.examHtml);
+        if (format === 'docx') {
+          files[`De-${v.code}.docx`] = await exportDocxBuffer({
+            title: `${snapshot.title} — Mã đề ${v.code}`,
+            html: examBody,
+            settings: snapshot.docSettings,
+            showPageNumbers: showNums,
+            footerPrefix: `Mã đề ${v.code}`,
+          });
+          if (v.answerKey.length > 0) {
+            files[`DapAn-${v.code}.docx`] = await exportDocxBuffer({
+              title: `${snapshot.title} — Đáp án Mã ${v.code}`,
+              html: answerVariantHtml(v.code, renderAnswerKeyHtml(v.answerKey, document)),
+              settings: snapshot.docSettings,
+              showPageNumbers: showNums,
+              footerPrefix: `Đáp án Mã ${v.code}`,
+            });
+          }
+        } else {
+          const pdfBlob = await exportPdfBlob({
+            title: `${snapshot.title} — Mã đề ${v.code}`,
+            html: exportPrintHtml(`${snapshot.title} — Mã đề ${v.code}`, examBody, {
+              settings: snapshot.docSettings,
+            }),
+            showPageNumbers: showNums,
+            footerPrefix: `Mã đề ${v.code}`,
+            fontFamily: snapshot.docSettings
+              ? printFontStackForChoice(snapshot.docSettings.font)
+              : undefined,
+          });
+          files[`De-${v.code}.pdf`] = new Uint8Array(await pdfBlob.arrayBuffer());
+        }
+      }
+      const zipped = zipSync(files, { level: 6 });
+      const copy = new Uint8Array(zipped.byteLength);
+      copy.set(zipped);
+      const blob = new Blob([copy.buffer], { type: 'application/zip' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${base}-${preview.variants.length}-ma-${format}.zip`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Không đóng gói được tệp ZIP.');
     } finally {
       setBusy('');
     }
@@ -658,7 +780,7 @@ export function ReleaseDialog({
                         className="mt-1 h-9 w-full rounded-md border border-line bg-surface px-2.5 text-[13px] text-ink outline-none focus:border-accent" />
                     </label>
                     {!validCodes ? (
-                      <p className="text-[12px] text-danger">Nhập 1–12 mã riêng biệt, mỗi mã tối đa 24 ký tự gồm chữ, số, gạch ngang hoặc gạch dưới.</p>
+                      <p className="text-[12px] text-danger">Nhập 1–30 mã riêng biệt, mỗi mã tối đa 24 ký tự gồm chữ, số, gạch ngang hoặc gạch dưới.</p>
                     ) : null}
                     {parsedCodes.length === 1 ? (
                       <label className="flex items-center gap-2 text-[12px]">
@@ -1322,6 +1444,8 @@ export function ReleaseDialog({
                     void downloadDocx({
                       title: `${published.title}${artifact === 'key' ? ' — Đáp án' : ''}`,
                       html: bodyHtml,
+                      settings: snapshot.docSettings,
+                      showPageNumbers: snapshot.docSettings?.showPageNumbers ?? true,
                     }).catch(() => setError('Không tạo được tệp Word (.docx).'));
                   }}
                   className="inline-flex h-9 items-center gap-1.5 rounded-md border border-line-strong bg-surface px-3.5 text-[13px] font-medium text-ink hover:bg-surface-3 disabled:opacity-40"
@@ -1339,7 +1463,15 @@ export function ReleaseDialog({
                     artifact === 'key' ? ' — Đáp án' : artifact === 'sheet' ? ' — Phiếu OMR' : '';
                   setPdfBusy(true);
                   setError('');
-                  void downloadPdf({ title: `${published.title}${suffix}`, html: printHtml })
+                  void downloadPdf({
+                    title: `${published.title}${suffix}`,
+                    html: printHtml,
+                    showPageNumbers:
+                      artifact === 'sheet' ? false : (snapshot.docSettings?.showPageNumbers ?? true),
+                    fontFamily: snapshot.docSettings
+                      ? printFontStackForChoice(snapshot.docSettings.font)
+                      : undefined,
+                  })
                     .catch((err) =>
                       setError(err instanceof Error ? err.message : 'Không tạo được tệp PDF.'),
                     )
@@ -1363,7 +1495,73 @@ export function ReleaseDialog({
               ) : null}
               {preview ? (
                 <>
-                  <button type="button" disabled={!!busy || pdfBusy} onClick={() => void downloadBundleWord()}
+                  <Dropdown
+                    align="end"
+                    placement="above"
+                    className="w-64 p-1"
+                    trigger={({ toggle }) => (
+                      <button
+                        type="button"
+                        disabled={!!busy || pdfBusy}
+                        onClick={toggle}
+                        className="inline-flex h-9 items-center gap-1.5 rounded-md border border-line bg-surface px-3 text-[12px] font-medium text-ink hover:bg-surface-2 disabled:opacity-40"
+                      >
+                        {busy === 'zip' ? <Loader2 className="size-4 animate-spin" /> : <FolderArchive className="size-4 text-accent" />}
+                        <span>ZIP / Excel đáp án</span>
+                        <ChevronDown className="size-3.5 text-ink-3" />
+                      </button>
+                    )}
+                  >
+                    {(close) => (
+                      <div className="space-y-0.5 text-[12.5px]">
+                        <button
+                          type="button"
+                          onClick={() => { close(); void downloadBundleZip('docx'); }}
+                          className="flex w-full items-center gap-2 rounded-sm px-2.5 py-1.5 text-left text-ink hover:bg-surface-2"
+                        >
+                          <FolderArchive className="size-3.5 text-accent" />
+                          <span>ZIP tách từng file Word (.docx)</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => { close(); void downloadBundleZip('pdf'); }}
+                          className="flex w-full items-center gap-2 rounded-sm px-2.5 py-1.5 text-left text-ink hover:bg-surface-2"
+                        >
+                          <FolderArchive className="size-3.5 text-ink-3" />
+                          <span>ZIP tách từng file PDF (.pdf)</span>
+                        </button>
+                        {preview.variants.some((v) => v.answerKey.length > 0) ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => { close(); void downloadBundleWord('key'); }}
+                              className="flex w-full items-center gap-2 rounded-sm px-2.5 py-1.5 text-left text-ink hover:bg-surface-2"
+                            >
+                              <FileDown className="size-3.5 text-ink-3" />
+                              <span>Word cả bộ đáp án (.docx)</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => { close(); void downloadBundlePdf('key'); }}
+                              className="flex w-full items-center gap-2 rounded-sm px-2.5 py-1.5 text-left text-ink hover:bg-surface-2"
+                            >
+                              <FileDown className="size-3.5 text-ink-3" />
+                              <span>PDF cả bộ đáp án (.pdf)</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => { close(); downloadMasterKeyExcel(); }}
+                              className="flex w-full items-center gap-2 rounded-sm px-2.5 py-1.5 text-left text-emerald-700 hover:bg-surface-2"
+                            >
+                              <FileSpreadsheet className="size-3.5" />
+                              <span>Excel bảng đáp án tổng hợp (.xlsx)</span>
+                            </button>
+                          </>
+                        ) : null}
+                      </div>
+                    )}
+                  </Dropdown>
+                  <button type="button" disabled={!!busy || pdfBusy} onClick={() => void downloadBundleWord('exam')}
                     className="inline-flex h-9 items-center gap-1.5 rounded-md border border-line px-3 text-[12px] font-medium text-ink hover:bg-surface-2 disabled:opacity-40">
                     {busy === 'docx' ? <Loader2 className="size-4 animate-spin" /> : null}
                     Word cả bộ đề

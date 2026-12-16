@@ -28,7 +28,7 @@ function validateRequest(input: ReleaseSuggestionRequest) {
   if (!input || typeof input.sourceExamId !== 'string' || !input.sourceExamId ||
     typeof input.content !== 'string' || !input.content.trim() || input.content.length > 160000 ||
     typeof input.title !== 'string' || input.title.length > 300 ||
-    !Array.isArray(input.codes) || input.codes.length < 1 || input.codes.length > 12 ||
+    !Array.isArray(input.codes) || input.codes.length < 1 || input.codes.length > 30 ||
     input.codes.some(code => typeof code !== 'string' || !RELEASE_CODE_RE.test(code)) ||
     new Set(input.codes).size !== input.codes.length ||
     !Array.isArray(input.selections) || input.selections.length < 1 || input.selections.length > 200 ||

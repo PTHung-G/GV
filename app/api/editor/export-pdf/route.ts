@@ -177,11 +177,24 @@ export async function POST(req: NextRequest) {
       req.headers.get('x-real-ip') ||
       req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
       'unknown';
-    enforceRateLimit('editor-export-pdf', user?.id ?? `ip:${ip}`, 15, 60_000);
+    enforceRateLimit('editor-export-pdf', user?.id ?? `ip:${ip}`, 60, 60_000);
 
-    const body = await readJson<{ html?: unknown; title?: unknown }>(req);
+    const body = await readJson<{
+      html?: unknown;
+      title?: unknown;
+      showPageNumbers?: unknown;
+      footerPrefix?: unknown;
+      fontFamily?: unknown;
+    }>(req);
     const rawHtml = typeof body.html === 'string' ? body.html.trim() : '';
     const title = typeof body.title === 'string' ? body.title.trim() : 'tai-lieu-a4';
+    const showPageNumbers = body.showPageNumbers === true;
+    const footerPrefix =
+      typeof body.footerPrefix === 'string' ? body.footerPrefix.trim().slice(0, 60) : '';
+    const rawFont = typeof body.fontFamily === 'string' ? body.fontFamily.trim().slice(0, 80) : '';
+    const footerFont = /^[A-Za-z0-9 ,'"-]+$/.test(rawFont)
+      ? rawFont
+      : "'Times New Roman', Times, serif";
     if (!rawHtml) {
       throw new HttpError(400, 'Không có nội dung HTML để xuất PDF.', 'empty_html');
     }
@@ -196,7 +209,10 @@ export async function POST(req: NextRequest) {
       ? browserOrigin.origin
       : req.nextUrl.origin;
     const fullHtml = preparePrintHtml(rawHtml, documentOrigin);
-    const cacheKey = createHash('sha256').update(fullHtml).digest('hex');
+    const cacheKey = createHash('sha256')
+      .update(fullHtml)
+      .update(JSON.stringify({ showPageNumbers, footerPrefix, footerFont }))
+      .digest('hex');
     const cached = getCachedPdf(cacheKey);
     const filename = safeFileName(title);
     if (cached) {
@@ -239,10 +255,20 @@ export async function POST(req: NextRequest) {
         });
         await page.emulateMedia({ media: 'print' });
         await page.goto(PRINT_URL.href, { waitUntil: 'load', timeout: 20_000 });
+        const escFooter = (s: string) =>
+          s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+        const prefixHtml = footerPrefix ? `${escFooter(footerPrefix)} — ` : '';
         return await page.pdf({
           format: 'A4',
           printBackground: true,
           preferCSSPageSize: true,
+          ...(showPageNumbers
+            ? {
+                displayHeaderFooter: true,
+                headerTemplate: '<div></div>',
+                footerTemplate: `<div style="width:100%;font-size:9pt;font-family:${footerFont};color:#333;text-align:center;padding:0 15mm 3mm;">${prefixHtml}Trang <span class="pageNumber"></span> / <span class="totalPages"></span></div>`,
+              }
+            : {}),
         });
       } finally {
         await context.close();

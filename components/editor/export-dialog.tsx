@@ -2,12 +2,15 @@
 
 import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FileDown, GraduationCap, Layers, Loader2, Printer, Sparkles, X } from 'lucide-react';
+import { ChevronDown, FileDown, GraduationCap, Layers, Loader2, Printer, Sparkles, X } from 'lucide-react';
 import { basePath } from '@/lib/api-url';
+import { printFontStackForChoice } from '@/lib/doc-settings';
 import { exportKeyStatus, exportPrintHtml, type ExportSnapshot } from '@/lib/editor-export';
 import { splitEmbeddedAnswerKey } from '@/lib/exam-answer-split';
-import { downloadDocx } from '@/lib/docx-export';
+import { downloadDocx, safeDocxFilename } from '@/lib/docx-export';
+import { downloadTextFile, exportExamToLatex, exportExamToMarkdown } from '@/lib/exam-text-export';
 import { downloadPdf } from '@/lib/pdf-download';
+import { Dropdown } from '@/components/ui/dropdown';
 import type { AnswerKeyQuestion } from '@/lib/grading/rubric';
 import { detectSheetCountsFromHtml, RubricEditorDialog } from './rubric-editor-dialog';
 import { cn } from '@/lib/utils';
@@ -29,6 +32,8 @@ export function ExportDialog({
 }) {
   const [artifact, setArtifact] = useState<Artifact>('exam');
   const [reviewedKey, setReviewedKey] = useState(true);
+  const [includeExplanations, setIncludeExplanations] = useState(false);
+  const [warning, setWarning] = useState('');
   const detected = useMemo(
     () => detectSheetCountsFromHtml(snapshot.content, snapshot.answerKey?.answerKeyQuestions),
     [snapshot.content, snapshot.answerKey?.answerKeyQuestions],
@@ -121,7 +126,10 @@ export function ExportDialog({
       const res = await fetch(basePath('/api/exam-answer-key'), {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ exam: { title: snapshot.title, content: snapshot.content } }),
+        body: JSON.stringify({
+          exam: { title: snapshot.title, content: snapshot.content },
+          includeExplanations,
+        }),
       });
       const data = (await res.json()) as {
         codes?: Array<{ questions?: AnswerKeyQuestion[] }>;
@@ -147,13 +155,14 @@ export function ExportDialog({
 
   const html = useMemo(() => {
     if (artifact === 'sheet') return sheet;
+    const printOpts = snapshot.docSettings ? { settings: snapshot.docSettings } : {};
     if (artifact === 'key') {
       return keyAllowed
-        ? exportPrintHtml(`${snapshot.title} — Đáp án & barem`, snapshot.answerKey?.content ?? '')
+        ? exportPrintHtml(`${snapshot.title} — Đáp án & barem`, snapshot.answerKey?.content ?? '', printOpts)
         : '';
     }
-    return exportPrintHtml(snapshot.title, cleanStudentContent);
-  }, [artifact, sheet, keyAllowed, snapshot.title, snapshot.answerKey?.content, cleanStudentContent]);
+    return exportPrintHtml(snapshot.title, cleanStudentContent, printOpts);
+  }, [artifact, sheet, keyAllowed, snapshot.title, snapshot.answerKey?.content, snapshot.docSettings, cleanStudentContent]);
 
   const switchArtifact = (next: Artifact) => {
     setArtifact(next);
@@ -339,6 +348,12 @@ export function ExportDialog({
             </p>
           ) : null}
 
+          {warning ? (
+            <p className="mb-3 rounded-md border border-warn-line bg-warn-soft px-3 py-2 text-[12px] text-warn">
+              {warning}
+            </p>
+          ) : null}
+
           <div className="min-h-0 flex-1 overflow-hidden rounded-md border border-line bg-surface-2">
             {artifact === 'key' && !keyAllowed ? (
               <div className="grid h-full place-items-center p-6 text-center">
@@ -351,6 +366,17 @@ export function ExportDialog({
                   <p className="text-[12.5px] leading-relaxed text-ink-3">
                     Bấm nút bên dưới để AI tự động giải toàn bộ các câu trắc nghiệm, Đúng/Sai và lập thang điểm tự luận trong vài giây.
                   </p>
+                  {onSaveAnswerKey ? (
+                    <label className="inline-flex cursor-pointer items-center justify-center gap-2 text-[12px] text-ink-2">
+                      <input
+                        type="checkbox"
+                        checked={includeExplanations}
+                        onChange={(e) => setIncludeExplanations(e.target.checked)}
+                        className="size-3.5 accent-accent"
+                      />
+                      <span>Kèm lời giải chi tiết cho câu trắc nghiệm &amp; Đúng/Sai</span>
+                    </label>
+                  ) : null}
                   <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                     {onSaveAnswerKey ? (
                       <>
@@ -424,31 +450,121 @@ export function ExportDialog({
               Đóng
             </button>
             {artifact !== 'sheet' ? (
-              <button
-                type="button"
-                disabled={docxBusy || (artifact === 'key' && !keyAllowed)}
-                onClick={() => {
-                  const targetHtml =
-                    artifact === 'key' ? (snapshot.answerKey?.content ?? '') : cleanStudentContent;
-                  const targetTitle =
-                    artifact === 'key' ? `${snapshot.title} — Đáp án` : snapshot.title;
-                  if (!targetHtml.trim()) return;
-                  triggerSilentBankSync();
-                  setDocxBusy(true);
-                  setError('');
-                  void downloadDocx({ title: targetTitle, html: targetHtml })
-                    .catch(() => setError('Không tạo được tệp Word (.docx). Vui lòng thử lại.'))
-                    .finally(() => setDocxBusy(false));
-                }}
-                className="inline-flex h-9 items-center gap-1.5 rounded-md border border-line-strong bg-surface px-3.5 text-[13px] font-medium text-ink hover:bg-surface-3 disabled:opacity-40"
-              >
-                {docxBusy ? (
-                  <Loader2 className="size-4 animate-spin" />
-                ) : (
-                  <FileDown className="size-4" />
-                )}
-                <span>Tải Word (.docx)</span>
-              </button>
+              <div className="inline-flex items-center">
+                <button
+                  type="button"
+                  disabled={docxBusy || (artifact === 'key' && !keyAllowed)}
+                  onClick={() => {
+                    const targetHtml =
+                      artifact === 'key' ? (snapshot.answerKey?.content ?? '') : cleanStudentContent;
+                    const targetTitle =
+                      artifact === 'key' ? `${snapshot.title} — Đáp án` : snapshot.title;
+                    if (!targetHtml.trim()) return;
+                    triggerSilentBankSync();
+                    setDocxBusy(true);
+                    setError('');
+                    setWarning('');
+                    const notes: string[] = [];
+                    void downloadDocx({
+                      title: targetTitle,
+                      html: targetHtml,
+                      settings: snapshot.docSettings,
+                      showPageNumbers: snapshot.docSettings?.showPageNumbers ?? true,
+                      onWarning: (msg) => notes.push(msg),
+                    })
+                      .then(() => {
+                        if (notes.length) setWarning(notes.slice(0, 3).join(' • '));
+                      })
+                      .catch(() => setError('Không tạo được tệp Word (.docx). Vui lòng thử lại.'))
+                      .finally(() => setDocxBusy(false));
+                  }}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-l-md border border-line-strong bg-surface px-3.5 text-[13px] font-medium text-ink hover:bg-surface-3 disabled:opacity-40"
+                >
+                  {docxBusy ? (
+                    <Loader2 className="size-4 animate-spin" />
+                  ) : (
+                    <FileDown className="size-4" />
+                  )}
+                  <span>Tải Word (.docx)</span>
+                </button>
+                <Dropdown
+                  align="end"
+                  placement="above"
+                  className="w-64 p-1"
+                  trigger={({ toggle }) => (
+                    <button
+                      type="button"
+                      aria-label="Chọn định dạng xuất khác"
+                      disabled={docxBusy || (artifact === 'key' && !keyAllowed)}
+                      onClick={toggle}
+                      className="inline-flex h-9 items-center justify-center rounded-r-md border border-l-0 border-line-strong bg-surface px-2 text-ink-2 hover:bg-surface-3 hover:text-ink disabled:opacity-40"
+                    >
+                      <ChevronDown className="size-4" />
+                    </button>
+                  )}
+                >
+                  {(close) => {
+                    const targetHtml =
+                      artifact === 'key' ? (snapshot.answerKey?.content ?? '') : cleanStudentContent;
+                    const targetTitle =
+                      artifact === 'key' ? `${snapshot.title} — Đáp án` : snapshot.title;
+                    const baseName = safeDocxFilename(targetTitle).replace(/\.docx$/i, '');
+                    return (
+                      <div className="space-y-0.5 text-[12.5px]">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            close();
+                            if (!targetHtml.trim()) return;
+                            triggerSilentBankSync();
+                            setDocxBusy(true);
+                            setError('');
+                            setWarning('Mẹo MathType: mở file Word vừa tải, bôi đen (Ctrl+A) rồi nhấn Alt+\\ (Toggle TeX) để chuyển toàn bộ sang MathType.');
+                            void downloadDocx({
+                              title: targetTitle,
+                              html: targetHtml,
+                              filename: `${baseName}-mathtype-tex.docx`,
+                              settings: snapshot.docSettings,
+                              showPageNumbers: snapshot.docSettings?.showPageNumbers ?? true,
+                              mathMode: 'latex',
+                            })
+                              .catch(() => setError('Không tạo được tệp Word (.docx).'))
+                              .finally(() => setDocxBusy(false));
+                          }}
+                          className="flex w-full flex-col rounded-sm px-2.5 py-1.5 text-left text-ink hover:bg-surface-2"
+                        >
+                          <span className="font-medium">Word cho MathType (giữ $LaTeX$)</span>
+                          <span className="text-[11px] text-ink-3">Dùng Toggle TeX (Alt+\) trong Word</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            close();
+                            if (!targetHtml.trim()) return;
+                            downloadTextFile(exportExamToLatex(targetTitle, targetHtml), `${baseName}.tex`, 'application/x-tex;charset=utf-8');
+                          }}
+                          className="flex w-full flex-col rounded-sm px-2.5 py-1.5 text-left text-ink hover:bg-surface-2"
+                        >
+                          <span className="font-medium">LaTeX (.tex)</span>
+                          <span className="text-[11px] text-ink-3">Tương thích Overleaf / MiKTeX</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            close();
+                            if (!targetHtml.trim()) return;
+                            downloadTextFile(exportExamToMarkdown(targetTitle, targetHtml), `${baseName}.md`, 'text/markdown;charset=utf-8');
+                          }}
+                          className="flex w-full flex-col rounded-sm px-2.5 py-1.5 text-left text-ink hover:bg-surface-2"
+                        >
+                          <span className="font-medium">Markdown (.md)</span>
+                          <span className="text-[11px] text-ink-3">Gọn nhẹ, giữ nguyên $LaTeX$</span>
+                        </button>
+                      </div>
+                    );
+                  }}
+                </Dropdown>
+              </div>
             ) : null}
             <button
               type="button"
@@ -460,7 +576,16 @@ export function ExportDialog({
                   artifact === 'key' ? ' — Đáp án' : artifact === 'sheet' ? ' — Phiếu OMR' : '';
                 setPdfBusy(true);
                 setError('');
-                void downloadPdf({ title: `${snapshot.title}${suffix}`, html })
+                void downloadPdf({
+                  title: `${snapshot.title}${suffix}`,
+                  html,
+                  showPageNumbers:
+                    artifact === 'sheet' ? false : (snapshot.docSettings?.showPageNumbers ?? true),
+                  footerPrefix: artifact === 'sheet' ? '' : (snapshot.docSettings?.footerPrefix ?? ''),
+                  fontFamily: snapshot.docSettings
+                    ? printFontStackForChoice(snapshot.docSettings.font)
+                    : undefined,
+                })
                   .catch((err) =>
                     setError(err instanceof Error ? err.message : 'Không tạo được tệp PDF. Vui lòng thử lại.'),
                   )

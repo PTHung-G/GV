@@ -1,16 +1,24 @@
 import { basePath } from '@/lib/api-url';
 
-export async function downloadPdf({
-  title,
-  html,
-}: {
+export type PdfExportOptions = {
   title: string;
   html: string;
-}): Promise<void> {
+  showPageNumbers?: boolean;
+  footerPrefix?: string;
+  fontFamily?: string;
+};
+
+export async function exportPdfBlob({
+  title,
+  html,
+  showPageNumbers,
+  footerPrefix,
+  fontFamily,
+}: PdfExportOptions): Promise<Blob> {
   const res = await fetch(basePath('/api/editor/export-pdf'), {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ title, html }),
+    body: JSON.stringify({ title, html, showPageNumbers, footerPrefix, fontFamily }),
   });
 
   if (!res.ok) {
@@ -18,9 +26,13 @@ export async function downloadPdf({
     throw new Error(err?.error || 'Không tạo được tệp PDF.');
   }
 
-  const blob = await res.blob();
+  return res.blob();
+}
+
+export async function downloadPdf(options: PdfExportOptions): Promise<void> {
+  const blob = await exportPdfBlob(options);
   const url = URL.createObjectURL(blob);
-  const cleanName = (title || 'tai-lieu')
+  const cleanName = (options.title || 'tai-lieu')
     .replace(/[\\/:*?"<>|]+/g, '-')
     .trim()
     .slice(0, 80);

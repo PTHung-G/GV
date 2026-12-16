@@ -964,6 +964,37 @@ math-field::part(menu-toggle) {
   box-shadow: 0 0 0 2px var(--color-accent-soft);
 }
 
+/* Handwritten dotted answer lines for essay exams */
+.doc-page .doc-dotted-lines {
+  margin: 0.25em 0 0.55em;
+  user-select: all;
+}
+.doc-page .doc-dotted-line {
+  border-bottom: 1px dotted #64748b;
+  height: 1.6em;
+  width: 100%;
+}
+
+/* Inline MathType / unsupported WMF placeholder warning */
+.doc-page .doc-mathtype-warn {
+  display: inline-block;
+  padding: 0 5px;
+  border: 1px dashed #d97706;
+  border-radius: 3px;
+  background-color: #fffbeb;
+  color: #92400e;
+  font-size: 0.86em;
+}
+
+/* Answer explanation block inside Answer Key */
+.doc-page .doc-explanation {
+  margin: 0.2em 0 0.5em;
+  padding: 0.25em 0.65em;
+  border-left: 2.5px solid var(--color-accent);
+  background-color: color-mix(in srgb, var(--color-accent-soft) 35%, transparent);
+  font-size: 0.94em;
+}
+
 /* Visible affordance while content is wider than the toolbar row (the circle
    otherwise hides the overflow because its corners are rounded). */
 [role="toolbar"] [data-scrollable="true"] > div {

@@ -143,6 +143,7 @@ export function EditorToolbar({
   onInsert,
   onPageBreak,
   onOpenFigure,
+  onOpenMathVisual,
   onUndo,
   onRedo,
   canUndo = true,
@@ -160,6 +161,7 @@ export function EditorToolbar({
   onInsert: (snippet: string) => void;
   onPageBreak: () => void;
   onOpenFigure: () => void;
+  onOpenMathVisual?: (mode: 'graph' | 'bbt' | 'solid3d') => void;
   onUndo?: () => void;
   onRedo?: () => void;
   canUndo?: boolean;
@@ -315,7 +317,7 @@ export function EditorToolbar({
               <ImageIcon />
             </ToolButton>
 
-            <TableMenu onInsert={onInsert} />
+            <TableMenu onInsert={onInsert} onOpenMathVisual={onOpenMathVisual} />
 
             <ToolButton
               label="Công thức trong dòng ($...$)"
@@ -453,7 +455,13 @@ function MenuButton({
   );
 }
 
-function TableMenu({ onInsert }: { onInsert: (snippet: string) => void }) {
+function TableMenu({
+  onInsert,
+  onOpenMathVisual,
+}: {
+  onInsert: (snippet: string) => void;
+  onOpenMathVisual?: (mode: 'graph' | 'bbt' | 'solid3d') => void;
+}) {
   return (
     <Dropdown
       align="start"
@@ -499,15 +507,40 @@ function TableMenu({ onInsert }: { onInsert: (snippet: string) => void }) {
           <button
             type="button"
             onClick={() => {
-              onInsert(
-                '<table><tbody><tr><th>$x$</th><td>$-\\infty$</td><td>&nbsp;</td><td>$+\\infty$</td></tr><tr><th>$y&apos;$</th><td>&nbsp;</td><td>$0$</td><td>&nbsp;</td></tr><tr><th>$y$</th><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td></tr></tbody></table><p><br></p>',
-              );
               close();
+              if (onOpenMathVisual) {
+                onOpenMathVisual('bbt');
+              } else {
+                onInsert(
+                  '<table><tbody><tr><th>$x$</th><td>$-\\infty$</td><td>&nbsp;</td><td>$+\\infty$</td></tr><tr><th>$y&apos;$</th><td>&nbsp;</td><td>$0$</td><td>&nbsp;</td></tr><tr><th>$y$</th><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td></tr></tbody></table><p><br></p>',
+                );
+              }
             }}
             className="flex w-full items-center rounded-md px-2.5 py-1.5 text-left text-ink hover:bg-surface-3"
           >
-            Chèn bảng biến thiên
+            Dựng bảng biến thiên (SVG)
           </button>
+          <div className="my-1 border-t border-line pt-1">
+            <p className="px-2 pb-1 text-[10.5px] font-semibold tracking-wide text-ink-4 uppercase">
+              Dòng kẻ chấm tự luận
+            </p>
+            <div className="grid grid-cols-3 gap-1 px-1">
+              {[4, 8, 12].map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  onClick={() => {
+                    const lines = Array.from({ length: n }, () => '<div class="doc-dotted-line">&nbsp;</div>').join('');
+                    onInsert(`<div class="doc-dotted-lines" data-lines="${n}">${lines}</div><p><br></p>`);
+                    close();
+                  }}
+                  className="rounded-sm bg-surface-2 px-2 py-1 text-center text-[11.5px] text-ink-2 hover:bg-surface-3 hover:text-ink"
+                >
+                  {n} dòng
+                </button>
+              ))}
+            </div>
+          </div>
           <div className="my-1 border-t border-line pt-1">
             <p className="px-2 pb-1 text-[10.5px] font-semibold tracking-wide text-ink-4 uppercase">
               Tại ô đang chọn

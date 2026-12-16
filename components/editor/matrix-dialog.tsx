@@ -1,5 +1,6 @@
 'use client';
 import { useEffect, useState } from 'react';
+import { Sparkles } from 'lucide-react';
 import { MatrixImportPanel } from './matrix-import-panel';
 import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
@@ -11,10 +12,12 @@ import {
   numberLabel,
   totals,
   validTemplate,
+  type ExamMatrix,
   type MatrixBinding,
   type MatrixTemplate,
   type SpecRow,
 } from '@/lib/exam-matrix';
+import { levelBreakdown, MATRIX_PRESETS } from '@/lib/matrix-presets';
 import type { MatrixFinding } from '@/lib/matrix-audit';
 
 const input =
@@ -44,6 +47,7 @@ export function MatrixDialog({
   owner,
   grade,
   subject,
+  inline = false,
   onBind,
   onCreate,
   onReview,
@@ -52,13 +56,14 @@ export function MatrixDialog({
   binding?: MatrixBinding;
   findings: MatrixFinding[];
   notice: string;
-  reviewing:boolean;
+  reviewing: boolean;
   owner?: string;
   grade: string;
   subject: string;
-  onBind: (binding?: MatrixBinding) => void;
+  inline?: boolean;
+  onBind?: (binding?: MatrixBinding) => void;
   onCreate: (template: MatrixTemplate) => void;
-  onReview: () => void;
+  onReview?: () => void;
   onClose: () => void;
 }) {
   function blank(): MatrixTemplate {
@@ -78,6 +83,11 @@ export function MatrixDialog({
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
+  const [aiGenOpen, setAiGenOpen] = useState(false);
+  const [aiTopics, setAiTopics] = useState('');
+  const [aiStandard, setAiStandard] = useState<'cv7991' | 'thpt2025' | 'tt27'>('cv7991');
+  const [aiDuration, setAiDuration] = useState('45 phút');
+  const [aiGenBusy, setAiGenBusy] = useState(false);
   useEffect(() => {
     let live = true;
     async function load() {
@@ -105,6 +115,45 @@ export function MatrixDialog({
   }, [owner]);
   const { matrix: m } = draft;
   const count = totals(m);
+  const breakdown = levelBreakdown(m);
+
+  async function generateByAi() {
+    if (!m.subject.trim() || !m.grade.trim() || !aiTopics.trim()) {
+      setError('Điền Môn, Lớp và danh sách chủ đề/chương trước khi nhờ AI tạo ma trận.');
+      return;
+    }
+    if (!discard()) return;
+    setAiGenBusy(true);
+    setError('');
+    setMessage('');
+    try {
+      const res = await fetch(basePath('/api/exam-matrices/generate'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: m.title.trim() || undefined,
+          subject: m.subject.trim(),
+          grade: m.grade.trim(),
+          duration: aiDuration,
+          topics: aiTopics.trim(),
+          standard: aiStandard,
+          totalPoints: 10,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { matrix?: ExamMatrix; error?: string; message?: string };
+      if (!res.ok || !data.matrix) {
+        throw new Error(data.message || data.error || 'AI chưa tạo được ma trận.');
+      }
+      setDraft({ ...blank(), matrix: data.matrix });
+      setDirty(true);
+      setAiGenOpen(false);
+      setMessage('AI đã dựng xong ma trận & bản đặc tả. Kiểm tra lại số câu/điểm rồi bấm Lưu mẫu.');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Không tạo được ma trận bằng AI.');
+    } finally {
+      setAiGenBusy(false);
+    }
+  }
   function change(matrix: typeof m) {
     setDraft({ ...draft, matrix });
     setDirty(true);
@@ -172,28 +221,30 @@ export function MatrixDialog({
       setBusy(false);
     }
   }
-  return (
-    <Dialog
-      open
-      onClose={() => {
-        if (!busy && discard()) onClose();
-      }}
-      labelledBy="matrix-title"
-      className="max-w-4xl"
-    >
+  const bodyContent = (
+    <>
       <header className="mb-4 flex items-center justify-between gap-2">
-        <h2 id="matrix-title" className="text-lg font-semibold">
-          Ma trận và bản đặc tả
-        </h2>
-        <Button
-          variant="ghost"
-          disabled={busy}
-          onClick={() => {
-            if (discard()) onClose();
-          }}
-        >
-          Đóng
-        </Button>
+        <div>
+          <h2 id="matrix-title" className="text-lg font-semibold">
+            Ma trận và bản đặc tả
+          </h2>
+          {inline ? (
+            <p className="text-xs text-ink-3">
+              Hỗ trợ chuẩn CV 7991 (40/30/30), THPT 2025 và Thông tư 27 · Xuất Word bảng gộp nhiều tầng chuẩn Bộ GD.
+            </p>
+          ) : null}
+        </div>
+        {!inline ? (
+          <Button
+            variant="ghost"
+            disabled={busy}
+            onClick={() => {
+              if (discard()) onClose();
+            }}
+          >
+            Đóng
+          </Button>
+        ) : null}
       </header>
       <div className="mb-4 flex gap-2 border-b border-line pb-3">
         <Button
@@ -256,7 +307,7 @@ export function MatrixDialog({
                     </details>
                   )}
                 </div>
-                {f.key && f.signature && (
+                {f.key && f.signature && onBind && (
                   <Button
                     size="sm"
                     variant="outline"
@@ -277,27 +328,115 @@ export function MatrixDialog({
             ))}
           </ul>
           <div className="mt-4 flex flex-wrap gap-2">
-            <Button
-              variant="outline"
-              disabled={reviewing} onClick={onReview}
-            >
-              {reviewing?'Đang rà nội dung…':'Nhờ AI rà nội dung'}
-            </Button>
-            <Button
-              variant="ghost"
-              onClick={() => {
-                if (discard()) {
-                  onBind(undefined);
-                  onClose();
-                }
-              }}
-            >
-              Gỡ khỏi đề
-            </Button>
+            {onReview ? (
+              <Button
+                variant="outline"
+                disabled={reviewing} onClick={onReview}
+              >
+                {reviewing?'Đang rà nội dung…':'Nhờ AI rà nội dung'}
+              </Button>
+            ) : null}
+            {onBind ? (
+              <Button
+                variant="ghost"
+                onClick={() => {
+                  if (discard()) {
+                    onBind(undefined);
+                    onClose();
+                  }
+                }}
+              >
+                Gỡ khỏi đề
+              </Button>
+            ) : null}
           </div>
         </>
       ) : (
-        <fieldset disabled={busy} className="space-y-4">
+        <fieldset disabled={busy || aiGenBusy} className="space-y-4">
+          {/* Official MOET starter presets + AI generator toggle */}
+          <div className="rounded-lg border border-line bg-surface-2/60 p-3 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-ink-2">Mẫu chuẩn Bộ GD-ĐT (10 điểm):</span>
+              <Button
+                type="button"
+                size="sm"
+                variant={aiGenOpen ? 'secondary' : 'outline'}
+                onClick={() => setAiGenOpen((v) => !v)}
+              >
+                <Sparkles className="mr-1 size-3.5 text-accent" />
+                AI tự sinh ma trận
+              </Button>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {MATRIX_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  title={preset.description}
+                  onClick={() => {
+                    if (!discard()) return;
+                    setDraft({
+                      ...blank(),
+                      matrix: preset.build(m.subject, m.grade),
+                    });
+                    setDirty(true);
+                    setMessage(`Đã nạp mẫu "${preset.label}". Bạn có thể sửa tên chủ đề và yêu cầu cần đạt.`);
+                    setError('');
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-line bg-surface px-2.5 py-1 text-xs font-medium text-ink hover:border-accent/60 hover:bg-accent-soft/40"
+                >
+                  <span>{preset.label}</span>
+                  <span className="rounded bg-surface-2 px-1 py-0.5 text-[10px] text-ink-3">{preset.badge}</span>
+                </button>
+              ))}
+            </div>
+            {aiGenOpen ? (
+              <div className="mt-2 space-y-2 rounded-md border border-accent/30 bg-surface p-3">
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-2">
+                  <label className="text-xs font-medium">
+                    Khung chuẩn
+                    <select
+                      className={input}
+                      value={aiStandard}
+                      onChange={(e) => setAiStandard(e.target.value as 'cv7991' | 'thpt2025' | 'tt27')}
+                    >
+                      <option value="cv7991">CV 7991 (40% NB · 30% TH · 30% VD)</option>
+                      <option value="thpt2025">Cấu trúc TN THPT 2025 (12 TN · 4 Đ/S · 6 TLN)</option>
+                      <option value="tt27">Thông tư 27 · Tiểu học (Mức 1–2–3)</option>
+                    </select>
+                  </label>
+                  <label className="text-xs font-medium">
+                    Thời gian làm bài
+                    <input
+                      className={input}
+                      value={aiDuration}
+                      onChange={(e) => setAiDuration(e.target.value)}
+                      placeholder="VD: 45 phút / 90 phút"
+                    />
+                  </label>
+                </div>
+                <label className="block text-xs font-medium">
+                  Các chương / chủ đề &amp; phạm vi kiến thức
+                  <textarea
+                    rows={2}
+                    className={`${input} mt-0.5 resize-none`}
+                    value={aiTopics}
+                    onChange={(e) => setAiTopics(e.target.value)}
+                    placeholder="VD: Chương 1: Ứng dụng đạo hàm (đơn điệu, cực trị, GTLN-GTNN, tiệm cận); Chương 2: Vectơ trong không gian…"
+                  />
+                </label>
+                <div className="flex justify-end gap-2">
+                  <Button type="button" size="sm" variant="ghost" onClick={() => setAiGenOpen(false)}>
+                    Đóng
+                  </Button>
+                  <Button type="button" size="sm" disabled={aiGenBusy} onClick={() => void generateByAi()}>
+                    {aiGenBusy ? 'AI đang dựng ma trận…' : 'Tạo ma trận bằng AI'}
+                  </Button>
+                </div>
+              </div>
+            ) : null}
+          </div>
+
           <MatrixImportPanel onImport={(title,rows)=>{
             if(!discard())return false;
             setDraft({...blank(),matrix:{title,subject:m.subject,grade:m.grade,rows}});
@@ -445,12 +584,24 @@ export function MatrixDialog({
             >
               Thêm dòng
             </Button>
-            <span className="text-sm">
+            <span className="text-sm font-medium">
               {Number.isFinite(count.points) && Number.isFinite(count.count)
                 ? count.count + ' câu · ' + numberLabel(count.points) + ' điểm'
                 : ''}
             </span>
           </div>
+          {breakdown.length > 0 ? (
+            <div className="flex flex-wrap gap-1.5 text-[11.5px]">
+              {breakdown.map((b) => (
+                <span
+                  key={b.level}
+                  className="rounded-full border border-line bg-surface-2 px-2.5 py-0.5 text-ink-2"
+                >
+                  <b>{b.level}:</b> {b.count} câu · {numberLabel(b.points)}đ ({numberLabel(b.pct)}%)
+                </span>
+              ))}
+            </div>
+          ) : null}
           <p className="text-xs text-ink-3">
             ¹ Phần tính theo thứ tự trên đề. Điền 0 nếu đề không chia phần.
           </p>
@@ -484,21 +635,23 @@ export function MatrixDialog({
             >
               Xuất Word
             </Button>
-            <Button
-              variant="outline"
-              onClick={() =>
-                void run(async () => {
-                  const t = await save();
-                  const same =
-                    binding?.template.id === t.id &&
-                    binding.template.revision === t.revision;
-                  onBind(same ? binding : { template: t, approved: {} });
-                  setTab('audit');
-                })
-              }
-            >
-              Áp dụng cho đề này
-            </Button>
+            {onBind ? (
+              <Button
+                variant="outline"
+                onClick={() =>
+                  void run(async () => {
+                    const t = await save();
+                    const same =
+                      binding?.template.id === t.id &&
+                      binding.template.revision === t.revision;
+                    onBind(same ? binding : { template: t, approved: {} });
+                    setTab('audit');
+                  })
+                }
+              >
+                Áp dụng cho đề này
+              </Button>
+            ) : null}
             <Button
               onClick={() => void run(async () => onCreate(await save()))}
             >
@@ -507,6 +660,23 @@ export function MatrixDialog({
           </div>
         </fieldset>
       )}
+    </>
+  );
+
+  if (inline) {
+    return <div className="rounded-xl border border-line bg-surface p-5 shadow-[var(--shadow-xs)]">{bodyContent}</div>;
+  }
+
+  return (
+    <Dialog
+      open
+      onClose={() => {
+        if (!busy && discard()) onClose();
+      }}
+      labelledBy="matrix-title"
+      className="max-w-4xl"
+    >
+      {bodyContent}
     </Dialog>
   );
 }

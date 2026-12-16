@@ -5,6 +5,7 @@ import {
   Check,
   Copy,
   Eye,
+  Globe2,
   Link2,
   Loader2,
   MessageSquare,
@@ -14,6 +15,7 @@ import {
 import { Dialog } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { basePath } from '@/lib/api-url';
+import { GRADES, SUBJECTS } from '@/lib/site';
 import { useAuth } from '@/lib/auth-context';
 
 type ShareComment = {
@@ -54,6 +56,46 @@ export function ShareDialog({
   const [includeAnswerKey, setIncludeAnswerKey] = useState(false);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState('');
+  const [pubSubject, setPubSubject] = useState('toan');
+  const [pubGrade, setPubGrade] = useState(9);
+  const [pubDuration, setPubDuration] = useState(45);
+  const [pubStandard, setPubStandard] = useState('CV 7991');
+  const [pubBusy, setPubBusy] = useState(false);
+  const [pubStatus, setPubStatus] = useState<{ status: string; slug: string } | null>(null);
+  const [pubError, setPubError] = useState('');
+
+  const publishToCommunity = async () => {
+    if (!user) return;
+    setPubBusy(true);
+    setPubError('');
+    try {
+      const res = await fetch(basePath('/api/community-exams'), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          docId,
+          title: docTitle,
+          subject: pubSubject,
+          grade: pubGrade,
+          durationMinutes: pubDuration,
+          examStandard: pubStandard,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        submission?: { status: string; slug: string };
+        error?: string;
+        message?: string;
+      };
+      if (!res.ok || !data.submission) {
+        throw new Error(data.message || data.error || 'Không gửi được đề lên kho cộng đồng.');
+      }
+      setPubStatus(data.submission);
+    } catch (err) {
+      setPubError(err instanceof Error ? err.message : 'Không gửi được đề.');
+    } finally {
+      setPubBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (!open || !user) return;
@@ -302,6 +344,70 @@ export function ShareDialog({
               </div>
             </div>
           )}
+
+          {/* Community library self-publish */}
+          <div className="mt-4 rounded-lg border border-line bg-surface-2/50 p-3">
+            <p className="flex items-center gap-1.5 text-xs font-semibold text-ink">
+              <Globe2 className="size-3.5 text-accent" />
+              Đóng góp vào Kho đề cộng đồng (/exams)
+            </p>
+            <p className="mt-0.5 text-[11.5px] text-ink-3">
+              Chia sẻ đề công khai cho giáo viên cả nước (đáp án tự động tách riêng; đề chờ quản trị viên duyệt trước khi hiển thị).
+            </p>
+            <div className="mt-2 grid grid-cols-2 gap-1.5 sm:grid-cols-4 text-[11.5px]">
+              <select
+                value={pubSubject}
+                onChange={(e) => setPubSubject(e.target.value)}
+                aria-label="Môn học"
+                className="h-8 rounded-md border border-line bg-surface px-2 text-ink"
+              >
+                {SUBJECTS.map((s) => (
+                  <option key={s.id} value={s.id}>{s.label}</option>
+                ))}
+              </select>
+              <select
+                value={pubGrade}
+                onChange={(e) => setPubGrade(Number(e.target.value))}
+                aria-label="Khối lớp"
+                className="h-8 rounded-md border border-line bg-surface px-2 text-ink"
+              >
+                {GRADES.map((g) => (
+                  <option key={g} value={g}>Lớp {g}</option>
+                ))}
+              </select>
+              <input
+                type="number"
+                min={5}
+                max={240}
+                value={pubDuration}
+                onChange={(e) => setPubDuration(Number(e.target.value) || 45)}
+                aria-label="Thời gian (phút)"
+                className="h-8 rounded-md border border-line bg-surface px-2 text-ink"
+              />
+              <input
+                value={pubStandard}
+                onChange={(e) => setPubStandard(e.target.value)}
+                placeholder="CV 7991"
+                aria-label="Chuẩn đề"
+                className="h-8 rounded-md border border-line bg-surface px-2 text-ink"
+              />
+            </div>
+            {pubError ? <p className="mt-1.5 text-[11.5px] text-danger">{pubError}</p> : null}
+            {pubStatus ? (
+              <p className="mt-2 text-[12px] font-medium text-emerald-700">
+                {pubStatus.status === 'approved'
+                  ? `Đã đăng công khai tại /exams/${pubStatus.slug}`
+                  : 'Đã gửi duyệt thành công! Đề sẽ hiển thị công khai sau khi được phê duyệt.'}
+              </p>
+            ) : (
+              <div className="mt-2 flex justify-end">
+                <Button size="sm" variant="outline" disabled={pubBusy} onClick={() => void publishToCommunity()}>
+                  {pubBusy ? <Loader2 className="mr-1 size-3.5 animate-spin" /> : <Globe2 className="mr-1 size-3.5" />}
+                  Gửi duyệt đăng cộng đồng
+                </Button>
+              </div>
+            )}
+          </div>
         </div>
       )}
     </Dialog>

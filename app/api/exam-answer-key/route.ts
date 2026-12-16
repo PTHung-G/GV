@@ -121,7 +121,11 @@ export async function POST(req: NextRequest) {
     return jsonError(error);
   }
 
-  let body: { exam?: { title?: string; content?: string }; chatContext?: AnswerKeyChatContext };
+  let body: {
+    exam?: { title?: string; content?: string };
+    chatContext?: AnswerKeyChatContext;
+    includeExplanations?: boolean;
+  };
   try {
     body = await req.json();
   } catch {
@@ -180,12 +184,16 @@ export async function POST(req: NextRequest) {
       ...(chat ? [`Yêu cầu của giáo viên trong lượt chat này: ${chat.prompt}`] : []),
       ...[...notes, ...libraryNotes].map((note) => `Ngữ liệu và ghi chú tham khảo:\n${note}`),
     ].join('\n\n');
+    const includeExplanations = body.includeExplanations === true;
+    const explanationRule = includeExplanations
+      ? '\nYÊU CẦU ĐẶC BIỆT: Với MỌI câu "mc", "tf" và "short", BẮT BUỘC thêm trường "explanation": chuỗi giải thích/lời giải chi tiết ngắn gọn (1–4 câu, dùng LaTeX $...$, với câu "tf" giải thích nhanh từng ý a), b), c), d)). KHÔNG dùng "steps" cho "mc"/"tf"/"short" — chỉ đặt lời giải vào "explanation".'
+      : '';
     const { questions, model } = await withAiUsageContext(
-      { userId: user.id, feature: 'answer-key', endpoint: '/api/exam-answer-key', meta: { expectedCount } },
+      { userId: user.id, feature: 'answer-key', endpoint: '/api/exam-answer-key', meta: { expectedCount, includeExplanations } },
       () => solveAndCompareKey({
         plan, exam: compacted, reasoning: chat?.reasoning === 'fast' || chat?.reasoning === 'deep' ? chat.reasoning : 'balanced', signal: req.signal, parseQuestions,
         primaryMessages: [
-          { role: 'system', content: SYSTEM + '\n' + (getAgentSkill('answer_key_extractor')?.instructions ?? '') + '\nƯu tiên điểm in sẵn và phân bổ phần điểm còn lại. Áp dụng yêu cầu của giáo viên trong hội thoại.' },
+          { role: 'system', content: SYSTEM + explanationRule + '\n' + (getAgentSkill('answer_key_extractor')?.instructions ?? '') + '\nƯu tiên điểm in sẵn và phân bổ phần điểm còn lại. Áp dụng yêu cầu của giáo viên trong hội thoại.' },
           ...history, { role: 'user', content: userPrompt },
         ],
       }),
@@ -228,6 +236,7 @@ function parseQuestions(text: string): Question[] {
             answer?: unknown;
             statements?: unknown;
             points?: unknown;
+            explanation?: unknown;
             steps?: unknown;
             sectionNo?: unknown;
             displayNo?: unknown;
@@ -242,6 +251,11 @@ function parseQuestions(text: string): Question[] {
           const displayNo = Number.isInteger(Number(q.displayNo)) && Number(q.displayNo) > 0 ? Number(q.displayNo) : undefined;
           const meta = { ...(sectionNo ? { sectionNo } : {}), ...(displayNo ? { displayNo } : {}) };
           const points = q.points == null ? undefined : String(q.points).trim();
+          const explanation =
+            typeof q.explanation === 'string' && q.explanation.trim()
+              ? q.explanation.trim().slice(0, 1500)
+              : undefined;
+          const expMeta = explanation ? { explanation } : {};
 
           const steps = Array.isArray(q.steps)
             ? q.steps
@@ -265,6 +279,7 @@ function parseQuestions(text: string): Question[] {
               answer: formatTfStatements(st),
               statements: st,
               ...(points ? { points } : {}),
+              ...expMeta,
               ...meta,
             };
           }
@@ -275,17 +290,17 @@ function parseQuestions(text: string): Question[] {
           if (q.type === 'short') {
             const normalized = normalizeShortValue(answer);
             if (!normalized) return null;
-            return { type: 'short', label, answer: normalized, ...(points ? { points } : {}), ...meta };
+            return { type: 'short', label, answer: normalized, ...(points ? { points } : {}), ...expMeta, ...meta };
           }
 
           if (q.type !== 'essay' && !steps.length) {
             const st = parseTfStatements(q.statements ?? answer);
             if (st) {
-              return { type: 'tf', label, answer: formatTfStatements(st), statements: st, ...(points ? { points } : {}), ...meta };
+              return { type: 'tf', label, answer: formatTfStatements(st), statements: st, ...(points ? { points } : {}), ...expMeta, ...meta };
             }
             const letter = answer.toUpperCase();
             if (/^[A-D]$/.test(letter)) {
-              return { ...(q.type === 'mc' ? { type: 'mc' as const } : {}), label, answer: letter, ...(points ? { points } : {}), ...meta };
+              return { ...(q.type === 'mc' ? { type: 'mc' as const } : {}), label, answer: letter, ...(points ? { points } : {}), ...expMeta, ...meta };
             }
             return null;
           }

@@ -3,14 +3,20 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Copy, Download, Loader2, Pencil, Share2 } from 'lucide-react';
+import { ArrowLeft, Bookmark, ChevronDown, Copy, Download, Loader2, Pencil, Share2 } from 'lucide-react';
 import type { CommunityExam } from '@/lib/community-exams';
 import { subjectLabel } from '@/lib/site';
+import { basePath } from '@/lib/api-url';
 import { useAuth } from '@/lib/auth-context';
 import { useDocs } from '@/lib/docs-store';
+import { downloadDocx, safeDocxFilename } from '@/lib/docx-export';
+import { downloadTextFile, exportExamToLatex } from '@/lib/exam-text-export';
+import { exportPrintHtml } from '@/lib/editor-export';
+import { downloadPdf } from '@/lib/pdf-download';
 import { sanitize } from '@/lib/editor-model';
 import { renderMathInHtml } from '@/lib/math';
 import { examContentHash } from '@/lib/exam-revision';
+import { Dropdown } from '@/components/ui/dropdown';
 import { ExamsShell } from './exams-shell';
 
 export function ExamDetail({ exam }: { exam: CommunityExam }) {
@@ -20,6 +26,65 @@ export function ExamDetail({ exam }: { exam: CommunityExam }) {
   const [busy, setBusy] = useState(false);
   const pendingCopy = useRef(false);
   const [copied, setCopied] = useState(false);
+  const [bookmarked, setBookmarked] = useState(false);
+  const [dlBusy, setDlBusy] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    const localKey = 'sdt.communityBookmarks.v1';
+    try {
+      const saved = JSON.parse(window.localStorage.getItem(localKey) ?? '[]');
+      if (Array.isArray(saved) && saved.includes(exam.slug)) setBookmarked(true);
+    } catch {
+      /* ignore */
+    }
+    if (user) {
+      fetch(basePath('/api/community-exams/bookmarks'), { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d: { slugs?: string[] } | null) => {
+          if (active && Array.isArray(d?.slugs)) {
+            setBookmarked(d.slugs.includes(exam.slug));
+          }
+        })
+        .catch(() => {});
+    }
+    return () => {
+      active = false;
+    };
+  }, [exam.slug, user]);
+
+  const toggleBookmark = async () => {
+    const localKey = 'sdt.communityBookmarks.v1';
+    if (user) {
+      try {
+        const res = await fetch(basePath('/api/community-exams/bookmarks'), {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ slug: exam.slug }),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as { bookmarked: boolean };
+          setBookmarked(data.bookmarked);
+          return;
+        }
+      } catch {
+        /* fallback */
+      }
+    }
+    setBookmarked((prev) => {
+      const next = !prev;
+      try {
+        const cur = JSON.parse(window.localStorage.getItem(localKey) ?? '[]');
+        const set = new Set<string>(Array.isArray(cur) ? cur : []);
+        if (next) set.add(exam.slug);
+        else set.delete(exam.slug);
+        window.localStorage.setItem(localKey, JSON.stringify([...set]));
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  };
 
   const renderedHtml = useMemo(
     () => (exam.content ? renderMathInHtml(sanitize(exam.content)) : ''),
@@ -99,13 +164,19 @@ export function ExamDetail({ exam }: { exam: CommunityExam }) {
         <div className="min-w-0 max-w-3xl">
           <h1 className="font-display text-3xl leading-tight font-semibold tracking-tight">{exam.title}</h1>
           <div className="mt-4 flex flex-wrap items-center gap-2 text-[13px] text-ink-2">
-            <span className="rounded-md bg-surface-3 px-2 py-[3px] text-xs font-medium text-ink">
+            <Link
+              href={`/exams/mon/${exam.subject}`}
+              className="rounded-md bg-surface-3 px-2 py-[3px] text-xs font-medium text-ink hover:bg-accent-soft hover:text-accent"
+            >
               {subjectLabel(exam.subject)}
-            </span>
+            </Link>
             {exam.grade > 0 ? (
-              <span className="rounded-md bg-surface-3 px-2 py-[3px] text-xs font-medium text-ink">
+              <Link
+                href={`/exams/mon/${exam.subject}/lop-${exam.grade}`}
+                className="rounded-md bg-surface-3 px-2 py-[3px] text-xs font-medium text-ink hover:bg-accent-soft hover:text-accent"
+              >
                 Lớp {exam.grade}
-              </span>
+              </Link>
             ) : null}
             <span className="rounded-md bg-accent-soft px-2 py-[3px] text-xs font-medium text-accent tabular-nums">
               {exam.questionCount} câu{exam.durationMinutes ? ` · ${exam.durationMinutes} phút` : ''}
@@ -135,20 +206,117 @@ export function ExamDetail({ exam }: { exam: CommunityExam }) {
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            onClick={() => void toggleBookmark()}
+            aria-pressed={bookmarked}
+            className={`inline-flex h-10 items-center gap-1.5 rounded-md border px-3 text-[13.5px] font-medium transition-colors ${
+              bookmarked
+                ? 'border-accent bg-accent-soft text-accent'
+                : 'border-line-strong bg-white text-ink hover:bg-surface-2'
+            }`}
+          >
+            <Bookmark className={`size-4 ${bookmarked ? 'fill-current' : ''}`} aria-hidden />
+            {bookmarked ? 'Đã lưu' : 'Lưu đề'}
+          </button>
+          <button
+            type="button"
             onClick={share}
             className="inline-flex h-10 items-center gap-2 rounded-md border border-line-strong bg-white px-3.5 text-[14px] font-medium hover:bg-surface-2"
           >
             <Share2 className="size-4" aria-hidden />
             {copied ? 'Đã sao liên kết' : 'Chia sẻ'}
           </button>
-          <button
-            type="button"
-            onClick={() => window.print()}
-            className="inline-flex h-10 items-center gap-2 rounded-md border border-line-strong bg-white px-3.5 text-[14px] font-medium hover:bg-surface-2"
+          <Dropdown
+            align="end"
+            className="w-60 p-1"
+            trigger={({ toggle }) => (
+              <button
+                type="button"
+                disabled={dlBusy}
+                onClick={toggle}
+                className="inline-flex h-10 items-center gap-1.5 rounded-md border border-line-strong bg-white px-3.5 text-[14px] font-medium hover:bg-surface-2 disabled:opacity-50"
+              >
+                {dlBusy ? <Loader2 className="size-4 animate-spin" /> : <Download className="size-4" aria-hidden />}
+                <span>Tải xuống</span>
+                <ChevronDown className="size-3.5 text-ink-3" />
+              </button>
+            )}
           >
-            <Download className="size-4" aria-hidden />
-            In bản xem trước
-          </button>
+            {(close) => {
+              const rawHtml =
+                exam.content ??
+                exam.preview.map((l, i) => (i === 0 ? `<h1>${escapeHtml(l)}</h1>` : `<p>${escapeHtml(l)}</p>`)).join('\n');
+              const base = safeDocxFilename(exam.title).replace(/\.docx$/i, '');
+              return (
+                <div className="space-y-0.5 text-[12.5px]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      close();
+                      setDlBusy(true);
+                      void downloadDocx({ title: exam.title, html: rawHtml, showPageNumbers: true }).finally(() =>
+                        setDlBusy(false),
+                      );
+                    }}
+                    className="flex w-full items-center justify-between rounded-sm px-2.5 py-1.5 text-left text-ink hover:bg-surface-2"
+                  >
+                    <span>Word (.docx · Equation)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      close();
+                      setDlBusy(true);
+                      void downloadDocx({
+                        title: exam.title,
+                        filename: `${base}-mathtype-tex.docx`,
+                        html: rawHtml,
+                        showPageNumbers: true,
+                        mathMode: 'latex',
+                      }).finally(() => setDlBusy(false));
+                    }}
+                    className="flex w-full items-center justify-between rounded-sm px-2.5 py-1.5 text-left text-ink hover:bg-surface-2"
+                  >
+                    <span>Word cho MathType ($LaTeX$)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      close();
+                      setDlBusy(true);
+                      void downloadPdf({
+                        title: exam.title,
+                        html: exportPrintHtml(exam.title, rawHtml),
+                        showPageNumbers: true,
+                      }).finally(() => setDlBusy(false));
+                    }}
+                    className="flex w-full items-center justify-between rounded-sm px-2.5 py-1.5 text-left text-ink hover:bg-surface-2"
+                  >
+                    <span>Tải PDF (.pdf)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      close();
+                      downloadTextFile(exportExamToLatex(exam.title, rawHtml), `${base}.tex`);
+                    }}
+                    className="flex w-full items-center justify-between rounded-sm px-2.5 py-1.5 text-left text-ink hover:bg-surface-2"
+                  >
+                    <span>LaTeX (.tex)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      close();
+                      window.print();
+                    }}
+                    className="flex w-full items-center justify-between rounded-sm border-t border-line/70 px-2.5 py-1.5 text-left text-ink-2 hover:bg-surface-2"
+                  >
+                    <span>In nhanh</span>
+                  </button>
+                </div>
+              );
+            }}
+          </Dropdown>
           <button
             type="button"
             onClick={handleCopy}

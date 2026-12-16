@@ -363,6 +363,8 @@ export type AnswerKeyQuestion = {
   answer: string;
   points?: string;
   reviewNotes?: string[];
+  /** Optional concise step-by-step explanation for MC / TF / Short questions. */
+  explanation?: string;
   steps?: AnswerKeyStep[];
   statements?: TfStatements;
   scoringRule?: 'moet-2025' | 'equal';

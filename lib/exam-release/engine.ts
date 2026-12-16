@@ -37,8 +37,16 @@ const H_SECTION_RE = /^(?:PHẦN|Phần|SECTION)\s/u;
 const Q_MARKER_RE = /^(?:Câu|Bài)\s+(\d+)(?:\s*\([^)]*điểm\))?\s*[.:)]/iu;
 const Q_NESTED_RE = /(?:^|\n)\s*(?:Câu|Bài)\s+\d+(?:\s*\([^)]*điểm\))?\s*[.:)]/iu;
 const CHOICE_LABEL_RE = /^\s*([A-D])\s*[.):：]/u;
-const OPTION_REFERENCE_RE = /(?<![\p{L}\p{N}])[A-D]\s*(?:và|hoặc|,|đều|and\b|or\b)/iu;
-const EXPLICIT_REFERENCE_RE = /(?:(?:đáp án|phương án|lựa chọn|ý|mệnh đề|phát biểu)\s+[A-D](?![\p{L}\p{N}])|tất cả|cả bốn|cả ba|cả hai|ở trên|nêu trên|câu\s+\d+|(?:all|none|both)\s+of\s+the\s+(?:above|below)|(?:options?|answers?)\s+[A-D]\b)/iu;
+const OPTION_REFERENCE_RE =
+  /(?:(?<![\p{L}\p{N}])(?:Cả\s+)?[A-D]\s*(?:,|và|hoặc|&)\s*[A-D](?:(?:\s*(?:,|và|hoặc|&)\s*[A-D])*)\s*(?:đều\s+(?:đúng|sai|hợp lý|chính xác)|$|[.,;!?])|(?<![\p{L}\p{N}])[A-D]\s+đều\s+(?:đúng|sai|hợp lý|chính xác))/u;
+const STEM_REFERENCE_RE =
+  /(?:(?:đáp án|phương án|lựa chọn|mệnh đề|phát biểu)\s+[A-D](?![\p{L}\p{N}])|(?<![\p{L}\p{N}])câu\s+\d+(?![\p{L}\p{N}])|(?:options?|answers?)\s+[A-D]\b)/iu;
+const OPTION_ANCHOR_RE =
+  /(?:tất cả\s+(?:các\s+)?(?:đáp án|phương án|ý|lựa chọn|nhận định|câu|trường hợp)?\s*(?:ở\s+trên|nêu\s+trên|trên|đều\s+(?:đúng|sai|hợp lý|chính xác))|^(?:tất cả|cả hai|cả ba|cả bốn|cả\s*[234])\b|cả\s+(?:hai|ba|bốn|2|3|4)\s+(?:đáp án|phương án|ý|lựa chọn|câu|nhận định|trên|đều)|không có\s+(?:đáp án|phương án|lựa chọn)\s+nào|^(?:đáp án|phương án|ý kiến|kết quả)\s+khác\b|(?:đáp án|phương án|lựa chọn|ý|mệnh đề|phát biểu)\s+(?:[A-D](?![\p{L}\p{N}])|ở\s+trên|nêu\s+trên)|(?:all|none|both)\s+of\s+the\s+(?:above|below)|(?:options?|answers?)\s+[A-D]\b)/iu;
+/** Generic last option ("Tất cả đều đúng", "Không có đáp án nào đúng", ...) that doesn't name specific letters A–C. */
+const GENERIC_LAST_ANCHOR_RE =
+  /^(?:tất cả\s+(?:các\s+)?(?:đáp án|phương án|ý|lựa chọn|câu|nhận định)?\s*(?:ở\s+trên|nêu\s+trên|trên)?\s*(?:đều\s+)?(?:đúng|sai|hợp lý|chính xác)|cả\s+(?:ba|3)\s+(?:đáp án|phương án|ý|lựa chọn|câu|nhận định)?\s*(?:ở\s+trên|nêu\s+trên|trên)?\s*(?:đều\s+)?(?:đúng|sai)|không có\s+(?:đáp án|phương án|lựa chọn)\s+nào(?:\s+(?:ở\s+trên|nêu\s+trên|trên))?\s*(?:đúng|phù hợp|chính xác)?|(?:một\s+)?(?:đáp án|phương án|ý kiến|kết quả)\s+khác|(?:all|none)\s+of\s+the\s+above)\s*[.!]?$/iu;
+const NAMED_LETTER_REF_RE = /(?<![\p{L}\p{N}])[A-C](?:\s*(?:,|và|hoặc|&)\s*[A-C]|\s+đều)/u;
 const FOOTER_NOTE_RE = /(?=Thí sinh (?:không được|được) sử dụng tài liệu\b|Cán bộ coi thi không giải thích gì thêm\b)/iu;
 
 function isSectionHeaderNode(node: Node): boolean {
@@ -385,10 +393,19 @@ function parse(
     }
     const body = nodes.filter(n => !n.sourceCodeLocation || n.sourceCodeLocation.startOffset < q.end)
       .map(text).join(" ").trim().replace(Q_MARKER_RE, "");
-    // A–D can name mathematical objects in a stem. Bare references in choices may depend on option positions.
-    q.dependent = EXPLICIT_REFERENCE_RE.test(body) || (q.options
-      ? q.options.some(option => OPTION_REFERENCE_RE.test(optionBody(content, option)))
-      : OPTION_REFERENCE_RE.test(body));
+    // Check cross-question / explicit option-letter references on the stem so normal Vietnamese
+    // prompts ("Tìm tất cả giá trị m...", "a, b > 0") are never falsely locked from shuffling.
+    // Check "Tất cả đều đúng" / "Cả A và B" strictly inside the choice bodies themselves.
+    const choiceBodies = q.options ? q.options.map((opt) => optionBody(content, opt).trim()) : [];
+    const lastIsGenericAnchor =
+      choiceBodies.length === 4 &&
+      GENERIC_LAST_ANCHOR_RE.test(choiceBodies[3]) &&
+      !NAMED_LETTER_REF_RE.test(choiceBodies[3]);
+    const otherChoicesDependent = choiceBodies.some((cb, idx) => {
+      if (lastIsGenericAnchor && idx === 3) return false;
+      return OPTION_REFERENCE_RE.test(cb) || OPTION_ANCHOR_RE.test(cb);
+    });
+    q.dependent = STEM_REFERENCE_RE.test(body) || otherChoicesDependent;
   }
   return out;
 }
@@ -568,14 +585,14 @@ export function buildReleaseVariants(input: ReleaseInput, paperOnly = false): Re
   if (
     !Array.isArray(input.codes) ||
     input.codes.length < 1 ||
-    input.codes.length > 12 ||
+    input.codes.length > 30 ||
     input.codes.some(
       (c) => typeof c !== "string" || !RELEASE_CODE_RE.test(c),
     ) ||
     new Set(input.codes).size !== input.codes.length
   )
     throw new Error(
-      "Nhập 1–12 mã đề riêng biệt, chỉ gồm chữ, số, gạch ngang hoặc gạch dưới.",
+      "Nhập 1–30 mã đề riêng biệt, chỉ gồm chữ, số, gạch ngang hoặc gạch dưới.",
     );
   if (
     input.sourceContentHash &&
@@ -914,11 +931,27 @@ export function buildReleaseVariants(input: ReleaseInput, paperOnly = false): Re
             `${questionLabel(q)} cần bốn lựa chọn A–D tách riêng, hoặc giữ thứ tự phương án của câu này.`,
           );
         if (opts && !pinned) {
-          let order = shuffled([0, 1, 2, 3], random);
+          const base = replaced ? 0 : q.start;
+          const lastText = opts[3]
+            ? optionBody(unit, {
+                ...opts[3],
+                start: opts[3].start - base,
+                end: opts[3].end - base,
+                label: {
+                  ...opts[3].label,
+                  start: opts[3].label.start - base,
+                  end: opts[3].label.end - base,
+                },
+              }).trim()
+            : "";
+          const pinLast =
+            GENERIC_LAST_ANCHOR_RE.test(lastText) && !NAMED_LETTER_REF_RE.test(lastText);
+          let order = pinLast ? [...shuffled([0, 1, 2], random), 3] : shuffled([0, 1, 2, 3], random);
           const correct = next ? "ABCD".indexOf(next.answer.toUpperCase()) : -1;
-          if (correct >= 0 && input.balanceChoices) {
-            const least = Math.min(...choiceCounts);
-            const slots = [0, 1, 2, 3].filter(i => choiceCounts[i] === least);
+          if (correct >= 0 && input.balanceChoices && (!pinLast || correct < 3)) {
+            const candidateSlots = pinLast ? [0, 1, 2] : [0, 1, 2, 3];
+            const least = Math.min(...candidateSlots.map((i) => choiceCounts[i]));
+            const slots = candidateSlots.filter((i) => choiceCounts[i] === least);
             const slot = slots[Math.floor(random() * slots.length)];
             const at = order.indexOf(correct);
             [order[at], order[slot]] = [order[slot], order[at]];

@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { ExamDetail } from '@/components/exams/exam-detail';
 import { COMMUNITY_EXAMS } from '@/lib/community-exams';
+import { findCommunityExamBySlug } from '@/lib/server/community-exams-store';
 import { APP_NAME, subjectLabel } from '@/lib/site';
 
 const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || 'https://aisupport.vn').replace(/\/+$/, '');
@@ -12,7 +13,7 @@ export function generateStaticParams() {
 
 export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }): Promise<Metadata> {
   const { slug } = await params;
-  const exam = COMMUNITY_EXAMS.find((e) => e.slug === slug);
+  const exam = await findCommunityExamBySlug(slug);
   if (!exam) return { title: 'Không tìm thấy đề' };
   const description = `${exam.title} — ${exam.author}, ${exam.copies} lượt sử dụng trên ${APP_NAME}.`;
   return {
@@ -32,7 +33,7 @@ export async function generateMetadata({ params }: { params: Promise<{ slug: str
 
 export default async function ExamDetailPage({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;
-  const exam = COMMUNITY_EXAMS.find((e) => e.slug === slug);
+  const exam = await findCommunityExamBySlug(slug);
   if (!exam) notFound();
 
   const jsonLd = {

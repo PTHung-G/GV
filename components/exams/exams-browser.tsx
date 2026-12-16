@@ -152,10 +152,18 @@ function ExamCard({ exam, view }: { exam: CommunityExam; view: 'grid' | 'list' }
   );
 }
 
-export function ExamsBrowser({ exams }: { exams: CommunityExam[] }) {
+export function ExamsBrowser({
+  exams,
+  initialSubject = null,
+  initialGrade = null,
+}: {
+  exams: CommunityExam[];
+  initialSubject?: string | null;
+  initialGrade?: number | null;
+}) {
   const [query, setQuery] = useState('');
-  const [subject, setSubject] = useState<string | null>(null);
-  const [grade, setGrade] = useState<number | null>(null);
+  const [subject, setSubject] = useState<string | null>(initialSubject);
+  const [grade, setGrade] = useState<number | null>(initialGrade);
   const [view, setView] = useState<'grid' | 'list'>('grid');
   const [limit, setLimit] = useState(PAGE_SIZE);
 
