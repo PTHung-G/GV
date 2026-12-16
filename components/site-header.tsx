@@ -34,7 +34,7 @@ export function BrandLink({ className }: { className?: string }) {
       className={cn('flex min-w-0 w-fit items-center gap-2 rounded-md px-1.5 py-1 hover:bg-surface-3', className)}
     >
       <Logo className="size-7 shrink-0" />
-      <Wordmark className="max-w-[130px] truncate text-[15px] font-semibold tracking-tight text-ink sm:max-w-none" />
+      <Wordmark className="max-w-[175px] truncate text-[15px] font-semibold tracking-tight text-ink sm:max-w-none" />
     </Link>
   );
 }
@@ -297,7 +297,7 @@ export function SiteHeader() {
 
   return (
     <header className="no-print sticky top-0 z-30 border-b border-line bg-surface">
-      <div className="grid h-14 grid-cols-[1fr_auto_1fr] items-center gap-2 px-(--gutter)">
+      <div className="flex h-14 items-center justify-between gap-2 px-(--gutter) xl:grid xl:grid-cols-[1fr_auto_1fr]">
         <div className="flex min-w-0 items-center justify-start gap-1">
           <button
             type="button"

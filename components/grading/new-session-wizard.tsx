@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { useAuth } from '@/lib/auth-context';
 import { useDocs, type ExamDoc } from '@/lib/docs-store';
 import { basePath } from '@/lib/api-url';
 import { gradingApi, GradingApiError } from '@/lib/grading-client';
@@ -279,6 +280,7 @@ const STEPS = ['Chọn đề', 'Thang điểm', 'Lớp & cách chấm'];
 
 export function NewSessionWizard() {
   const router = useRouter();
+  const { user } = useAuth();
   const { docs, ready } = useDocs();
 
   const [step, setStep] = useState(0);
@@ -302,6 +304,11 @@ export function NewSessionWizard() {
   const [inlineStudentCode, setInlineStudentCode] = useState('');
 
   useEffect(() => {
+    if (!user) {
+      setSavedClasses([]);
+      setClassNote('');
+      return;
+    }
     let active = true;
     gradingApi
       .get<{ classes: Array<{ id: string; name: string; studentCount: number }> }>('/api/classes')
@@ -314,7 +321,7 @@ export function NewSessionWizard() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [user]);
 
   useEffect(() => {
     if (!classId) {

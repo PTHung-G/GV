@@ -768,7 +768,7 @@ export function MyExams() {
                     >
                       <Link
                         href={`/doc/${doc.id}`}
-                        aria-label={doc.title}
+                        aria-label={`Mở đề ${doc.title}`}
                         className="absolute inset-0 rounded-md"
                       />
                       <input
