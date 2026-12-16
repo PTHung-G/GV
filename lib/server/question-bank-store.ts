@@ -511,7 +511,7 @@ function matchKeyForCandidate(
   if (typed.length === totalCandidates && typed[candIndex]) {
     return typed[candIndex];
   }
-  const numMatch = /(?:Câu|Bài)\s*(\d+)/i.exec(candLabel) ?? /^(\d+)[.:)]?/.exec(candLabel.trim());
+  const numMatch = /(?:Câu|Bài|Question)\s*(\d+)/i.exec(candLabel) ?? /^(\d+)[.:)]?/.exec(candLabel.trim());
   if (!numMatch) return typed[candIndex] ?? null;
   const n = numMatch[1];
   return (
@@ -824,15 +824,16 @@ export async function deleteBankSource(ownerId: string, sourceId: string) {
 
 function renumberStemHtml(html: string, newNo: number): string {
   const replaced = html.replace(
-    /^(\s*<(?:p|h[1-6])\b[^>]*>(?:\s*<(?:b|strong)\b[^>]*>)*\s*)(?:Câu|Bài)\s+\d+/iu,
-    `$1Câu ${newNo}`,
+    /^(\s*<(?:p|h[1-6])\b[^>]*>(?:\s*<(?:b|strong)\b[^>]*>)*\s*)(Câu|Bài|Question)\s+\d+/iu,
+    (_, lead: string, word: string) =>
+      `${lead}${word.charAt(0).toUpperCase()}${word.slice(1).toLowerCase()} ${newNo}`,
   );
   if (replaced !== html) return replaced;
   const frag = parseFragment(html);
   const firstEl = frag.childNodes.find((n) => 'tagName' in n);
   if (firstEl && 'tagName' in firstEl) {
     const raw = serialize(firstEl);
-    if (!/(?:Câu|Bài)\s+\d+/i.test(raw)) {
+    if (!/(?:Câu|Bài|Question)\s+\d+/i.test(raw)) {
       return html;
     }
   }
@@ -1112,10 +1113,11 @@ function extractAutoSyncBlocksAndCandidates(rawHtml: string): {
       tag === 'h2' ||
       tag === 'h3' ||
       tag === 'hr' ||
-      /^(?:phần\s+[ivx0-9]+|---\s*hết\b|hết\b)/i.test(text);
+      /^(?:(?:PHẦN|Phần)\s+[IVXLC\d]+|(?:PART|Part|SECTION|Section)\s+(?:[IVXLC\d]+|[A-Z])(?=[.:–—-]|\s|$))/u.test(text) ||
+      /^[-–—−_=\s]*(?:hết|(?:the\s+)?end)[-–—−_=\s]*$/i.test(text);
 
     const isQuestionUnit = hasAttr(node, 'data-question-unit');
-    const qMatch = !isEndOrSection ? /^(Câu|Bài)\s*(\d+)\s*[.:)\-–]/i.exec(text) : null;
+    const qMatch = !isEndOrSection ? /^(Câu|Bài|Question)\s*(\d+)\s*[.:)\-–]/i.exec(text) : null;
 
     if (isQuestionUnit) {
       if (current) {
@@ -1127,7 +1129,7 @@ function extractAutoSyncBlocksAndCandidates(rawHtml: string): {
         });
         current = null;
       }
-      const labelMatch = /^(Câu|Bài)\s*(\d+)/i.exec(text);
+      const labelMatch = /^(Câu|Bài|Question)\s*(\d+)/i.exec(text);
       const label = labelMatch ? `${labelMatch[1]} ${labelMatch[2]}` : `Câu ${candidates.length + 1}`;
       candidates.push({
         id: `auto-${candidates.length + 1}`,

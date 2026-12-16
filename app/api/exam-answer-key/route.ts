@@ -80,7 +80,7 @@ function buildOfflineDraftKey(content: string): Question[] {
       else if (/trắc nghiệm/iu.test(plain)) currentType = 'mc';
       continue;
     }
-    const qMatch = /^(?:Câu|Bài|Question)\s*(\d+)(?:\s*\((\d+(?:[.,]\d+)?)\s*(?:điểm|đ)\))?\s*(?:[.:)–-]|$)/iu.exec(plain);
+    const qMatch = /^(?:Câu|Bài|Question)\s*(\d+)(?:\s*\((\d+(?:[.,]\d+)?)\s*(?:điểm|đ|points?|pts?|marks?)\))?\s*(?:[.:)–-]|$)/iu.exec(plain);
     if (!qMatch) continue;
     const displayNo = Number(qMatch[1]);
     const pts = qMatch[2]?.replace('.', ',');

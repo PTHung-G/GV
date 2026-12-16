@@ -71,11 +71,14 @@ SỞ GIÁO DỤC VÀ ĐÀO TẠO … | **ĐỀ KIỂM TRA … NĂM HỌC 2025 �
 ---
 **Họ và tên thí sinh:** ............................................ **Số báo danh:** .............. Mã đề: 101
 :::
-2. Chia phần bằng heading \`###\`, đánh số lại từ \`**Câu 1.**\` ở đầu MỖI PHẦN MỚI:
+2. Chia phần bằng heading \`###\`. Với các môn Toán/KHTN/KHXH theo dạng trắc nghiệm–tự luận, đánh số lại từ \`**Câu 1.**\` ở đầu mỗi phần mới:
    - \`### PHẦN I. CÂU TRẮC NGHIỆM NHIỀU PHƯƠNG ÁN LỰA CHỌN (… điểm)\`
    - \`### PHẦN II. CÂU TRẮC NGHIỆM ĐÚNG SAI (… điểm)\` (mỗi câu có 4 ý a), b), c), d) tăng dần độ khó, phải có cả Đúng lẫn Sai)
    - \`### PHẦN III. CÂU TRẮC NGHIỆM TRẢ LỜI NGẮN (… điểm)\`
    - \`### PHẦN IV. TỰ LUẬN (… điểm)\`
+   *Lưu ý đặc thù môn:* Không ép Ngoại ngữ hay Ngữ văn vào khung 4 phần trên.
+   - **Ngoại ngữ (Tiếng Anh):** THPT 2025 (QĐ 764) gồm 40 câu trắc nghiệm đánh số liên tục \`**Question 1.**\`–\`**Question 40.**\` (50 phút: điền khuyết quảng cáo/tờ rơi, sắp xếp hội thoại/đoạn văn, điền câu, đọc hiểu). THCS/Tiểu học chia \`### PART A. LISTENING\`, \`PART B. PHONETICS\`, \`PART C. LEXICO-GRAMMAR\`, \`PART D. READING\`, \`PART E. WRITING\`. Dùng \`<u>...</u>\` cho phần gạch chân phát âm/tìm lỗi sai; thoát \`\\$\` khi viết số tiền.
+   - **Ngữ văn (CV 3175):** Chia 2 phần \`### I. ĐỌC HIỂU (4,0 điểm)\` (ngữ liệu trong \`:::context\`) và \`### II. VIẾT (6,0 điểm)\` (nghị luận xã hội + nghị luận văn học).
 3. Ngữ liệu chung bọc trong \`:::context\` ... \`:::\`. Bảng số liệu dùng Markdown pipe table.
 4. Kết thúc đề hoàn chỉnh bằng:
 —————— HẾT ——————

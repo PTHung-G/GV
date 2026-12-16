@@ -330,7 +330,7 @@ export function convertTable(
     )
       continue;
     const position = get('position').match(
-      /^\s*(?:phần\s*(\d+)\s*[·.:,-]?\s*)?(?:câu\s*)?(\d+)(?:\s*[-–—]\s*(?:câu\s*)?(\d+))?\s*$/iu,
+      /^\s*(?:(?:phần|part|section)\s*(\d+)\s*[·.:,-]?\s*)?(?:(?:câu|question)\s*)?(\d+)(?:\s*[-–—]\s*(?:(?:câu|question)\s*)?(\d+))?\s*$/iu,
     );
     const num = (s: string) =>
       s && /^\d+(?:[.,]\d+)?$/.test(s) ? Number(s.replace(',', '.')) : NaN;
@@ -380,7 +380,7 @@ export function convertTable(
         const value = (cells[c] ?? '').trim();
         if (!value || /^[-–—0]$/.test(value)) continue;
         const explicit =
-          /^(?:câu|bài|c|tl|tn)\s*(\d+)(?:\s*[-–]\s*(\d+))?$/iu.exec(value);
+          /^(?:câu|bài|question|q|c|tl|tn)\s*(\d+)(?:\s*[-–]\s*(\d+))?$/iu.exec(value);
         const count = /^\d+$/.test(value) ? Number(value) : NaN;
         const ambiguous =
           !explicit &&

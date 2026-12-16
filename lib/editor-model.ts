@@ -157,12 +157,12 @@ function extractElementWithLatex(el: HTMLElement): string {
 function parseSectionMeta(text: string): { badge?: string; points?: string; cleanText: string } {
   let rest = text;
   let points: string | undefined;
-  const ptMatch = /\((\d+(?:[.,]\d+)?)\s*(?:điểm|đ)\)/i.exec(rest);
+  const ptMatch = /\((\d+(?:[.,]\d+)?)\s*(?:điểm|đ|points?|pts?|marks?)\)/i.exec(rest);
   if (ptMatch) {
     points = `${ptMatch[1].replace('.', ',')}đ`;
     rest = rest.replace(ptMatch[0], '').trim();
   }
-  const partMatch = /^(PHẦN\s+[IVX0-9]+|[A-Z])\s*[.:–\-]\s*(.+)$/i.exec(rest);
+  const partMatch = /^((?:PHẦN|Phần|PART|Part|SECTION|Section)\s+(?:[IVX0-9]+|[A-Z])|[A-Z])\s*[.:–\-]\s*(.+)$/u.exec(rest);
   if (partMatch) {
     return {
       badge: partMatch[1].toUpperCase(),
@@ -175,7 +175,7 @@ function parseSectionMeta(text: string): { badge?: string; points?: string; clea
 
 function parseQuestionMeta(text: string): { badge?: string; points?: string; cleanText: string } {
   const qMatch =
-    /^(Câu|Bài)\s+(\d+)\s*(?:\((\d+(?:[.,]\d+)?)\s*(?:điểm|đ)\))?\s*[.:)]?\s*(?:\((\d+(?:[.,]\d+)?)\s*(?:điểm|đ)\)\s*[.:)]?\s*)?([\s\S]*)$/i.exec(
+    /^(Câu|Bài|Question)\s+(\d+)\s*(?:\((\d+(?:[.,]\d+)?)\s*(?:điểm|đ|points?|pts?|marks?)\))?\s*[.:)]?\s*(?:\((\d+(?:[.,]\d+)?)\s*(?:điểm|đ|points?|pts?|marks?)\)\s*[.:)]?\s*)?([\s\S]*)$/i.exec(
       text,
     );
   if (!qMatch) return { cleanText: text };
@@ -223,7 +223,7 @@ export function classifyBlock(html: string): BlockKind {
   if (/^H[1-6]$/.test(el.tagName)) {
     return el.tagName === 'H1' ? 'title' : 'section';
   }
-  if (/^(?:Câu|Bài)\s+\d+/i.test((el.textContent ?? '').trim())) return 'question';
+  if (/^(?:Câu|Bài|Question)\s+\d+/i.test((el.textContent ?? '').trim())) return 'question';
   return 'text';
 }
 

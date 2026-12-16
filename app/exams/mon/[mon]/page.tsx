@@ -9,6 +9,8 @@ import { APP_NAME, GRADES, SUBJECTS } from '@/lib/site';
 
 const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || 'https://aisupport.vn').replace(/\/+$/, '');
 
+export const revalidate = 3600;
+
 export function generateStaticParams() {
   return SUBJECTS.filter((s) => s.id !== 'khac').map((s) => ({ mon: s.id }));
 }

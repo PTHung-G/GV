@@ -1,9 +1,11 @@
 'use client';
 
 import Link from 'next/link';
-import { useMemo, useState } from 'react';
-import { Copy, LayoutGrid, List, Search } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Bookmark, Copy, LayoutGrid, List, Search } from 'lucide-react';
 import type { CommunityExam } from '@/lib/community-exams';
+import { basePath } from '@/lib/api-url';
+import { useAuth } from '@/lib/auth-context';
 import { GRADES, SUBJECTS, subjectLabel } from '@/lib/site';
 import { cn } from '@/lib/utils';
 import { ExamPaperPreview } from './exam-paper-preview';
@@ -161,21 +163,51 @@ export function ExamsBrowser({
   initialSubject?: string | null;
   initialGrade?: number | null;
 }) {
+  const { user } = useAuth();
   const [query, setQuery] = useState('');
   const [subject, setSubject] = useState<string | null>(initialSubject);
   const [grade, setGrade] = useState<number | null>(initialGrade);
+  const [savedOnly, setSavedOnly] = useState(false);
+  const [savedSlugs, setSavedSlugs] = useState<Set<string>>(new Set());
   const [view, setView] = useState<'grid' | 'list'>('grid');
   const [limit, setLimit] = useState(PAGE_SIZE);
+
+  useEffect(() => {
+    if (!user) {
+      setSavedSlugs(new Set());
+      setSavedOnly(false);
+      return;
+    }
+    let cancelled = false;
+    fetch(basePath('/api/community-exams/bookmarks'), { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { slugs?: unknown } | null) => {
+        if (cancelled || !data || !Array.isArray(data.slugs)) return;
+        setSavedSlugs(new Set(data.slugs.filter((s): s is string => typeof s === 'string')));
+      })
+      .catch(() => {
+        /* ignore network errors */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user]);
+
+  const savedCount = useMemo(
+    () => (savedSlugs.size === 0 ? 0 : exams.filter((e) => savedSlugs.has(e.slug)).length),
+    [exams, savedSlugs],
+  );
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return exams.filter((e) => {
+      if (savedOnly && !savedSlugs.has(e.slug)) return false;
       if (subject && e.subject !== subject) return false;
       if (grade && e.grade !== grade) return false;
       if (q && !`${e.title} ${subjectLabel(e.subject)} lớp ${e.grade}`.toLowerCase().includes(q)) return false;
       return true;
     });
-  }, [exams, query, subject, grade]);
+  }, [exams, query, subject, grade, savedOnly, savedSlugs]);
 
   const subjectCounts = useMemo(() => {
     const map = new Map<string, number>();
@@ -247,14 +279,44 @@ export function ExamsBrowser({
         className="mt-3 flex flex-nowrap gap-1.5 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:flex-wrap sm:overflow-visible sm:pb-0"
       >
         <SubjectPill
-          active={subject === null}
+          active={subject === null && !savedOnly}
           label="Tất cả môn"
           count={exams.length}
           onClick={() => {
             setSubject(null);
+            setSavedOnly(false);
             setLimit(PAGE_SIZE);
           }}
         />
+        {user ? (
+          <button
+            type="button"
+            aria-label="Đề đã lưu"
+            aria-pressed={savedOnly}
+            onClick={() => {
+              setSavedOnly((v) => !v);
+              setLimit(PAGE_SIZE);
+            }}
+            className={cn(
+              'inline-flex h-8.5 shrink-0 items-center gap-1.5 rounded-md border px-3 text-[13px] font-medium whitespace-nowrap transition-colors',
+              savedOnly
+                ? 'border-accent bg-accent text-white'
+                : 'border-line bg-surface text-ink-2 hover:border-line-strong hover:text-ink',
+            )}
+          >
+            <Bookmark className={cn('size-3.5', savedOnly && 'fill-current')} aria-hidden />
+            <span>Đã lưu</span>
+            <span
+              aria-hidden
+              className={cn(
+                'rounded-sm px-1 text-[11px] tabular-nums',
+                savedOnly ? 'bg-white/20 text-white' : 'bg-surface-3 text-ink-3',
+              )}
+            >
+              {savedCount}
+            </span>
+          </button>
+        ) : null}
         {SUBJECTS.map((s) => (
           <SubjectPill
             key={s.id}
@@ -273,13 +335,14 @@ export function ExamsBrowser({
         <p className="text-sm font-semibold text-ink" aria-live="polite">
           {filtered.length} đề
         </p>
-        {(subject !== null || grade !== null || query.trim() !== '') && (
+        {(subject !== null || grade !== null || savedOnly || query.trim() !== '') && (
           <button
             type="button"
             onClick={() => {
               setQuery('');
               setSubject(null);
               setGrade(null);
+              setSavedOnly(false);
               setLimit(PAGE_SIZE);
             }}
             className="text-xs font-medium text-accent hover:underline"
@@ -299,6 +362,7 @@ export function ExamsBrowser({
               setQuery('');
               setSubject(null);
               setGrade(null);
+              setSavedOnly(false);
               setLimit(PAGE_SIZE);
             }}
             className="mt-4 h-9 rounded-md border border-line-strong bg-surface px-3.5 text-[13px] font-medium text-ink hover:bg-surface-3"

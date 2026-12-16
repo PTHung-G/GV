@@ -4,7 +4,14 @@
  */
 import type { ExamMatrix, SpecRow } from './exam-matrix';
 
-export type MatrixPresetId = 'cv7991-45' | 'cv7991-60' | 'thpt2025-90' | 'tt27-primary';
+export type MatrixPresetId =
+  | 'cv7991-45'
+  | 'cv7991-60'
+  | 'thpt2025-90'
+  | 'thpt2025-en'
+  | 'cv7991-en'
+  | 'cv3175-lit'
+  | 'tt27-primary';
 
 export type MatrixPreset = {
   id: MatrixPresetId;
@@ -120,6 +127,75 @@ export const MATRIX_PRESETS: MatrixPreset[] = [
         title: 'Ma trận đề kiểm tra định kỳ (Thông tư 27)',
         subject: cleanSubject(subject, 'Toán'),
         grade: cleanGrade(grade, '5'),
+        rows,
+      };
+    },
+  },
+  {
+    id: 'thpt2025-en',
+    label: 'Tiếng Anh THPT 2025 · 40 câu',
+    badge: 'QĐ 764',
+    description: '40 câu trắc nghiệm liên tục (0,25đ/câu · 50 phút): Quảng cáo, Tờ rơi, Sắp xếp, Điền câu, Đọc hiểu',
+    build: (subject, grade) => {
+      const rows: SpecRow[] = [
+        { section: 1, first: 1, last: 6, points: 0.25, topic: 'Điền khuyết quảng cáo', outcome: 'Nhận biết từ loại, trật tự từ, rút gọn mệnh đề, giới từ, cụm từ cố định, dạng động từ.', form: 'Trắc nghiệm', level: 'Nhận biết' },
+        { section: 1, first: 7, last: 12, points: 0.25, topic: 'Điền khuyết tờ rơi', outcome: 'Nhận biết từ vựng, cụm động từ, lượng từ, từ nối và ngữ pháp cơ bản trong ngữ cảnh.', form: 'Trắc nghiệm', level: 'Nhận biết' },
+        { section: 1, first: 13, last: 16, points: 0.25, topic: 'Sắp xếp hội thoại / thư', outcome: 'Nhận biết mạch giao tiếp cơ bản để sắp xếp lời thoại ngắn và thư.', form: 'Trắc nghiệm', level: 'Nhận biết' },
+        { section: 1, first: 17, last: 17, points: 0.25, topic: 'Sắp xếp đoạn văn', outcome: 'Thông hiểu liên kết ý để sắp xếp đúng thứ tự câu trong đoạn văn.', form: 'Trắc nghiệm', level: 'Thông hiểu' },
+        { section: 1, first: 18, last: 22, points: 0.25, topic: 'Điền câu / mệnh đề vào đoạn văn', outcome: 'Thông hiểu cấu trúc câu, mệnh đề quan hệ, câu bị động và sự liên kết giữa các câu.', form: 'Trắc nghiệm', level: 'Thông hiểu' },
+        { section: 1, first: 23, last: 28, points: 0.25, topic: 'Đọc hiểu đoạn văn 1', outcome: 'Thông hiểu thông tin chi tiết, từ đồng/trái nghĩa, tham chiếu và diễn giải câu.', form: 'Trắc nghiệm', level: 'Thông hiểu' },
+        { section: 1, first: 29, last: 30, points: 0.25, topic: 'Đọc hiểu đoạn văn 1', outcome: 'Vận dụng tổng hợp thông tin theo đoạn và suy luận từ ngữ cảnh.', form: 'Trắc nghiệm', level: 'Vận dụng' },
+        { section: 1, first: 31, last: 40, points: 0.25, topic: 'Đọc hiểu đoạn văn 2 (10 câu)', outcome: 'Vận dụng suy luận, chèn câu vào đoạn, tóm tắt đoạn và xác định ý chính toàn bài.', form: 'Trắc nghiệm', level: 'Vận dụng' },
+      ];
+      return {
+        title: 'Ma trận đề Tiếng Anh chuẩn TN THPT 2025 (QĐ 764)',
+        subject: 'Tiếng Anh',
+        grade: '12',
+        rows,
+      };
+    },
+  },
+  {
+    id: 'cv7991-en',
+    label: 'Tiếng Anh THCS · 5 phần',
+    badge: '40-30-30',
+    description: 'Listening (2đ) · Phonetics (1đ) · Lexico-Grammar (3đ) · Reading (2đ) · Writing (2đ)',
+    build: (subject, grade) => {
+      const rows: SpecRow[] = [
+        { section: 1, first: 1, last: 4, points: 0.25, topic: 'PART A. Listening', outcome: 'Nghe nhận biết thông tin chính/chi tiết đơn giản.', form: 'Trắc nghiệm', level: 'Nhận biết' },
+        { section: 1, first: 5, last: 8, points: 0.25, topic: 'PART A. Listening', outcome: 'Nghe hiểu chi tiết và suy luận ngắn từ hội thoại/độc thoại.', form: 'Trắc nghiệm', level: 'Thông hiểu' },
+        { section: 2, first: 9, last: 12, points: 0.25, topic: 'PART B. Phonetics', outcome: 'Nhận biết cách phát âm phần gạch chân và vị trí trọng âm từ.', form: 'Trắc nghiệm', level: 'Nhận biết' },
+        { section: 3, first: 13, last: 20, points: 0.25, topic: 'PART C. Lexico-Grammar', outcome: 'Nhận biết từ vựng, thì động từ, giới từ và cấu trúc ngữ pháp cơ bản.', form: 'Trắc nghiệm', level: 'Nhận biết' },
+        { section: 3, first: 21, last: 24, points: 0.25, topic: 'PART C. Lexico-Grammar', outcome: 'Thông hiểu ngữ cảnh, chọn từ/cụm từ phù hợp hoặc giao tiếp ngắn.', form: 'Trắc nghiệm', level: 'Thông hiểu' },
+        { section: 4, first: 25, last: 28, points: 0.25, topic: 'PART D. Reading', outcome: 'Đọc hiểu và điền từ phù hợp vào chỗ trống trong đoạn văn.', form: 'Trắc nghiệm', level: 'Thông hiểu' },
+        { section: 4, first: 29, last: 32, points: 0.25, topic: 'PART D. Reading', outcome: 'Đọc hiểu văn bản, tìm ý chính, suy luận và trả lời câu hỏi.', form: 'Trắc nghiệm', level: 'Vận dụng' },
+        { section: 5, first: 33, last: 36, points: 0.5, topic: 'PART E. Writing', outcome: 'Viết lại câu giữ nguyên nghĩa hoặc sắp xếp/viết câu hoàn chỉnh.', form: 'Tự luận', level: 'Vận dụng' },
+      ];
+      return {
+        title: 'Ma trận đề kiểm tra Tiếng Anh 5 phần (CV 7991)',
+        subject: 'Tiếng Anh',
+        grade: '8',
+        rows,
+      };
+    },
+  },
+  {
+    id: 'cv3175-lit',
+    label: 'Ngữ văn · Đọc hiểu & Viết',
+    badge: 'CV 3175',
+    description: 'Phần I. Đọc hiểu (4đ · 5 câu) · Phần II. Viết (6đ · NLXH 2đ + NLVH 4đ)',
+    build: (subject, grade) => {
+      const rows: SpecRow[] = [
+        { section: 1, first: 1, last: 2, points: 0.5, topic: 'I. Đọc hiểu', outcome: 'Nhận biết thể loại, phương thức biểu đạt, ngôi kể, chi tiết hoặc biện pháp tu từ trong văn bản.', form: 'Tự luận', level: 'Nhận biết' },
+        { section: 1, first: 3, last: 4, points: 1, topic: 'I. Đọc hiểu', outcome: 'Thông hiểu tác dụng biện pháp tu từ, ý nghĩa chi tiết và tư tưởng/thông điệp của văn bản.', form: 'Tự luận', level: 'Thông hiểu' },
+        { section: 1, first: 5, last: 5, points: 1, topic: 'I. Đọc hiểu', outcome: 'Vận dụng rút ra bài học, bày tỏ quan điểm cá nhân hợp lý, thuyết phục.', form: 'Tự luận', level: 'Vận dụng' },
+        { section: 2, first: 1, last: 1, points: 2, topic: 'II. Viết – Nghị luận xã hội', outcome: 'Viết đoạn/bài nghị luận xã hội (~200 chữ) trình bày quan điểm về vấn đề gợi ra từ ngữ liệu.', form: 'Tự luận', level: 'Vận dụng' },
+        { section: 2, first: 2, last: 2, points: 4, topic: 'II. Viết – Nghị luận văn học', outcome: 'Viết bài văn nghị luận phân tích, đánh giá nội dung và đặc sắc nghệ thuật của tác phẩm/đoạn trích.', form: 'Tự luận', level: 'Vận dụng' },
+      ];
+      return {
+        title: 'Ma trận đề kiểm tra Ngữ văn (CV 3175)',
+        subject: 'Ngữ văn',
+        grade: '12',
         rows,
       };
     },

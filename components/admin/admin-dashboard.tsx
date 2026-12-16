@@ -27,12 +27,13 @@ import {
 import { SiteHeader } from '@/components/site-header';
 import { AiPipelinePanel } from '@/components/admin/ai-pipeline-panel';
 import { AdminAlertsPanel } from '@/components/admin/admin-alerts-panel';
+import { CommunityExamsPanel } from '@/components/admin/community-exams-panel';
 import { basePath } from '@/lib/api-url';
 import { PLAN_DAILY_QUOTAS } from '@/lib/plan-quotas';
 import { useAuth } from '@/lib/auth-context';
 import { cn } from '@/lib/utils';
 
-type AdminTab = 'overview' | 'pipeline' | 'users' | 'events' | 'audit' | 'feedback';
+type AdminTab = 'overview' | 'pipeline' | 'users' | 'events' | 'audit' | 'feedback' | 'community';
 type ChartMetric = 'calls' | 'credits' | 'tokens' | 'costUsd' | 'newUsers';
 
 type AdminOverview = {
@@ -399,7 +400,8 @@ export function AdminDashboard() {
         t === 'users' ||
         t === 'events' ||
         t === 'audit' ||
-        t === 'feedback'
+        t === 'feedback' ||
+        t === 'community'
       ) {
         setTab(t);
       }
@@ -982,6 +984,11 @@ export function AdminDashboard() {
                     id: 'feedback',
                     label: `Góp ý & Khảo sát${feedbackPendingCount > 0 ? ` (${feedbackPendingCount})` : ''}`,
                     icon: FileText,
+                  },
+                  {
+                    id: 'community',
+                    label: 'Duyệt kho đề',
+                    icon: Check,
                   },
                 ] as const
               ).map((t) => {
@@ -2002,6 +2009,8 @@ export function AdminDashboard() {
               </section>
               </div>
             ) : null}
+
+            {tab === 'community' ? <CommunityExamsPanel onBanner={setBanner} /> : null}
 
             {/* TAB 5: USER FEEDBACK & SURVEY REWARDS */}
             {tab === 'feedback' ? (

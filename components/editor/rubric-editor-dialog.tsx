@@ -166,19 +166,19 @@ export function seedQuestionsFromHtml(html: string): AnswerKeyQuestion[] {
     const plain = stripHtmlWithMath(el);
     if (!plain) continue;
 
-    if (/^(?:PHẦN|Phần|SECTION)\s+(?:[IVX]+|\d+|[A-Z])\b/u.test(plain)) {
+    if (/^(?:(?:PHẦN|Phần|SECTION)\s+(?:[IVX]+|\d+|[A-Z])|(?:PART|Part|Section)\s+(?:[IVX]+|\d+|[A-Z]))(?=[.:–—-]|\s|$)/u.test(plain)) {
       sectionNo += 1;
-      const ptMatch = /\((\d+(?:[.,]\d+)?)\s*(?:điểm|đ)\)/iu.exec(plain);
+      const ptMatch = /\((\d+(?:[.,]\d+)?)\s*(?:điểm|đ|points?|pts?|marks?)\)/iu.exec(plain);
       sectionPoints = ptMatch ? parsePoints(ptMatch[1]) : null;
-      if (/đúng\s*\/?\s*sai|trắc nghiệm đúng sai/iu.test(plain)) sectionType = 'tf';
-      else if (/trả lời ngắn/iu.test(plain)) sectionType = 'short';
-      else if (/tự luận/iu.test(plain)) sectionType = 'essay';
-      else if (/trắc nghiệm/iu.test(plain)) sectionType = 'mc';
+      if (/đúng\s*\/?\s*sai|trắc nghiệm đúng sai|true\s*\/?\s*false/iu.test(plain)) sectionType = 'tf';
+      else if (/trả lời ngắn|short\s+answer/iu.test(plain)) sectionType = 'short';
+      else if (/tự luận|writing|essay/iu.test(plain)) sectionType = 'essay';
+      else if (/trắc nghiệm|multiple\s+choice/iu.test(plain)) sectionType = 'mc';
       else sectionType = null;
       continue;
     }
 
-    const qMatch = /^(?:Câu|Bài)\s+(\d+)(?:\s*\((\d+(?:[.,]\d+)?)\s*(?:điểm|đ)\))?\s*[.:)]/iu.exec(
+    const qMatch = /^(?:Câu|Bài|Question)\s+(\d+)(?:\s*\((\d+(?:[.,]\d+)?)\s*(?:điểm|đ|points?|pts?|marks?)\))?\s*[.:)]/iu.exec(
       plain,
     );
     if (!qMatch) continue;
@@ -193,8 +193,8 @@ export function seedQuestionsFromHtml(html: string): AnswerKeyQuestion[] {
       const nextEl = blocks[j];
       const nextText = stripHtmlWithMath(nextEl);
       if (
-        /^(?:PHẦN|Phần|SECTION)\s+/u.test(nextText) ||
-        /^(?:Câu|Bài)\s+\d+(?:\s*\([^)]*\))?\s*[.:)]/iu.test(nextText)
+        /^(?:(?:PHẦN|Phần|SECTION)\s|(?:PART|Part|Section)\s+(?:[IVX]+|\d+|[A-Z])(?=[.:–—-]|\s|$))/u.test(nextText) ||
+        /^(?:Câu|Bài|Question)\s+\d+(?:\s*\([^)]*\))?\s*[.:)]/iu.test(nextText)
       ) {
         break;
       }

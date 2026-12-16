@@ -741,18 +741,24 @@ export async function importDocxArrayBuffer(
       if (!detectedTitle && plain.length <= 120) detectedTitle = plain;
       return { html: `<h1>${cleanedContent}</h1>` };
     }
-    if (styleVal.includes('heading2') || /^PHẦN\s+[IVXLC\d]+/i.test(plain)) {
+    if (
+      styleVal.includes('heading2') ||
+      /^(?:(?:PHẦN|Phần|SECTION)\s+(?:[IVXLC\d]+|[A-Z])|(?:PART|Part|Section)\s+(?:[IVXLC\d]+|[A-Z]))(?=[.:–—-]|\s|$)/u.test(plain)
+    ) {
       return { html: `<h3>${cleanedContent}</h3>` };
     }
     if (styleVal.includes('heading3')) {
       return { html: `<h3>${cleanedContent}</h3>` };
     }
 
-    if (/^(?:Câu|Bài)\s+\d+\b/i.test(plain)) {
-      const bolded = cleanedContent.replace(
-        /^(\s*(?:<[^>]+>)*\s*)((?:Câu|Bài)\s+\d+[.:)]?)/i,
-        '$1<b>$2</b>',
-      );
+    if (/^(?:Câu|Bài|Question)\s+\d+\b/i.test(plain)) {
+      const alreadyBold = /^\s*<(?:b|strong)\b/i.test(cleanedContent);
+      const bolded = alreadyBold
+        ? cleanedContent
+        : cleanedContent.replace(
+            /^(\s*(?:<[^>]+>)*\s*)((?:Câu|Bài|Question)\s+\d+[.:)]?)/i,
+            '$1<b>$2</b>',
+          );
       return { html: `<p class="doc-question">${bolded}</p>` };
     }
 

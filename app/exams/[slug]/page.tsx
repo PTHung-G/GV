@@ -7,6 +7,8 @@ import { APP_NAME, subjectLabel } from '@/lib/site';
 
 const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || 'https://aisupport.vn').replace(/\/+$/, '');
 
+export const revalidate = 3600;
+
 export function generateStaticParams() {
   return COMMUNITY_EXAMS.map((e) => ({ slug: e.slug }));
 }

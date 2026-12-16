@@ -50,8 +50,12 @@ function extractDraftUnits(rawHtml: string): Array<{ label: string; html: string
   for (const el of children) {
     const txt = (el.textContent ?? '').replace(/\s+/g, ' ').trim();
     if (!txt && !el.querySelector('img, svg, table')) continue;
-    const qMatch = txt.match(/^((?:Câu|Bài)\s+\d+)/i);
-    const isHeader = el.tagName === 'H1' || el.tagName === 'H2' || el.tagName === 'H3' || /^PHẦN\s+[IVXLC\d]+/i.test(txt);
+    const qMatch = txt.match(/^((?:Câu|Bài|Question)\s+\d+)/i);
+    const isHeader =
+      el.tagName === 'H1' ||
+      el.tagName === 'H2' ||
+      el.tagName === 'H3' ||
+      /^(?:(?:PHẦN|Phần|SECTION)\s+(?:[IVXLC\d]+|[A-Z])|(?:PART|Part|Section)\s+(?:[IVXLC\d]+|[A-Z]))(?=[.:–—-]|\s|$)/u.test(txt);
     if (isHeader) continue;
     if (qMatch || el.classList.contains('doc-question') || units.length === 0) {
       units.push({
@@ -85,7 +89,7 @@ function extractDraftUnits(rawHtml: string): Array<{ label: string; html: string
 function normalizeUnitSignature(html: string): string {
   return html
     .replace(/<[^>]+>/g, ' ')
-    .replace(/^(?:Câu|Bài)\s+\d+(?:\s*\([^)]*\))?\s*[.:]?\s*/i, '')
+    .replace(/^(?:Câu|Bài|Question)\s+\d+(?:\s*\([^)]*\))?\s*[.:]?\s*/i, '')
     .replace(/\s+/g, ' ')
     .trim()
     .toLowerCase();
@@ -146,6 +150,7 @@ const EXAM_SUGGESTIONS = [
 ];
 const START_SUGGESTIONS = [
   'Tạo đề thi cuối kỳ Toán lớp 9 chuẩn 10 điểm (90 phút)',
+  'Tạo đề thi thử Tiếng Anh 12 chuẩn TN THPT 2025 (40 câu, 50 phút)',
   'Lập ma trận cho một đề kiểm tra giữa kỳ',
   'Hướng dẫn tôi soạn đề từ một ma trận có sẵn',
 ];
@@ -364,7 +369,7 @@ export function AiPanel({
     }
   }, [messages]);
 
-  const suggestions = /(?:Câu|Bài)\s*\d+/iu.test(examContent ?? '') ? EXAM_SUGGESTIONS : START_SUGGESTIONS;
+  const suggestions = /(?:Câu|Bài|Question)\s*\d+/iu.test(examContent ?? '') ? EXAM_SUGGESTIONS : START_SUGGESTIONS;
 
   async function api(path: string, method = 'GET', body?: unknown, signal?: AbortSignal) {
     const response = await fetch(basePath(path), {
@@ -1311,7 +1316,7 @@ export function AiPanel({
                                   key={`${m.id}-pv-${i}`}
                                   className={cn(
                                     'truncate',
-                                    /^PHẦN\s+/i.test(line) ? 'pt-0.5 font-semibold text-ink' : 'pl-2 text-ink-2',
+                                    /^(?:PHẦN|PART|SECTION)\s+/i.test(line) ? 'pt-0.5 font-semibold text-ink' : 'pl-2 text-ink-2',
                                   )}
                                 >
                                   {line}

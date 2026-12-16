@@ -594,6 +594,11 @@ function TableMenu({
   );
 }
 
+const IPA_SYMBOLS = [
+  'ɪ', 'iː', 'ʊ', 'uː', 'ə', 'ɜː', 'ɔː', 'æ', 'ʌ', 'ɑː',
+  'ɒ', 'θ', 'ð', 'ʃ', 'ʒ', 'tʃ', 'dʒ', 'ŋ', 'ˈ', 'ˌ',
+];
+
 function MoreFormattingMenu({
   onInsert,
   exec,
@@ -716,6 +721,24 @@ function MoreFormattingMenu({
               >
                 ×
               </button>
+            </div>
+          </div>
+
+          <div className="border-t border-line pt-1.5">
+            <p className="mb-1 text-[11px] font-medium text-ink-3">Phiên âm IPA (Tiếng Anh)</p>
+            <div className="grid grid-cols-10 gap-0.5">
+              {IPA_SYMBOLS.map((sym) => (
+                <button
+                  key={sym}
+                  type="button"
+                  title={`Chèn ký hiệu IPA ${sym}`}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => onInsert(sym)}
+                  className="grid h-6 place-items-center rounded-sm text-[11.5px] text-ink-2 hover:bg-surface-3 hover:text-ink"
+                >
+                  {sym}
+                </button>
+              ))}
             </div>
           </div>
 

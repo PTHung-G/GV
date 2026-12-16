@@ -144,7 +144,7 @@ export function examItems(doc: ExamDoc, key?: ExamDoc): SourceItem[] {
     if (isQuestionLeadBlock(el)) seenQuestions = true;
     if (
       seenQuestions &&
-      /^\s*(?:phần\s+[IVXLC\d]+|[IVXLC]+\.\s)/iu.test(el.textContent || "") &&
+      /^\s*(?:(?:PHẦN|Phần)\s+[IVXLC\d]+|(?:PART|Part|SECTION|Section)\s+(?:[IVXLC\d]+|[A-Z])(?=[.:–—-]|\s|$)|[IVXLC]+\.\s)/u.test(el.textContent || "") &&
       isSectionBlock(el)
     ) {
       section++;
@@ -195,7 +195,7 @@ export function examItems(doc: ExamDoc, key?: ExamDoc): SourceItem[] {
       if (isQuestionLeadBlock(el)) {
         current = {
           label:
-            el.textContent?.match(/^(?:Câu|Bài)\s+\d+/iu)?.[0] || "Câu hỏi",
+            el.textContent?.match(/^(?:Câu|Bài|Question)\s+\d+/iu)?.[0] || "Câu hỏi",
           html: context,
           index,
           section: sections.get(el) ?? 1,

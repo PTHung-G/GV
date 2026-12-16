@@ -18,12 +18,12 @@ function text(html: string): string {
 }
 
 function points(value: string): string | undefined {
-  const match = /^\s*\(?(\d+(?:[.,]\d+)?)\s*(?:điểm|đ)?\)?\s*$/i.exec(value);
+  const match = /^\s*\(?(\d+(?:[.,]\d+)?)\s*(?:điểm|đ|points?|pts?|marks?)?\)?\s*$/i.exec(value);
   return match?.[1].replace('.', ',');
 }
 
 function number(label: string): number {
-  return Number(/(?:(?:Câu|Bài)\s*)?(\d+)/i.exec(label)?.[1]);
+  return Number(/(?:(?:Câu|Bài|Question)\s*)?(\d+)/i.exec(label)?.[1]);
 }
 
 function readCell(html: string) {
@@ -87,7 +87,7 @@ export function parseAnswerKeyHtml(html: string): AnswerKeyQuestion[] {
     }
     if (/data-tf-grid\b/i.test(table)) {
       for (const cells of rows) {
-        if (!/^(?:(?:Câu|Bài)\s*)?\d+$/i.test(cells[0] ?? '') || cells.length < 5) continue;
+        if (!/^(?:(?:Câu|Bài|Question)\s*)?\d+$/i.test(cells[0] ?? '') || cells.length < 5) continue;
         const st = parseTfStatements(`${cells[1] ?? ''}${cells[2] ?? ''}${cells[3] ?? ''}${cells[4] ?? ''}`);
         if (!st) continue;
         const pts = points(cells[5] ?? '');
@@ -108,7 +108,7 @@ export function parseAnswerKeyHtml(html: string): AnswerKeyQuestion[] {
 
     if (/data-short-grid\b/i.test(table)) {
       for (const cells of rows) {
-        if (!/^(?:(?:Câu|Bài)\s*)?\d+$/i.test(cells[0] ?? '') || !cells[1]?.trim()) continue;
+        if (!/^(?:(?:Câu|Bài|Question)\s*)?\d+$/i.test(cells[0] ?? '') || !cells[1]?.trim()) continue;
         const pts = points(cells[2] ?? '');
         put(
           {
@@ -147,9 +147,9 @@ export function parseAnswerKeyHtml(html: string): AnswerKeyQuestion[] {
     if (/data-rubric\b/i.test(table)) {
       let current: AnswerKeyQuestion | undefined;
       for (const cells of rows) {
-        if (cells.length < 4 || /^Câu$/i.test(cells[0])) continue;
-        if (/(?:Câu|Bài)\s*\d+/i.test(cells[0])) {
-          const total = /\((\d+(?:[.,]\d+)?)\s*điểm\)/i.exec(cells[0])?.[1];
+        if (cells.length < 4 || /^(?:Câu|Question)$/i.test(cells[0])) continue;
+        if (/(?:Câu|Bài|Question)\s*\d+/i.test(cells[0])) {
+          const total = /\((\d+(?:[.,]\d+)?)\s*(?:điểm|đ|points?|pts?|marks?)\)/i.exec(cells[0])?.[1];
           current = {
             label: `Câu ${number(cells[0])}`,
             type: 'essay',
@@ -168,7 +168,7 @@ export function parseAnswerKeyHtml(html: string): AnswerKeyQuestion[] {
     }
 
     for (const cells of rows) {
-      if (!/^(?:Câu\s*)?\d+$/i.test(cells[0] ?? '') || !/^[A-D]$/i.test(cells[1] ?? '')) continue;
+      if (!/^(?:(?:Câu|Bài|Question)\s*)?\d+$/i.test(cells[0] ?? '') || !/^[A-D]$/i.test(cells[1] ?? '')) continue;
       put({
         label: `Câu ${number(cells[0])}`,
         answer: cells[1].toUpperCase(),
@@ -181,7 +181,7 @@ export function parseAnswerKeyHtml(html: string): AnswerKeyQuestion[] {
   const plain = html.replace(/<table\b[\s\S]*?<\/table>/gi, '');
   for (const block of plain.split(/<\/(?:p|div|li|h\d)>|<br\s*\/?>/i)) {
     const line = text(block);
-    const pattern = /(?:Câu\s*)?(\d{1,3})\s*[.:)\-–]\s*([A-D])(?!\p{L})/giu;
+    const pattern = /(?:(?:Câu|Bài|Question)\s*)?(\d{1,3})\s*[.:)\-–]\s*([A-D])(?!\p{L})/giu;
     for (let match = pattern.exec(line); match; match = pattern.exec(line)) {
       put({ label: `Câu ${match[1]}`, answer: match[2].toUpperCase() });
     }

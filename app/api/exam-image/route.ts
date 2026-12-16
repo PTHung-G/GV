@@ -26,7 +26,8 @@ const SYSTEM = `Bạn là bộ chuyển ảnh đề thi thành văn bản chuẩ
 Đọc ảnh và dựng lại đề dưới dạng HTML sạch của trang A4.
 Quy tắc:
 - Giữ nguyên chữ, số, dấu tiếng Việt, ký hiệu và đơn vị như trong ảnh.
-- <h1> cho tiêu đề đề (nếu có), <h3> cho từng phần (PHẦN I, PHẦN II...), <p class="doc-question"><b>Câu n.</b> …</p> cho từng câu.
+- <h1> cho tiêu đề đề (nếu có), <h3> cho từng phần (PHẦN I, PHẦN II, PART A, PART B...), <p class="doc-question"><b>Câu n.</b> …</p> cho từng câu (nếu đề gốc dùng nhãn tiếng Anh như Question n: / PART A, giữ nguyên nhãn gốc, không dịch sang Câu).
+- Giữ nguyên định dạng gạch chân bằng thẻ <u>...</u> (rất quan trọng với câu phát âm/tìm lỗi sai Tiếng Anh, ví dụ play<u>ed</u>), giữ nguyên chỗ trống điền khuyết như (1) _____ hoặc ..., và KHÔNG bọc ký hiệu tiền tệ (ví dụ $15) vào công thức LaTeX.
 - Nếu là trang đầu và có khung tiêu đề 2 cột (Sở/Trường bên trái, Tên kỳ thi/Môn/Mã đề bên phải), dùng:
   <div class="doc-header"><div class="doc-header-col">...</div><div class="doc-header-col">...</div></div> (mã đề bọc <span class="doc-boxed">Mã đề: ...</span>).
 - Công thức toán/lý/hóa viết bằng LaTeX trong $...$ (trong dòng) hoặc $$...$$ (riêng dòng). Phản ứng hóa học dùng $\\mathrm{...}$ hoặc $\\ce{...}$.

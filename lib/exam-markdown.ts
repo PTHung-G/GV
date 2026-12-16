@@ -490,9 +490,9 @@ export function compileExamMarkdownToDraft(rawMarkdown: string): ExamDraft {
       pendingContextKeys = [];
       const level = headingMatch[1].length;
       const title = headingMatch[2].trim();
-      if (/đúng\s*[\/\-]\s*sai|đúng\s+sai/i.test(title)) {
+      if (/đúng\s*[\/\-]\s*sai|đúng\s+sai|true\s*[\/\-]\s*false/i.test(title)) {
         inTrueFalseSection = true;
-      } else if (/^phần\s+/i.test(title)) {
+      } else if (/^(?:phần|part|section)\s+/i.test(title)) {
         inTrueFalseSection = false;
       }
       const tag = level === 1 ? 'h2' : 'h3';

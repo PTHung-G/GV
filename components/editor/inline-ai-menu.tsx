@@ -141,8 +141,8 @@ function isSectionOrBoundaryBlock(el: HTMLElement): boolean {
   if (tag === 'H1' || tag === 'H2' || tag === 'H3') return true;
   if (el.classList.contains('doc-header') || el.classList.contains('page-break')) return true;
   const txt = (el.textContent ?? '').replace(/\s+/g, ' ').trim();
-  if (/^PHẦN\s+[IVXLC\d]+/i.test(txt)) return true;
-  if (/^—+\s*HẾT\s*—+$/i.test(txt) || /^Thí sinh không được sử dụng tài liệu/i.test(txt)) return true;
+  if (/^(?:(?:PHẦN|Phần|SECTION)\s+(?:[IVXLC\d]+|[A-Z])|(?:PART|Part|Section)\s+(?:[IVXLC\d]+|[A-Z]))(?=[.:–—-]|\s|$)/u.test(txt)) return true;
+  if (/^[-–—−_=\s]*(?:HẾT|(?:THE\s+)?END)[-–—−_=\s]*$/i.test(txt) || /^Thí sinh không được sử dụng tài liệu/i.test(txt)) return true;
   if (/^Họ và tên thí sinh/i.test(txt)) return true;
   return false;
 }

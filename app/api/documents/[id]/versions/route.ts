@@ -68,7 +68,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
        limit 1`,
       [user.id, id],
     );
-    if (latest && latest.content === content && latest.title === title && !label) {
+    if (latest && latest.content === content && latest.title === title && (!label || latest.label === label)) {
       return NextResponse.json({
         version: {
           id: latest.id,

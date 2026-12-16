@@ -3,13 +3,13 @@ import { parseFragment, serialize, type DefaultTreeAdapterMap } from 'parse5';
 type ChildNode = DefaultTreeAdapterMap['childNode'];
 
 const ANSWER_SECTION_HEADING_RE =
-  /^(?:(?:PHẦN\s+[IVX\d]+\s*[.:–-]\s*)?(?:HƯỚNG\s+DẪN\s+CHẤM(?:\s+VÀ\s+(?:THANG\s+ĐIỂM|BIỂU\s+ĐIỂM))?|ĐÁP\s+ÁN(?:\s+(?:VÀ\s+)?(?:HƯỚNG\s+DẪN\s+CHẤM|THANG\s+ĐIỂM|BIỂU\s+ĐIỂM|LỜI\s+GIẢI(?:\s+CHI\s+TIẾT)?))?|BẢNG\s+ĐÁP\s+ÁN(?:\s+VÀ\s+THANG\s+ĐIỂM)?|ĐÁP\s+ÁN\s*[-–—]\s*(?:THANG\s+ĐIỂM|BIỂU\s+ĐIỂM|HƯỚNG\s+DẪN\s+CHẤM)|LỜI\s+GIẢI\s+CHI\s+TIẾT|THANG\s+ĐIỂM\s+VÀ\s+HƯỚNG\s+DẪN\s+CHẤM))\b/iu;
+  /^(?:(?:(?:PHẦN|PART|SECTION)\s+[IVX\dA-Z]+\s*[.:–-]\s*)?(?:HƯỚNG\s+DẪN\s+CHẤM(?:\s+VÀ\s+(?:THANG\s+ĐIỂM|BIỂU\s+ĐIỂM))?|ĐÁP\s+ÁN(?:\s+(?:VÀ\s+)?(?:HƯỚNG\s+DẪN\s+CHẤM|THANG\s+ĐIỂM|BIỂU\s+ĐIỂM|LỜI\s+GIẢI(?:\s+CHI\s+TIẾT)?))?|BẢNG\s+ĐÁP\s+ÁN(?:\s+VÀ\s+THANG\s+ĐIỂM)?|ĐÁP\s+ÁN\s*[-–—]\s*(?:THANG\s+ĐIỂM|BIỂU\s+ĐIỂM|HƯỚNG\s+DẪN\s+CHẤM)|LỜI\s+GIẢI\s+CHI\s+TIẾT|THANG\s+ĐIỂM\s+VÀ\s+HƯỚNG\s+DẪN\s+CHẤM|ANSWER\s+KEY(?:\s+(?:AND|&)\s+(?:MARKING\s+SCHEME|EXPLANATIONS?))?|MARKING\s+SCHEME|SUGGESTED\s+ANSWERS?))\b/iu;
 
 const POST_END_KEY_HINT_RE =
-  /(?:HƯỚNG\s+DẪN\s+CHẤM|ĐÁP\s+ÁN\s+(?:VÀ\s+)?(?:THANG\s+ĐIỂM|BIỂU\s+ĐIỂM|HƯỚNG\s+DẪN)|BẢNG\s+ĐÁP\s+ÁN|LỜI\s+GIẢI\s+CHI\s+TIẾT|\bĐáp\s+án\b)/iu;
+  /(?:HƯỚNG\s+DẪN\s+CHẤM|ĐÁP\s+ÁN\s+(?:VÀ\s+)?(?:THANG\s+ĐIỂM|BIỂU\s+ĐIỂM|HƯỚNG\s+DẪN)|BẢNG\s+ĐÁP\s+ÁN|LỜI\s+GIẢI\s+CHI\s+TIẾT|\bĐáp\s+án\b|\bANSWER\s+KEY\b|\bMARKING\s+SCHEME\b|\bSUGGESTED\s+ANSWERS?\b)/iu;
 
 export function isExamEndMarker(value: string): boolean {
-  return /^[-–—−_=\s]*HẾT[-–—−_=\s]*$/iu.test(value);
+  return /^[-–—−_=\s]*(?:HẾT|(?:THE\s+)?END)[-–—−_=\s]*$/iu.test(value);
 }
 
 function nodePlainText(node: ChildNode): string {
@@ -84,7 +84,9 @@ export function splitEmbeddedAnswerKey(html: string): SplitExamResult {
     if (isAnswerKeyStartNode(children[i])) {
       const hasExamBefore = children
         .slice(0, i)
-        .some((prev) => /(?:Câu|Bài)\s+\d+|PHẦN\s+[IVX\d]/iu.test(nodePlainText(prev)));
+        .some((prev) =>
+          /(?:Câu|Bài|Question)\s+\d+|(?:PHẦN|PART|SECTION)\s+(?:[IVX\d]+|[A-Z])\b/iu.test(nodePlainText(prev)),
+        );
       if (hasExamBefore) {
         splitIdx = i;
         break;

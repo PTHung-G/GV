@@ -10,6 +10,8 @@ import { APP_NAME, SUBJECTS } from '@/lib/site';
 
 const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || 'https://aisupport.vn').replace(/\/+$/, '');
 
+export const revalidate = 3600;
+
 function parseGradeSegment(seg: string): number | null {
   const m = /^lop-(\d{1,2})$/i.exec(seg);
   if (!m) return null;

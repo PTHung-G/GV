@@ -32,21 +32,22 @@ type Question = {
   dependent: boolean;
 };
 
-const SECTION_HEADER_RE = /^(?:PHẦN|Phần|SECTION)\s+(?:[IVX]+|\d+|[A-Z])\b/u;
-const H_SECTION_RE = /^(?:PHẦN|Phần|SECTION)\s/u;
-const Q_MARKER_RE = /^(?:Câu|Bài)\s+(\d+)(?:\s*\([^)]*điểm\))?\s*[.:)]/iu;
-const Q_NESTED_RE = /(?:^|\n)\s*(?:Câu|Bài)\s+\d+(?:\s*\([^)]*điểm\))?\s*[.:)]/iu;
+const SECTION_HEADER_RE = /^(?:(?:PHẦN|Phần|SECTION)\s+(?:[IVX]+|\d+|[A-Z])|(?:PART|Part)\s+(?:[IVX]+|\d+|[A-Z]))(?=[.:–—-]|\s|$)/u;
+const H_SECTION_RE = /^(?:(?:PHẦN|Phần|SECTION)\s|(?:PART|Part|Section)\s+(?:[IVX]+|\d+|[A-Z])(?=[.:–—-]|\s|$))/u;
+const POINT_UNIT_SRC = "(?:điểm|đ|points?|pts?|marks?)";
+const Q_MARKER_RE = new RegExp(`^(?:Câu|Bài|Question)\\s+(\\d+)(?:\\s*\\([^)]*${POINT_UNIT_SRC}\\s*\\))?\\s*[.:)]`, "iu");
+const Q_NESTED_RE = new RegExp(`(?:^|\\n)\\s*(?:Câu|Bài|Question)\\s+\\d+(?:\\s*\\([^)]*${POINT_UNIT_SRC}\\s*\\))?\\s*[.:)]`, "iu");
 const CHOICE_LABEL_RE = /^\s*([A-D])\s*[.):：]/u;
 const OPTION_REFERENCE_RE =
-  /(?:(?<![\p{L}\p{N}])(?:Cả\s+)?[A-D]\s*(?:,|và|hoặc|&)\s*[A-D](?:(?:\s*(?:,|và|hoặc|&)\s*[A-D])*)\s*(?:đều\s+(?:đúng|sai|hợp lý|chính xác)|$|[.,;!?])|(?<![\p{L}\p{N}])[A-D]\s+đều\s+(?:đúng|sai|hợp lý|chính xác))/u;
+  /(?:(?<![\p{L}\p{N}])(?:(?:Cả|Both)\s+)?[A-D]\s*(?:,|và|hoặc|and|or|&)\s*[A-D](?:(?:\s*(?:,|và|hoặc|and|or|&)\s*[A-D])*)\s*(?:đều\s+(?:đúng|sai|hợp lý|chính xác)|are\s+(?:correct|true|false|wrong|right)|$|[.,;!?])|(?<![\p{L}\p{N}])[A-D]\s+đều\s+(?:đúng|sai|hợp lý|chính xác))/u;
 const STEM_REFERENCE_RE =
-  /(?:(?:đáp án|phương án|lựa chọn|mệnh đề|phát biểu)\s+[A-D](?![\p{L}\p{N}])|(?<![\p{L}\p{N}])câu\s+\d+(?![\p{L}\p{N}])|(?:options?|answers?)\s+[A-D]\b)/iu;
+  /(?:(?:đáp án|phương án|lựa chọn|mệnh đề|phát biểu)\s+[A-D](?![\p{L}\p{N}])|(?<![\p{L}\p{N}])(?:câu|question)\s+\d+(?![\p{L}\p{N}])|(?:options?|answers?)\s+[A-D]\b)/iu;
 const OPTION_ANCHOR_RE =
   /(?:tất cả\s+(?:các\s+)?(?:đáp án|phương án|ý|lựa chọn|nhận định|câu|trường hợp)?\s*(?:ở\s+trên|nêu\s+trên|trên|đều\s+(?:đúng|sai|hợp lý|chính xác))|^(?:tất cả|cả hai|cả ba|cả bốn|cả\s*[234])\b|cả\s+(?:hai|ba|bốn|2|3|4)\s+(?:đáp án|phương án|ý|lựa chọn|câu|nhận định|trên|đều)|không có\s+(?:đáp án|phương án|lựa chọn)\s+nào|^(?:đáp án|phương án|ý kiến|kết quả)\s+khác\b|(?:đáp án|phương án|lựa chọn|ý|mệnh đề|phát biểu)\s+(?:[A-D](?![\p{L}\p{N}])|ở\s+trên|nêu\s+trên)|(?:all|none|both)\s+of\s+the\s+(?:above|below)|(?:options?|answers?)\s+[A-D]\b)/iu;
 /** Generic last option ("Tất cả đều đúng", "Không có đáp án nào đúng", ...) that doesn't name specific letters A–C. */
 const GENERIC_LAST_ANCHOR_RE =
   /^(?:tất cả\s+(?:các\s+)?(?:đáp án|phương án|ý|lựa chọn|câu|nhận định)?\s*(?:ở\s+trên|nêu\s+trên|trên)?\s*(?:đều\s+)?(?:đúng|sai|hợp lý|chính xác)|cả\s+(?:ba|3)\s+(?:đáp án|phương án|ý|lựa chọn|câu|nhận định)?\s*(?:ở\s+trên|nêu\s+trên|trên)?\s*(?:đều\s+)?(?:đúng|sai)|không có\s+(?:đáp án|phương án|lựa chọn)\s+nào(?:\s+(?:ở\s+trên|nêu\s+trên|trên))?\s*(?:đúng|phù hợp|chính xác)?|(?:một\s+)?(?:đáp án|phương án|ý kiến|kết quả)\s+khác|(?:all|none)\s+of\s+the\s+above)\s*[.!]?$/iu;
-const NAMED_LETTER_REF_RE = /(?<![\p{L}\p{N}])[A-C](?:\s*(?:,|và|hoặc|&)\s*[A-C]|\s+đều)/u;
+const NAMED_LETTER_REF_RE = /(?<![\p{L}\p{N}])[A-C](?:\s*(?:,|và|hoặc|and|or|&)\s*[A-C]|\s+đều)/u;
 const FOOTER_NOTE_RE = /(?=Thí sinh (?:không được|được) sử dụng tài liệu\b|Cán bộ coi thi không giải thích gì thêm\b)/iu;
 
 function isSectionHeaderNode(node: Node): boolean {
@@ -55,7 +56,7 @@ function isSectionHeaderNode(node: Node): boolean {
   if (!value) return false;
   if (/^h[1-6]$/.test(node.tagName)) return H_SECTION_RE.test(value);
   if (node.tagName !== "p" || !SECTION_HEADER_RE.test(value)) return false;
-  if (/^(?:PHẦN|SECTION)\s/u.test(value)) return true;
+  if (/^(?:PHẦN|PART|SECTION)\s/u.test(value)) return true;
   return children(node).some(
     (c) =>
       "tagName" in c &&
@@ -257,7 +258,7 @@ function parse(
     const first = texts(node).find((t) => t.value.trim());
     const m =
       first &&
-      /^\s*(?:Câu|Bài)\s+(\d+)(?:(?:\s*\([^)]*điểm\))?\s*[.:)]|\s*$)/iu.exec(
+      new RegExp(`^\\s*(?:Câu|Bài|Question)\\s+(\\d+)(?:(?:\\s*\\([^)]*${POINT_UNIT_SRC}\\s*\\))?\\s*[.:)]|\\s*$)`, "iu").exec(
         first.value,
       );
     if (
@@ -381,7 +382,7 @@ function parse(
         trailing.length
       ) {
         const intro = trailing.find((n) =>
-          /(?:trả lời|dựa vào|đọc|ngữ liệu|văn bản|đoạn|bài đọc).*(?:sau|dưới đây|câu)|câu\s+\d+/iu.test(
+          /(?:trả lời|dựa vào|đọc|ngữ liệu|văn bản|đoạn|bài đọc).*(?:sau|dưới đây|câu)|(?:read|based\s+on)\s+the\s+(?:following|passage|text)|(?:for\s+)?questions?\s+\d+|câu\s+\d+/iu.test(
             text(n),
           ),
         );
@@ -459,7 +460,7 @@ function replacementSource(content: string, question: Question) {
   const marker = Q_MARKER_RE.exec(raw);
   if (!marker) return null;
   const rest = raw.slice(marker[0].length).trim();
-  const score = /^\(\s*[\d.,]+\s*điểm\s*\)\s*/iu.exec(rest)?.[0] ?? "";
+  const score = /^\(\s*[\d.,]+\s*(?:điểm|đ|points?|pts?|marks?)\s*\)\s*/iu.exec(rest)?.[0] ?? "";
   const stem = rest.slice(score.length);
   if (!stem || /(?:dựa vào|quan sát|sử dụng|theo)\s+(?:(?:các|thông tin|dữ kiện|nội dung)\s+)*(?:hình|bảng|biểu đồ|đồ thị|đoạn|ngữ liệu|văn bản|đề bài|câu)|hình\s+(?:bên|sau|dưới)|the (?:passage|figure|table|diagram)\b/iu.test(stem)) return null;
   const options = question.options.map(option => releaseQuestionText(optionBody(content, option)));
@@ -471,7 +472,7 @@ function referencedQuestions(html: string, questions: Question[]) {
   const protectedNos = new Set<number>();
   for (const question of questions) {
     const body = text(parseFragment(html.slice(question.start, question.end))).trim().replace(Q_MARKER_RE, "");
-    for (const match of body.matchAll(/(?:theo|ở|tại|trong|của|xem|như|từ)\s+câu\s+(\d+)/giu)) {
+    for (const match of body.matchAll(/(?:(?:theo|ở|tại|trong|của|xem|như|từ)\s+câu|(?:in|from|see|of)\s+question)\s+(\d+)/giu)) {
       protectedNos.add(Number(match[1]));
     }
   }
@@ -489,7 +490,7 @@ export function readReleaseReplacementSources(content: string) {
   }));
 }
 function keyNo(q: AnswerKeyQuestion): number {
-  const m = /^(?:(?:Câu|Bài)\s*)?(\d+)[.:)]?$/iu.exec(q.label.trim());
+  const m = /^(?:(?:Câu|Bài|Question)\s*)?(\d+)[.:)]?$/iu.exec(q.label.trim());
   if (!m || (q.displayNo !== undefined && q.displayNo !== Number(m[1])))
     fail("Nhãn đáp án và số câu không khớp.");
   return Number(m[1]);
@@ -528,7 +529,7 @@ function alignKey(questions: Question[], key: AnswerKeyQuestion[]) {
   return aligned;
 }
 
-const PRESERVED_DIV_CLASSES = new Set(["doc-header", "doc-grid", "doc-tf-list"]);
+const PRESERVED_DIV_CLASSES = new Set(["doc-header", "doc-grid", "doc-tf-list", "doc-context"]);
 const BLOCK_TAGS = new Set(["p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "table", "figure", "blockquote"]);
 
 /** Unwraps generic wrapper `<div>`s and converts inline-only `<div>`s to `<p>` so contentEditable/AI markup shuffles cleanly. */
@@ -554,12 +555,12 @@ function normalizeContainerDivs(rawHtml: string): string {
 
 /** Updates any `Mã đề: XXX` badge inside the exam header slice so variant `102` never prints `Mã đề: 101`. */
 function syncHeaderExamCode(examHtml: string, code: string): string {
-  const firstPartIdx = examHtml.search(/<(?:h[2-6]|p)\b[^>]*>\s*(?:<(?:b|strong)>)?\s*(?:PHẦN|Phần|SECTION|Câu|Bài)\s+/u);
+  const firstPartIdx = examHtml.search(/<(?:h[2-6]|p)\b[^>]*>\s*(?:<(?:b|strong)>)?\s*(?:PHẦN|Phần|PART|Part|SECTION|Section|Câu|Bài|Question)\s+/u);
   const cutoff = firstPartIdx > 0 ? firstPartIdx : Math.min(examHtml.length, 1600);
   const head = examHtml.slice(0, cutoff);
   const tail = examHtml.slice(cutoff);
   const replaced = head.replace(
-    /(Mã\s*đề(?:\s*thi)?\s*[:]\s*)([A-Za-z0-9_-]{1,24})/giu,
+    /((?:Mã\s*đề(?:\s*thi)?|(?:Exam|Test)\s+code)\s*[:]\s*)([A-Za-z0-9_-]{1,24})/giu,
     `$1${code}`,
   );
   return replaced + tail;
@@ -708,14 +709,16 @@ export function buildReleaseVariants(input: ReleaseInput, paperOnly = false): Re
           n.sourceCodeLocation.startOffset >= headerEnd &&
           n.sourceCodeLocation.endOffset <= first.start &&
           "tagName" in n &&
-          ((n.tagName === "p" && text(n).trim()) || ["table", "figure", "blockquote"].includes(n.tagName)),
+          ((n.tagName === "p" && text(n).trim()) ||
+            ["table", "figure", "blockquote"].includes(n.tagName) ||
+            attr(n, "class").split(/\s+/).includes("doc-context")),
       );
       if (before.length) {
         if (input.groups?.some((g) => g.questionNos[0] === first.no)) {
           first.start = before[0].sourceCodeLocation!.startOffset;
         } else if (before.some(node =>
-          /(?:đọc|dựa vào|sử dụng|cho)\s+(?:đoạn|ngữ liệu|văn bản|bảng|hình|thông tin|dữ kiện)|(?:dùng|chung)\s+cho\s+(?:các\s+)?câu/iu.test(text(node)) ||
-          ("tagName" in node && ["figure", "table", "blockquote"].includes(node.tagName))
+          /(?:đọc|dựa vào|sử dụng|cho)\s+(?:đoạn|ngữ liệu|văn bản|bảng|hình|thông tin|dữ kiện)|(?:dùng|chung)\s+cho\s+(?:các\s+)?câu|(?:read|based\s+on|use)\s+the\s+(?:following|passage|text|advertisement|leaflet|announcement|table|chart|figure|diagram)|for\s+questions?\s+\d+/iu.test(text(node)) ||
+          ("tagName" in node && (["figure", "table", "blockquote"].includes(node.tagName) || attr(node, "class").split(/\s+/).includes("doc-context")))
         )) {
           fail(`Có ngữ liệu trước ${questionLabel(first)}. Hãy chọn nhóm câu dùng chung hoặc giữ thứ tự phần đó.`);
         } else if (!input.globalInstructionsReviewed && !before.every(isStandardInstruction))
@@ -732,9 +735,9 @@ export function buildReleaseVariants(input: ReleaseInput, paperOnly = false): Re
     questions.some((q) => {
       if (!sectionRules(q.section).questions) return false;
       const qBody = text(parseFragment(workingContent.slice(q.start, q.end)))
-        .replace(/^\s*(?:Câu|Bài)\s+\d+(?:\s*\([^)]*điểm\))?\s*[.:)]/iu, "")
-        .replace(/từ\s+câu\s+\d+\s+đến\s+câu\s+\d+/giu, "");
-      return /(?:theo|ở|tại|trong|của|xem|như|từ)\s+câu\s+\d+|câu\s+(?:trên|trước|sau)/iu.test(
+        .replace(Q_MARKER_RE, "")
+        .replace(/từ\s+câu\s+\d+\s+đến\s+câu\s+\d+|from\s+question\s+\d+\s+to\s+(?:question\s+)?\d+|questions?\s+\d+\s*(?:[-–—]|to)\s*\d+/giu, "");
+      return /(?:theo|ở|tại|trong|của|xem|như|từ)\s+câu\s+\d+|câu\s+(?:trên|trước|sau)|(?:in|from|see|of|to)\s+question\s+\d+|\b(?:previous|above|following)\s+question\b/iu.test(
         qBody,
       );
     })
@@ -901,7 +904,7 @@ export function buildReleaseVariants(input: ReleaseInput, paperOnly = false): Re
         opts = parsed.options;
         optionOrderDependent ||= parsed.dependent;
       } else if (recipe) {
-        if (!/^(?:Câu|Bài)\s+\d+(?:\s*\([^)]*điểm\))?\s*[.:)]/iu.test(text(parseFragment(unit)).trim()))
+        if (!Q_MARKER_RE.test(text(parseFragment(unit)).trim()))
           fail(
             `Câu ${q.no} có ngữ cảnh chung; không thay bằng mẫu số liệu khi chưa tách ngữ cảnh.`,
           );

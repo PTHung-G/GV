@@ -750,6 +750,24 @@ export function EditorWorkspace({ docId }: { docId: string }) {
     if (saveTimer.current) clearTimeout(saveTimer.current);
     const current = capture();
     history.pushSnapshot({ html: current, structure: artifactRef.current });
+    if (
+      replace &&
+      user &&
+      doc.id &&
+      current.replace(/<[^>]+>/g, '').trim().length >= 20
+    ) {
+      void fetch(basePath(`/api/documents/${encodeURIComponent(doc.id)}/versions`), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: title.trim() || doc.title,
+          content: current,
+          label: 'Trước khi AI soạn lại',
+        }),
+      }).catch(() => {
+        /* non-blocking backup snapshot */
+      });
+    }
     const rawClean = sanitize(incoming);
     const splitGen = isAnswerKeyDoc
       ? { hasEmbeddedKey: false, cleanExamHtml: rawClean, extractedKeyHtml: '' }
@@ -1541,7 +1559,7 @@ export function EditorWorkspace({ docId }: { docId: string }) {
     const anchorIdx = anchorBlock ? blocks.indexOf(anchorBlock) : blocks.length - 1;
     let sectionHeading = '';
     for (let i = anchorIdx; i >= 0; i -= 1) {
-      if (isSectionBlock(blocks[i]) && /PHẦN\s+/i.test(blocks[i].textContent ?? '')) {
+      if (isSectionBlock(blocks[i]) && /^(?:PHẦN|PART|SECTION)\s+/i.test((blocks[i].textContent ?? '').trim())) {
         sectionHeading = blocks[i].textContent ?? '';
         break;
       }

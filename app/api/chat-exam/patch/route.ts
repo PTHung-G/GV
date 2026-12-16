@@ -45,8 +45,8 @@ type QuestionSlice = {
   html: string;
 };
 
-const QUESTION_LEAD_RE = /^\s*((?:Câu|Bài)\s+(?:\d+|mới))/i;
-const SECTION_RE = /^\s*(?:PHẦN\s+[IVXLC\d]+|[IVXLC]+\.\s+[A-ZĐ])/i;
+const QUESTION_LEAD_RE = /^\s*((?:Câu|Bài|Question)\s+(?:\d+|mới|new))/i;
+const SECTION_RE = /^\s*(?:(?:PHẦN|Phần|SECTION)\s+(?:[IVXLC\d]+|[A-Z])(?=[.:–—-]|\s|$)|(?:PART|Part|Section)\s+(?:[IVXLC\d]+|[A-Z])(?=[.:–—-]|\s|$)|[IVXLC]+\.\s+[A-ZĐ])/u;
 
 function splitTopLevelBlocks(rawHtml: string): TopBlock[] {
   const fragment = parseFragment(rawHtml, { sourceCodeLocationInfo: true });

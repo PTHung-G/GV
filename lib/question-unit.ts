@@ -15,8 +15,9 @@ export type QuestionUnit = {
   label: string;
 };
 
-const QUESTION_LEAD_RE = /^\s*(?:Câu|Bài|Question)\s+(?:\d+|mới)\b/i;
-const SECTION_HEADER_RE = /^\s*(?:(?:PHẦN|PART|SECTION)\s+[IVXLC\d]+|[IVXLC]+\.\s+[A-ZĐ])/i;
+const QUESTION_LEAD_RE = /^\s*(?:Câu|Bài|Question)\s+(?:\d+|mới|new)\b/i;
+const SECTION_HEADER_RE = /^\s*(?:(?:PHẦN|Phần|SECTION)\s+(?:[IVXLC\d]+|[A-Z])(?=[.:–—-]|\s|$)|(?:PART|Part|Section)\s+(?:[IVXLC\d]+|[A-Z])(?=[.:–—-]|\s|$)|[IVXLC]+\.\s+[A-ZĐ])/u;
+const SECTION_RESET_RE = /^(?:(?:PHẦN|Phần|SECTION)\s|(?:PART|Part|Section)\s+(?:[IVXLC\d]+|[A-Z])(?=[.:–—-]|\s|$))/u;
 const SUB_OPTION_RE = /^\s*(?:[a-d]\)|[A-D]\.)\s+/;
 
 export function realSurfaceBlocks(surface: HTMLElement): HTMLElement[] {
@@ -119,24 +120,59 @@ export function resolveQuestionUnit(
   };
 }
 
+export function isSectionResetBlock(el: HTMLElement): boolean {
+  if (!isSectionBlock(el)) return false;
+  if (el.tagName === 'H2' || el.tagName === 'H3') return true;
+  return SECTION_RESET_RE.test((el.textContent ?? '').trim());
+}
+
+/**
+ * Infers whether an exam numbers questions continuously across sections (e.g. 1–40)
+ * versus restarting at 1 in each section.
+ */
+export function detectContinuousNumbering(blocks: HTMLElement[]): boolean {
+  let seenSectionAfterQuestion = false;
+  let lastNum: number | null = null;
+  let sawContinuation = false;
+  let sawReset = false;
+
+  for (const b of blocks) {
+    if (isSectionResetBlock(b)) {
+      if (lastNum !== null) seenSectionAfterQuestion = true;
+      continue;
+    }
+    if (!isQuestionLeadBlock(b)) continue;
+    const m = /^\s*(?:Câu|Bài|Question)\s+(\d+)\b/i.exec((b.textContent ?? '').trim());
+    if (!m) continue;
+    const num = Number(m[1]);
+    if (seenSectionAfterQuestion && lastNum !== null) {
+      if (num === 1) sawReset = true;
+      else if (num > 1 && num >= lastNum + 1) sawContinuation = true;
+      seenSectionAfterQuestion = false;
+    }
+    lastNum = num;
+  }
+
+  return sawContinuation && !sawReset;
+}
+
 /**
  * Computes the next sequential question number within the active section right after `afterBlock`.
  */
 export function nextQuestionNumberAfter(
   surface: HTMLElement,
   afterBlock?: HTMLElement | null,
+  options?: { continuous?: boolean },
 ): number {
   const blocks = realSurfaceBlocks(surface);
+  const continuous = options?.continuous ?? detectContinuousNumbering(blocks);
   const stopIdx = afterBlock ? blocks.indexOf(afterBlock) : blocks.length - 1;
   const end = stopIdx >= 0 ? stopIdx : blocks.length - 1;
   let countInSection = 0;
   for (let i = 0; i <= end; i += 1) {
     const b = blocks[i];
-    if (isSectionBlock(b)) {
-      const txt = (b.textContent ?? '').trim();
-      if (/^(?:PHẦN|PART|SECTION)\s/i.test(txt) || b.tagName === 'H2' || b.tagName === 'H3') {
-        countInSection = 0;
-      }
+    if (!continuous && isSectionResetBlock(b)) {
+      countInSection = 0;
     } else if (isQuestionLeadBlock(b)) {
       countInSection += 1;
     }
@@ -157,7 +193,7 @@ function rewriteLeadNumber(lead: HTMLElement, targetNumber: number): boolean {
   }
   if (!firstText || !firstText.nodeValue) return false;
   const replaced = firstText.nodeValue.replace(
-    /^(\s*)(Câu|Bài|Question)\s+(?:\d+|mới)(\s*[.:)]?)/i,
+    /^(\s*)(Câu|Bài|Question)\s+(?:\d+|mới|new)(\s*[.:)]?)/i,
     (_, ws: string, prefix: string, punct: string) =>
       `${ws}${prefix.charAt(0).toUpperCase()}${prefix.slice(1).toLowerCase()} ${targetNumber}${punct || '.'}`,
   );
@@ -169,18 +205,21 @@ function rewriteLeadNumber(lead: HTMLElement, targetNumber: number): boolean {
 }
 
 /**
- * Renumbers all `Câu ...` / `Bài ...` leads sequentially (`1..N`) within each `PHẦN` section
- * (or across the whole exam if there are no `PHẦN` sections), preserving MathML & attributes.
+ * Renumbers all `Câu` / `Bài` / `Question` leads sequentially (`1..N`), preserving continuous
+ * numbering across sections when detected (e.g. 1–40) or resetting per section otherwise.
  */
-export function renumberExamQuestions(surface: HTMLElement): number {
+export function renumberExamQuestions(
+  surface: HTMLElement,
+  options?: { continuous?: boolean },
+): number {
   const blocks = realSurfaceBlocks(surface);
+  const continuous = options?.continuous ?? detectContinuousNumbering(blocks);
   let counter = 0;
   let changed = 0;
 
   for (const block of blocks) {
     if (isSectionBlock(block)) {
-      const txt = (block.textContent ?? '').trim();
-      if (/^(?:PHẦN|PART|SECTION)\s/i.test(txt) || block.tagName === 'H2' || block.tagName === 'H3') {
+      if (!continuous && isSectionResetBlock(block)) {
         counter = 0;
       }
       continue;

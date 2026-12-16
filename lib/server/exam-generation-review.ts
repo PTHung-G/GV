@@ -135,7 +135,7 @@ ${getAgentSkill('exam_qa_linter')?.instructions ?? ''}`,
               { renderMath: false },
             );
             const revisedRoot = blockRoot(candidateHtml);
-            const firstQuestion = /^\s*(?:Câu|Bài)\s+\d+/iu;
+            const firstQuestion = /^\s*(?:Câu|Bài|Question)\s+\d+/iu;
             if (!revisedRoot || firstQuestion.exec(plainText(root))?.[0]?.trim() !== firstQuestion.exec(plainText(revisedRoot))?.[0]?.trim()) {
               throw new Error(`Khối ${key} phải giữ số câu ban đầu.`);
             }

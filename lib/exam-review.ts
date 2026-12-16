@@ -23,8 +23,29 @@ export type ExamReviewReport = {
   issues: ExamReviewIssue[];
 };
 
+import { splitMath } from './math';
+import { detectContinuousNumbering } from './question-unit';
+
 const PLACEHOLDER_RE =
-  /\b(?:Nội dung câu hỏi|Nhập câu hỏi|Phương án [A-D]|Mệnh đề [a-d])\b|…|\.{3,}/i;
+  /\b(?:Nội dung câu hỏi|Nhập câu hỏi|Phương án [A-D]|Mệnh đề [a-d]|Option [A-D]|Question text)\b|\[\s*(?:nhập|điền|nội dung|chèn|placeholder|insert|your\s+text)[^\]]*\]/i;
+const SECTION_LINE_RE =
+  /^(?:(?:PHẦN|Phần|SECTION)\s+(?:[IVXLC\d]+|[A-Z])|(?:PART|Part|Section)\s+(?:[IVXLC\d]+|[A-Z]))(?=[.:–—-]|\s|$)/u;
+const QUESTION_LEAD_RE = /^(Câu|Bài|Question)\s+(\d+|mới|new)\b/i;
+
+function hasUnbalancedMathDollar(text: string): boolean {
+  const stripped = text.replace(/\\\$/g, '').replace(/\$\$[\s\S]*?\$\$/g, '');
+  if (!stripped.includes('$')) return false;
+  for (const seg of splitMath(stripped)) {
+    if (seg.type !== 'text' || !seg.value.includes('$')) continue;
+    // Ignore bare currency amounts like `$15` or `$12.50` that are not immediately followed by math letters/operators.
+    const remaining = seg.value.replace(
+      /(?<!\\)\$\d[\d,.]*(?!(?:[A-Za-zÀ-ỹ\\^_=<>]|(?:\s*[+\-*/=^_<>]\s*[A-Za-z0-9\\])))/gu,
+      '',
+    );
+    if (/(?<!\\)\$/.test(remaining)) return true;
+  }
+  return false;
+}
 
 export function auditExamHealth({
   html,
@@ -49,6 +70,7 @@ export function auditExamHealth({
   );
 
   const issues: ExamReviewIssue[] = [];
+  const continuousNumbering = detectContinuousNumbering(blocks);
   let questionCount = 0;
   let expectedNumber = 0;
   let sectionMode: 'mc' | 'tf' | 'short' | 'essay' | 'general' = 'general';
@@ -61,48 +83,50 @@ export function auditExamHealth({
     if (!text) continue;
 
     // Detect section transitions
-    if (el.tagName === 'H1' || el.tagName === 'H2' || el.tagName === 'H3' || /^PHẦN\s+[IVXLC\d]+/i.test(text)) {
-      if (/^PHẦN\b/i.test(text) || el.tagName === 'H2' || el.tagName === 'H3') {
-        expectedNumber = 0;
-        if (/đúng\s*sai/i.test(text)) sectionMode = 'tf';
-        else if (/trả lời ngắn/i.test(text)) sectionMode = 'short';
-        else if (/tự luận/i.test(text)) sectionMode = 'essay';
-        else if (/trắc nghiệm/i.test(text)) sectionMode = 'mc';
+    if (el.tagName === 'H1' || el.tagName === 'H2' || el.tagName === 'H3' || SECTION_LINE_RE.test(text)) {
+      if (SECTION_LINE_RE.test(text) || el.tagName === 'H2' || el.tagName === 'H3') {
+        if (!continuousNumbering) expectedNumber = 0;
+        if (/đúng\s*\/?\s*sai|true\s*\/?\s*false/i.test(text)) sectionMode = 'tf';
+        else if (/trả lời ngắn|short\s+answer/i.test(text)) sectionMode = 'short';
+        else if (/tự luận|writing|essay/i.test(text)) sectionMode = 'essay';
+        else if (/trắc nghiệm|multiple\s+choice/i.test(text)) sectionMode = 'mc';
+        else sectionMode = 'general';
       }
       continue;
     }
 
-    // Check unbalanced single `$` delimiters on non-empty blocks
-    const strippedDouble = text.replace(/\$\$[\s\S]*?\$\$/g, '');
-    const dollarMatches = strippedDouble.match(/(?<!\\)\$/g) ?? [];
-    if (dollarMatches.length % 2 !== 0) {
+    // Check unbalanced single `$` delimiters on non-empty blocks (ignoring bare currency like `$15`).
+    if (hasUnbalancedMathDollar(text)) {
       issues.push({
         id: `latex-${i}`,
         severity: 'warn',
         category: 'latex',
         title: 'Dấu công thức $ chưa đóng',
-        detail: `Đoạn "${text.slice(0, 48)}…" có số lượng ký tự $ lẻ khiến công thức không hiển thị.`,
+        detail: `Đoạn "${text.slice(0, 48)}…" có ký tự $ lẻ khiến công thức không hiển thị.`,
         blockIndex: i,
       });
     }
 
-    const qMatch = text.match(/^(?:Câu|Bài)\s+(\d+|mới)\b/i);
+    const qMatch = text.match(QUESTION_LEAD_RE);
     const isLead = el.classList.contains('doc-question') || Boolean(qMatch);
     if (!isLead) continue;
 
     questionCount += 1;
     expectedNumber += 1;
-    const rawNum = qMatch?.[1] ?? '';
+    const rawPrefix = qMatch?.[1] ?? 'Câu';
+    const labelPrefix = rawPrefix.charAt(0).toUpperCase() + rawPrefix.slice(1).toLowerCase();
+    const rawNum = qMatch?.[2] ?? '';
+    const isUnnumbered = rawNum.toLowerCase() === 'mới' || rawNum.toLowerCase() === 'new';
 
-    if (rawNum.toLowerCase() === 'mới' || (rawNum && Number(rawNum) !== expectedNumber)) {
+    if (isUnnumbered || (rawNum && Number(rawNum) !== expectedNumber)) {
       issues.push({
         id: `num-${i}`,
         severity: 'warn',
         category: 'numbering',
         title:
-          rawNum.toLowerCase() === 'mới'
-            ? `Chưa đánh số "${qMatch?.[0] ?? 'Câu mới'}"`
-            : `Thứ tự câu bị lệch (${qMatch?.[0]} thay vì Câu ${expectedNumber})`,
+          isUnnumbered
+            ? `Chưa đánh số "${qMatch?.[0] ?? `${labelPrefix} mới`}"`
+            : `Thứ tự câu bị lệch (${qMatch?.[0]} thay vì ${labelPrefix} ${expectedNumber})`,
         detail: 'Bấm "Đánh lại số Câu 1..N" để tự động chuẩn hóa toàn bộ đề.',
         blockIndex: i,
         canAutoRenumber: true,
@@ -112,8 +136,8 @@ export function auditExamHealth({
       }
     }
 
-    // Point annotation check e.g. (2,0 điểm) or (1.5đ)
-    const ptMatch = text.match(/\(\s*(\d+(?:[.,]\d+)?)\s*(?:điểm|đ)\s*\)/i);
+    // Point annotation check e.g. (2,0 điểm), (1.5đ), (0.5 points), (1 pt), (2 marks)
+    const ptMatch = text.match(/\(\s*(\d+(?:[.,]\d+)?)\s*(?:điểm|đ|points?|pts?|marks?)\s*\)/i);
     if (ptMatch) {
       const val = Number(ptMatch[1].replace(',', '.'));
       if (Number.isFinite(val) && val > 0) {
@@ -134,9 +158,9 @@ export function auditExamHealth({
         next.tagName === 'H1' ||
         next.tagName === 'H2' ||
         next.tagName === 'H3' ||
-        /^PHẦN\s+[IVXLC\d]+/i.test(nextTxt) ||
+        SECTION_LINE_RE.test(nextTxt) ||
         next.classList.contains('doc-question') ||
-        /^(?:Câu|Bài)\s+(?:\d+|mới)\b/i.test(nextTxt)
+        QUESTION_LEAD_RE.test(nextTxt)
       ) {
         break;
       }
@@ -165,7 +189,7 @@ export function auditExamHealth({
         id: `placeholder-${i}`,
         severity: 'warn',
         category: 'options',
-        title: `Câu ${expectedNumber}: Còn nội dung mẫu chưa điền`,
+        title: `${labelPrefix} ${expectedNumber}: Còn nội dung mẫu chưa điền`,
         detail: 'Câu hỏi hoặc phương án vẫn đang chứa chữ giữ chỗ ("Nội dung câu hỏi…", "Phương án A"…).',
         blockIndex: i,
       });
@@ -177,7 +201,7 @@ export function auditExamHealth({
           id: `mc-count-${i}`,
           severity: 'warn',
           category: 'options',
-          title: `Câu ${expectedNumber}: Chưa đủ 4 phương án A–D`,
+          title: `${labelPrefix} ${expectedNumber}: Chưa đủ 4 phương án A–D`,
           detail: `Hiện mới có ${gridCells.length} phương án lựa chọn trong lưới đáp án.`,
           blockIndex: i,
         });
@@ -190,7 +214,7 @@ export function auditExamHealth({
             id: `mc-dup-${i}`,
             severity: 'warn',
             category: 'options',
-            title: `Câu ${expectedNumber}: Trùng lặp nội dung phương án chọn`,
+            title: `${labelPrefix} ${expectedNumber}: Trùng lặp nội dung phương án chọn`,
             detail: 'Có ít nhất 2 phương án A, B, C, D mang cùng một giá trị.',
             blockIndex: i,
           });
@@ -201,7 +225,7 @@ export function auditExamHealth({
         id: `tf-count-${i}`,
         severity: 'warn',
         category: 'options',
-        title: `Câu ${expectedNumber} (Đúng/Sai): Thiếu mệnh đề a, b, c, d`,
+        title: `${labelPrefix} ${expectedNumber} (Đúng/Sai): Thiếu mệnh đề a, b, c, d`,
         detail: `Mới nhận diện được ${tfLabels.size}/4 ý mệnh đề chuẩn THPT 2025.`,
         blockIndex: i,
       });

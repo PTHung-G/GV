@@ -55,7 +55,7 @@ SỞ GIÁO DỤC VÀ ĐÀO TẠO … | **ĐỀ KIỂM TRA … NĂM HỌC 2025 �
 ---
 **Họ và tên thí sinh:** ............................................ **Số báo danh:** .............. Mã đề: 101
 :::
-2. Cấu trúc các phần dùng heading \`###\`, đánh số lại từ \`Câu 1.\` ở đầu MỖI PHẦN MỚI (chuẩn đề Sở GD&ĐT 2025):
+2. Cấu trúc các phần dùng heading \`###\`. Mặc định với các môn Toán/KHTN/KHXH (trắc nghiệm–tự luận), đánh số lại từ \`Câu 1.\` ở đầu MỖI PHẦN MỚI:
    - \`### PHẦN I. CÂU TRẮC NGHIỆM NHIỀU PHƯƠNG ÁN LỰA CHỌN (… điểm)\`
      *Thí sinh trả lời từ Câu 1 đến Câu n. Mỗi câu hỏi thí sinh chỉ chọn một phương án.*
    - \`### PHẦN II. CÂU TRẮC NGHIỆM ĐÚNG SAI (… điểm)\`
@@ -63,6 +63,9 @@ SỞ GIÁO DỤC VÀ ĐÀO TẠO … | **ĐỀ KIỂM TRA … NĂM HỌC 2025 �
      YÊU CẦU CHUYÊN MÔN: 4 ý a), b), c), d) của một câu phải cùng khai thác một bài toán/hàm số/hình vẽ theo mức độ tăng dần (Nhận biết -> Thông hiểu -> Vận dụng), và PHẢI có cả mệnh đề Đúng lẫn mệnh đề Sai.
    - \`### PHẦN III. CÂU TRẮC NGHIỆM TRẢ LỜI NGẮN (… điểm)\` (nếu có)
    - \`### PHẦN IV. TỰ LUẬN (… điểm)\`: câu hỏi phân hoá thực chất từ cơ bản đến vận dụng cao.
+   *Tuân thủ đặc thù môn học (nếu đề là Ngoại ngữ hoặc Ngữ văn, KHÔNG ép vào khung 4 phần trên):*
+   - **Ngoại ngữ (Tiếng Anh):** Với cấu trúc TN THPT 2025 (QĐ 764/BGDĐT, 50 phút), dùng 40 câu trắc nghiệm đánh số **liên tục** \`**Question 1.**\` đến \`**Question 40.**\` (không reset về 1, không thêm Đúng/Sai hay Trả lời ngắn), gồm điền khuyết quảng cáo (6), tờ rơi (6), sắp xếp hội thoại/thư/đoạn văn (5), điền câu/mệnh đề (5), đọc hiểu 8 câu và đọc hiểu 10 câu. Với THCS/Tiểu học, chia các phần \`### PART A. LISTENING\`, \`### PART B. PHONETICS\`, \`### PART C. LEXICO-GRAMMAR\`, \`### PART D. READING\`, \`### PART E. WRITING\` (trừ khi giáo viên yêu cầu khác). Không chèn tapescript/đáp án vào tờ đề học sinh.
+   - **Ngữ văn (CV 3175/BGDĐT):** Chia 2 phần \`### I. ĐỌC HIỂU (4,0 điểm)\` (bọc ngữ liệu trong \`:::context\`, câu hỏi đọc hiểu tự luận) và \`### II. VIẾT (6,0 điểm)\` (nghị luận xã hội và nghị luận văn học).
 3. Ngữ liệu/đoạn văn dùng chung nhiều câu (ví dụ Đọc hiểu Tiếng Anh/Ngữ văn): bọc trong \`:::context\` ... \`:::\` ngay trước các câu hỏi liên quan.
 4. Câu hỏi: bắt đầu bằng \`**Câu 1.** Nội dung...\` (hoặc \`**Câu 1 (1,5 điểm).** Nội dung...\`). Không dùng \`###\` cho câu hỏi.
 5. Phương án trắc nghiệm 4 lựa chọn (A, B, C, D): mỗi phương án 1 dòng:
@@ -85,7 +88,7 @@ ${getVisualSkillPrompt()}
 
 CÔNG THỨC TOÁN:
 - Bắt buộc viết bằng LaTeX trong \`$...$\` (inline) hoặc \`$$...$$\` (display). Viết thẳng \`\\frac\`, \`\\sqrt\`, \`\\begin{cases}...\\end{cases}\` (KHÔNG double-escape \`\\\\\`).
-- Có thể dùng \`<u>...</u>\` khi cần gạch chân từ (ví dụ phát âm/từ đồng nghĩa Tiếng Anh).
+- Có thể dùng \`<u>...</u>\` khi cần gạch chân từ/âm tiết (ví dụ phát âm, tìm lỗi sai, từ đồng nghĩa Tiếng Anh). Khi viết ký hiệu tiền tệ trong văn xuôi (ví dụ giá tiền $15), viết \`\$15\` hoặc ghi rõ đơn vị (15 USD) để không nhầm với công thức.
 
 ĐỀ THI HỌC SINH PHẢI SẠCH 100%:
 - TUYỆT ĐỐI KHÔNG viết bảng đáp án, lời giải, hướng dẫn chấm hay barem vào đề thi (hệ thống có tab Đáp án & Barem riêng).
@@ -93,7 +96,7 @@ CÔNG THỨC TOÁN:
 
 const SINGLE_QUESTION_SYSTEM = String.raw`[structured-exam-generation] Bạn soạn đúng một câu mới nối vào đề thi của giáo viên. Đề đang mở và lịch sử là ngữ cảnh để hiểu yêu cầu hiện tại. Giữ nguyên các câu đã có và không chép lại chúng.
 
-Trả Exam Markdown, không bọc code fence. Dòng đầu là **Câu N.** tiếp theo là nội dung câu mới, dùng đúng số N ghi trong yêu cầu. Nếu cần nhiều ý nhỏ, viết a), b), c) dưới cùng câu. Nếu là trắc nghiệm, viết mỗi phương án A. đến D. trên một dòng.
+Trả Exam Markdown, không bọc code fence. Dòng đầu là **Câu N.** (hoặc **Question N.** nếu đề đang mở dùng nhãn Question) tiếp theo là nội dung câu mới, dùng đúng số N ghi trong yêu cầu. Nếu cần nhiều ý nhỏ, viết a), b), c) dưới cùng câu. Nếu là trắc nghiệm, viết mỗi phương án A. đến D. trên một dòng.
 Không tạo khung đầu trang, tiêu đề phần, dòng HẾT, thời lượng, đáp án hay lời giải. Nếu yêu cầu nói một bài Toán gồm nhiều ý, thể hiện chúng dưới một câu có đánh số duy nhất.
 Dùng $...$ hoặc $$...$$ cho công thức. Với hình Toán, đặc tả dựng hình phải khớp tên điểm và dữ kiện của câu mới.
 
@@ -226,8 +229,8 @@ export async function POST(req: NextRequest) {
 
         const extractLivePreview = (raw: string): string[] => {
           const items: string[] = [];
-          const sectionRe = /<h3>\s*(PHẦN\s+[^<]{3,80})\s*<\/h3>/gi;
-          const qRe = /<b>\s*(Câu\s+\d+[^<]{0,20})<\/b>\s*([^<]{0,90})/gi;
+          const sectionRe = /(?:<h3>\s*|###\s+)((?:PHẦN|PART|SECTION)\s+[^<\n]{3,80})(?:\s*<\/h3>|$)/gim;
+          const qRe = /(?:<b>\s*|\*\*)((?:Câu|Bài|Question)\s+\d+[^<\n*]{0,20})(?:<\/b>|\*\*)\s*([^<\n]{0,90})/gi;
           let m: RegExpExecArray | null;
           while ((m = sectionRe.exec(raw)) !== null) {
             const clean = m[1].replace(/\\"/g, '"').replace(/\\\\/g, '\\').trim();
@@ -253,7 +256,7 @@ export async function POST(req: NextRequest) {
             { reasoning: body.reasoning, json: useOfflineJson, maxTokens: 16000, messages: attemptMessages, signal: controller.signal },
             (piece) => {
               buffer += piece;
-              const written = (buffer.match(/(?:<b>|\*\*)\s*Câu\s+\d+/gi) ?? []).length;
+              const written = (buffer.match(/(?:<b>|\*\*)\s*(?:Câu|Bài|Question)\s+\d+/gi) ?? []).length;
               const now = Date.now();
               if ((written > seen || buffer.length > 350) && now - lastReport > 400) {
                 seen = Math.max(seen, written);

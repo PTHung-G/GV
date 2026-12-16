@@ -1,3 +1,4 @@
+import { revalidatePath } from 'next/cache';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAdmin, requireUser } from '@/lib/server/auth';
 import { queryOne } from '@/lib/server/db';
@@ -116,6 +117,13 @@ export async function POST(req: NextRequest) {
           existing.id,
         ],
       );
+      if (status === 'approved' && updated) {
+        revalidatePath('/exams');
+        revalidatePath(`/exams/${updated.slug}`);
+        revalidatePath(`/exams/mon/${subject}`);
+        if (grade >= 1 && grade <= 12) revalidatePath(`/exams/mon/${subject}/lop-${grade}`);
+        revalidatePath('/sitemap.xml');
+      }
       return NextResponse.json({ success: true, submission: updated });
     }
 
@@ -144,6 +152,13 @@ export async function POST(req: NextRequest) {
       ],
     );
 
+    if (status === 'approved' && inserted) {
+      revalidatePath('/exams');
+      revalidatePath(`/exams/${inserted.slug}`);
+      revalidatePath(`/exams/mon/${subject}`);
+      if (grade >= 1 && grade <= 12) revalidatePath(`/exams/mon/${subject}/lop-${grade}`);
+      revalidatePath('/sitemap.xml');
+    }
     return NextResponse.json({ success: true, submission: inserted });
   } catch (error) {
     return jsonError(error);

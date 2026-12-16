@@ -1,3 +1,4 @@
+import { revalidatePath } from 'next/cache';
 import { NextResponse } from 'next/server';
 import { requireAdmin } from '@/lib/server/auth';
 import { queryOne } from '@/lib/server/db';
@@ -17,15 +18,27 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       throw new HttpError(400, 'Trạng thái duyệt không hợp lệ.', 'invalid_status');
     }
     const reason = typeof body?.reason === 'string' ? body.reason.trim().slice(0, 400) : '';
-    const updated = await queryOne<{ id: string; slug: string; status: string }>(
+    const updated = await queryOne<{ id: string; slug: string; status: string; subject: string; grade: number }>(
       `update community_exams
        set status = $1, reject_reason = $2, updated_at = now()
        where id = $3
-       returning id, slug, status`,
+       returning id, slug, status, subject, grade`,
       [status, status === 'rejected' ? reason : '', id],
     );
     if (!updated) throw new HttpError(404, 'Không tìm thấy đề thi.', 'not_found');
-    return NextResponse.json({ success: true, submission: updated });
+    revalidatePath('/exams');
+    revalidatePath(`/exams/${updated.slug}`);
+    if (updated.subject) {
+      revalidatePath(`/exams/mon/${updated.subject}`);
+      if (updated.grade >= 1 && updated.grade <= 12) {
+        revalidatePath(`/exams/mon/${updated.subject}/lop-${updated.grade}`);
+      }
+    }
+    revalidatePath('/sitemap.xml');
+    return NextResponse.json({
+      success: true,
+      submission: { id: updated.id, slug: updated.slug, status: updated.status },
+    });
   } catch (error) {
     return jsonError(error);
   }

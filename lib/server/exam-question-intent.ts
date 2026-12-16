@@ -1,8 +1,8 @@
 import { parseFragment, type DefaultTreeAdapterMap } from 'parse5';
 import type { ExamDraft } from '@/lib/exam-markdown';
 
-const NAMED_REQUEST = /^(?:(?:hãy|nhờ bạn)\s+)?(?:(tạo|soạn|viết|thêm|bổ sung)|(sửa|chỉnh sửa|đổi|thay|cập nhật))\s+(?:(?:cho|giúp)\s+(?:tôi|mình|em)\s+)?(?:thêm\s+)?câu(?:\s+(?:hỏi|số))?\s+(\d{1,4})(?=\s|[.,:!?]|$)/iu;
-const QUESTION_NUMBER = /^(?:Câu|Bài)\s+(?:số\s+)?(\d+)(?=\s|[.):：–—-]|$)/iu;
+const NAMED_REQUEST = /^(?:(?:hãy|nhờ bạn)\s+)?(?:(tạo|soạn|viết|thêm|bổ sung)|(sửa|chỉnh sửa|đổi|thay|cập nhật))\s+(?:(?:cho|giúp)\s+(?:tôi|mình|em)\s+)?(?:thêm\s+)?(?:câu(?:\s+(?:hỏi|số))?|question)\s+(\d{1,4})(?=\s|[.,:!?]|$)/iu;
+const QUESTION_NUMBER = /^(?:Câu|Bài|Question)\s+(?:số\s+)?(\d+)(?=\s|[.):：–—-]|$)/iu;
 
 export class NumberedAppendFormatError extends Error {}
 
@@ -22,7 +22,7 @@ function blockText(node: DefaultTreeAdapterMap['childNode']): string {
 
 export function numberedAppendTarget(prompt: string, currentHtml: string): number | undefined {
   const requested = namedQuestionRequest(prompt);
-  if (!requested?.create || !currentHtml.trim() || /(?:ở|vào|của|sang)\s+phần\s+[IVXLC\d]/iu.test(prompt)) return;
+  if (!requested?.create || !currentHtml.trim() || /(?:ở|vào|của|sang)\s+(?:phần|part|section)\s+(?:[IVXLC\d]+|[A-Z])\b/iu.test(prompt)) return;
   const numbers = parseFragment(currentHtml).childNodes.flatMap((node) => {
     if (!('tagName' in node)) return [];
     const label = QUESTION_NUMBER.exec(blockText(node).trim());
@@ -37,17 +37,19 @@ export function prepareNumberedAppend(draft: ExamDraft, number: number): ExamDra
   const question = draft.questions.length === 1 ? draft.questions[0] : matching.length === 1 ? matching[0] : undefined;
   if (!question) throw new NumberedAppendFormatError(`Bản nháp nhận diện được ${draft.questions.length} câu và không có đúng một câu có nhãn ${label}.`);
   const leadKey = question.bodyKeys[0];
-  const leadLabel = /^(\s*(?:<[^>]+>\s*)*)(?:Câu|Bài)(?:\s|&nbsp;)+(?:số(?:\s|&nbsp;)+)?\d+(?=\s|[.):：–—-]|<|$)/iu;
+  const leadLabel = /^(\s*(?:<[^>]+>\s*)*)(Câu|Bài|Question)(?:\s|&nbsp;)+(?:số(?:\s|&nbsp;)+)?\d+(?=\s|[.):：–—-]|<|$)/iu;
   const draftLead = draft.blocks.find(({ key }) => key === leadKey);
   if (!draftLead || !leadLabel.test(draftLead.html)) throw new NumberedAppendFormatError(`Không nhận diện được đầu câu. Hãy bắt đầu câu mới bằng **${label}.**`);
+  const leadWord = leadLabel.exec(draftLead.html)?.[2];
+  const resolvedLabel = leadWord && /^question$/i.test(leadWord) ? `Question ${number}` : label;
   const retained = new Set([...question.bodyKeys, ...question.contextKeys]);
   const dropped = new Set<string>();
   const blocks = draft.blocks.flatMap((block) => {
-    if (block.key === leadKey) return [{ ...block, html: block.html.replace(leadLabel, `$1${label}`) }];
+    if (block.key === leadKey) return [{ ...block, html: block.html.replace(leadLabel, `$1${resolvedLabel}`) }];
     if (draft.questions.length > 1 && !retained.has(block.key)) return [];
     const text = block.html.replace(/<[^>]+>/g, '').trim();
     if ((!retained.has(block.key) && /^\s*<(?:h[1-6]\b|div\b[^>]*\bdoc-header\b)/iu.test(block.html)) ||
-      /^(?:Thời gian làm bài\s*:|[-–—=\s]*HẾT[-–—=\s]*$)/iu.test(text)) {
+      /^(?:Thời gian làm bài\s*:|[-–—−_=\s]*(?:HẾT|(?:THE\s+)?END)[-–—−_=\s]*$)/iu.test(text)) {
       dropped.add(block.key);
       return [];
     }
@@ -55,7 +57,7 @@ export function prepareNumberedAppend(draft: ExamDraft, number: number): ExamDra
   });
   return { blocks, questions: [{
     ...question,
-    label,
+    label: resolvedLabel,
     bodyKeys: question.bodyKeys.filter((key) => !dropped.has(key)),
     contextKeys: question.contextKeys.filter((key) => !dropped.has(key)),
   }] };

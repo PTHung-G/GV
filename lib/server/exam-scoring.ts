@@ -13,13 +13,15 @@ type Entry = { key: string; points: number };
 export type ExamScoreInput = { sources: string[]; fullExam: boolean; requested: boolean; request?: string };
 
 const NUMBER = /\d+(?:[.,]\d{1,4})?/u;
-const POINT = new RegExp('(' + NUMBER.source + ')\\s*(?:điểm|đ)(?=$|[\\s).,;|])', 'iu');
-const QUESTION = /^\s*(?:câu|bài)\s+(?:số\s+)?(\d+)(?![.,]\d|[\d\p{L}])/iu;
-const SOURCE_QUESTIONS = /^(?:các\s+)?(?:câu|bài)\s+(?:số\s+)?(\d+(?:\s*(?:,|và)\s*\d+)*)(?=\s|[:.)|–—-]|$)/iu;
-const SECTION = /^(?:phần|mục)\s+([ivxlcdm]+|\d+)(?=\s|[.:)–—-]|$)/iu;
-const SECTION_NAME = /^(?:(?:câu hỏi|câu|bài tập|phần)\s+)?(?:trắc nghiệm|tự luận|đúng\s*[/–-]?\s*sai|trả lời ngắn)(?=\s|[(:.]|$)/iu;
-const TOTAL_LABEL = /^(?:tổng(?:\s+số)?\s+điểm(?:\s+toàn\s+(?:đề|bài)(?:\s+thi)?)?|điểm\s+toàn\s+(?:đề|bài)(?:\s+thi)?|thang\s+điểm)\s*[:=]?\s*/iu;
-const RATE_LABEL = /(?:^|[.:;]\s*)mỗi\s+câu(?:\s+đúng)?\s*(?:được|tính)?\s*[:=]?\s*/iu;
+const UNIT = '(?:điểm|đ|points?|pts?|marks?)';
+const POINT = new RegExp('(' + NUMBER.source + ')\\s*' + UNIT + '(?=$|[\\s).,;|])', 'iu');
+const QUESTION = /^\s*(?:câu|bài|question)\s+(?:số\s+)?(\d+)(?![.,]\d|[\d\p{L}])/iu;
+const SOURCE_QUESTIONS = /^(?:các\s+)?(?:câu|bài|questions?)\s+(?:số\s+)?(\d+(?:\s*(?:,|và|and)\s*\d+)*)(?=\s|[:.)|–—-]|$)/iu;
+const SECTION = /^(?:phần|mục|part|section)\s+([ivxlcdm]+|\d+)(?=\s|[.:)–—-]|$)/iu;
+const SECTION_LETTER = /^(?:PART|Part|SECTION|Section)\s+([A-Z])(?=[.:)–—-]|\s+[A-Z0-9]|$)/u;
+const SECTION_NAME = /^(?:(?:câu hỏi|câu|bài tập|phần)\s+)?(?:trắc nghiệm|tự luận|đúng\s*[/–-]?\s*sai|trả lời ngắn|multiple\s+choice|true\s*[/–-]?\s*false|short\s+answer|writing|essay)(?=\s|[(:.]|$)/iu;
+const TOTAL_LABEL = /^(?:tổng(?:\s+số)?\s+điểm(?:\s+toàn\s+(?:đề|bài)(?:\s+thi)?)?|điểm\s+toàn\s+(?:đề|bài)(?:\s+thi)?|thang\s+điểm|total\s+(?:score|points?|marks?))\s*[:=]?\s*/iu;
+const RATE_LABEL = /(?:^|[.:;]\s*)(?:mỗi\s+câu(?:\s+đúng)?\s*(?:được|tính)?|each\s+question(?:\s+(?:is\s+worth|carries))?)\s*[:=]?\s*/iu;
 const MAX_POINT_UNITS = 1000 * 10_000;
 
 function units(value: unknown): number | undefined {
@@ -34,15 +36,15 @@ const format = (points: number) => String(points / 10_000).replace('.', ',');
 const labelNumber = (value: string) => value.replace(/^0+(?=\d)/u, '');
 
 function sectionIdentity(text: string) {
-  const match = SECTION.exec(text);
+  const match = SECTION.exec(text) ?? SECTION_LETTER.exec(text);
   const title = match ? text.slice(match[0].length).replace(/^[\s.:)–—-]+/u, '') : text;
   if (!match && !SECTION_NAME.test(text)) return;
   const value = match?.[1]?.toLowerCase();
   const roman: Record<string, string> = { i: '1', ii: '2', iii: '3', iv: '4', v: '5', vi: '6', vii: '7', viii: '8', ix: '9', x: '10' };
-  const kind = /đúng\s*[/–-]?\s*sai/iu.test(title) ? 'tf'
-    : /trả lời ngắn/iu.test(title) ? 'short'
-    : /tự luận/iu.test(title) ? 'essay'
-    : /trắc nghiệm/iu.test(title) ? 'mc' : undefined;
+  const kind = /đúng\s*[/–-]?\s*sai|true\s*[/–-]?\s*false/iu.test(title) ? 'tf'
+    : /trả lời ngắn|short\s+answer/iu.test(title) ? 'short'
+    : /tự luận|writing|essay/iu.test(title) ? 'essay'
+    : /trắc nghiệm|multiple\s+choice/iu.test(title) ? 'mc' : undefined;
   return { number: value && (roman[value] ?? labelNumber(value)), kind };
 }
 
@@ -63,12 +65,12 @@ function readSlot(key: string, label: string, insertAt: number, tail: RegExpMatc
   return { key, label, insertAt, points: units(number), span: start === undefined ? undefined : { start, end: start + number!.length } };
 }
 
-const pointAnnotation = `(?:\\(\\s*)?(?<number>${NUMBER.source})\\s*(?:điểm|đ)(?=$|[\\s).,;|])`;
+const pointAnnotation = `(?:\\(\\s*)?(?<number>${NUMBER.source})\\s*${UNIT}(?=$|[\\s).,;|])`;
 const questionPoint = new RegExp('^\\s*(?:[.:：–—-]\\s*)?' + pointAnnotation, 'iu');
 const headingPoint = new RegExp('(?:^|[\\s(])' + pointAnnotation + '\\s*\\)?\\s*$', 'iu');
-const totalPoint = new RegExp('^\\s*' + TOTAL_LABEL.source.slice(1) + '(?<number>' + NUMBER.source + ')(?:\\s*(?:điểm|đ))?\\s*\\.?\\s*$', 'iu');
+const totalPoint = new RegExp('^\\s*' + TOTAL_LABEL.source.slice(1) + '(?<number>' + NUMBER.source + ')(?:\\s*' + UNIT + ')?\\s*\\.?\\s*$', 'iu');
 const rateAnnotation = new RegExp('^' + pointAnnotation, 'iu');
-const compactTableRow = new RegExp('^(?:(?:câu|bài)\\s+)?(\\d+)\\s+(' + NUMBER.source + ')(?:\\s*(?:điểm|đ))?$', 'iu');
+const compactTableRow = new RegExp('^(?:(?:câu|bài|question)\\s+)?(\\d+)\\s+(' + NUMBER.source + ')(?:\\s*' + UNIT + ')?$', 'iu');
 
 function inventory(draft: ExamDraft) {
   const byLead = new Map(draft.questions.map(question => [question.bodyKeys[0], question]));
@@ -86,7 +88,7 @@ function inventory(draft: ExamDraft) {
     }
     const label = text.trim();
     const identity = sectionIdentity(label);
-    if (identity && (/^<h[2-6]\b/iu.test(block.html.trim()) || SECTION.test(label))) {
+    if (identity && (/^<h[2-6]\b/iu.test(block.html.trim()) || SECTION.test(label) || SECTION_LETTER.test(label))) {
       current = { ...identity, slot: readSlot(block.key, label.replace(headingPoint, '').trim(), text.trimEnd().length, headingPoint.exec(text)), questions: [], rates: [] };
       sections.push(current);
     } else if (TOTAL_LABEL.test(label)) {
@@ -170,9 +172,9 @@ function readReferences(sources: string[]) {
           continue;
         }
         if (columns) {
-          const label = /^(?:(?:câu|bài)\s+)?(\d+)$/iu.exec(cells[columns.question] ?? '');
+          const label = /^(?:(?:câu|bài|question)\s+)?(\d+)$/iu.exec(cells[columns.question] ?? '');
           const cell = cells[columns.points] ?? '';
-            const value = units(cell.replace(/\s*(?:điểm|đ)$/iu, ''));
+            const value = units(cell.replace(new RegExp('\\s*' + UNIT + '$', 'iu'), ''));
           if (label && value !== undefined) mergeValue(current.questions, labelNumber(label[1]), value);
           if (label || cells.every(value => /^:?-+:?$/u.test(value))) continue;
         }

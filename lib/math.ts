@@ -18,7 +18,11 @@ export type MathSegment =
   | { type: 'math'; latex: string; display: boolean };
 
 const MATH_HINT = /[\\^_=+\-*/<>(){}[\]|]/;
+const STRONG_MATH_HINT = /[\\^_=<>{}[\]|*+]/;
 const CURRENCY_PROSE = /^\d[\d,.]*(?:\s+[A-Za-zÀ-ỹ])/u;
+const CURRENCY_RANGE = /^\d[\d,.]*(?:\s*(?:[-–—~]|to|or)\s*)$/iu;
+const CURRENCY_RICH_PROSE = /^\d[\d,.]*(?:\/[A-Za-zÀ-ỹ]+)?\s+[\s\S]*$/u;
+const PROSE_WORD_RE = /[A-Za-zÀ-ỹ]{2,}/gu;
 
 /** Splits text into prose and math runs. Handles escapes and guards bare currency `$`. */
 export function splitMath(input: string): MathSegment[] {
@@ -65,10 +69,19 @@ export function splitMath(input: string): MathSegment[] {
       }
       if (j < input.length) {
         const raw = input.slice(i + open, j);
+        const trimmed = raw.trim();
+        const nextAfterClose = input[j + open] ?? '';
+        const proseWords = !display && trimmed ? trimmed.match(PROSE_WORD_RE)?.length ?? 0 : 0;
         const looksLikeCurrencyProse =
           !display &&
-          raw.trim().length > 0 &&
-          (raw.includes('\n\n') || (CURRENCY_PROSE.test(raw.trim()) && !MATH_HINT.test(raw)));
+          trimmed.length > 0 &&
+          (raw.includes('\n\n') ||
+            (CURRENCY_PROSE.test(trimmed) && !MATH_HINT.test(raw)) ||
+            (/\d/.test(nextAfterClose) &&
+              (CURRENCY_RANGE.test(raw) ||
+                (CURRENCY_RICH_PROSE.test(trimmed) &&
+                  !STRONG_MATH_HINT.test(raw) &&
+                  proseWords >= 1))));
         if (!looksLikeCurrencyProse && raw.length > 0) {
           flush();
           out.push({ type: 'math', latex: raw, display });

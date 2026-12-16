@@ -1,11 +1,14 @@
 import type { MetadataRoute } from 'next';
-import { COMMUNITY_EXAMS } from '@/lib/community-exams';
+import { listAllCommunityExams } from '@/lib/server/community-exams-store';
 import { SUBJECTS } from '@/lib/site';
 
 const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || 'https://aisupport.vn').replace(/\/+$/, '');
 
-export default function sitemap(): MetadataRoute.Sitemap {
+export const revalidate = 3600;
+
+export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const now = new Date();
+  const exams = await listAllCommunityExams();
   const staticPages: MetadataRoute.Sitemap = [
     { url: `${SITE_URL}/`, lastModified: now, changeFrequency: 'weekly', priority: 1.0 },
     { url: `${SITE_URL}/exams`, lastModified: now, changeFrequency: 'daily', priority: 0.9 },
@@ -25,7 +28,7 @@ export default function sitemap(): MetadataRoute.Sitemap {
 
   const gradePairs = new Set<string>();
   const subjectGradePages: MetadataRoute.Sitemap = [];
-  for (const exam of COMMUNITY_EXAMS) {
+  for (const exam of exams) {
     if (exam.subject && exam.grade >= 1 && exam.grade <= 12) {
       const key = `${exam.subject}:${exam.grade}`;
       if (!gradePairs.has(key)) {
@@ -40,7 +43,7 @@ export default function sitemap(): MetadataRoute.Sitemap {
     }
   }
 
-  const examPages: MetadataRoute.Sitemap = COMMUNITY_EXAMS.map((exam) => ({
+  const examPages: MetadataRoute.Sitemap = exams.map((exam) => ({
     url: `${SITE_URL}/exams/${exam.slug}`,
     lastModified: now,
     changeFrequency: 'monthly',

@@ -34,7 +34,7 @@ type PresentationSlide = {
 };
 
 function normalizeQuestionKey(label: string): string {
-  const m = /(?:Câu|Bài)\s*(\d+)/iu.exec(label);
+  const m = /(?:Câu|Bài|Question)\s*(\d+)/iu.exec(label);
   return m ? m[1] : label.trim().toLowerCase();
 }
 
@@ -88,7 +88,7 @@ function parsePresentationSlides(
     if (
       el.tagName === 'H2' ||
       el.tagName === 'H3' ||
-      /^PHẦN\s+[IVXLC\d]+/iu.test(txt)
+      /^(?:(?:PHẦN|Phần|SECTION)\s+(?:[IVXLC\d]+|[A-Z])|(?:PART|Part|Section)\s+(?:[IVXLC\d]+|[A-Z]))(?=[.:–—-]|\s|$)/u.test(txt)
     ) {
       currentSection = txt;
       activeContext = [];
@@ -102,7 +102,7 @@ function parsePresentationSlides(
     }
 
     // Detect start of a new question
-    const qMatch = /^((?:Câu|Bài)\s+\d+)/iu.exec(txt);
+    const qMatch = /^((?:Câu|Bài|Question)\s+\d+)/iu.exec(txt);
     if (qMatch || el.classList.contains('doc-question')) {
       rawSlides.push({
         label: qMatch ? qMatch[1] : `Câu ${rawSlides.length + 1}`,
